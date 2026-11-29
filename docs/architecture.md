@@ -108,6 +108,8 @@ UI 的连续采样只续租，授权改变才唤醒通道，不重复排队 Rese
 
 Framework 接收端的 `ReceiverPipeStream` 继续使用 overlapped 管道，由原来的单个接收线程串行读写；每连接固定两个已钉住的缓冲、一个完成事件和一块 OVERLAPPED 存储，握手复用状态缓冲的前 12 字节。事件句柄低位按 Win32 契约设置，抑制该句柄上的 IOCP 通知，直接等待内核完成；不再进入 Framework 的逐次 APM 结果、等待对象及完成回调路径。读写只能使用自有缓冲，分段读与短写按实际字节数推进。
 
+接收端专用 IO 线程用 `WaitForSingleObject(INFINITE)` 等待尚未完成的操作，同步完成直接取结果；不经过完成事件的托管 `WaitOne` 或同步上下文等待回调。事件原始句柄只在连接时读取一次，并由原事件对象持有；取消仍调用 CancelIoEx 并关闭管道，释放存储前继续等待当前操作排空。该线程只处理协议与原生输入，不承担窗口或 COM 消息分发；此等待方式不用于 UI 线程。依据：[原生单对象等待](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject) 与 [overlapped 完成结果](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresult)。
+
 ReadFile／WriteFile 在开始操作时会复位 OVERLAPPED 的完成事件，因此接收端不再额外调用 ResetEvent；仍保留手动复位事件、串行操作和取消排空。真实管道回归先完成一次读取，再验证下一次读取不会消费旧完成状态。依据：[OVERLAPPED 的 hEvent 契约](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)。
 
 取消与提交共用一把短锁，停止标志先阻止新 IO；`CancelIoEx` 请求取消并关闭端点后，接收线程仍等到挂起操作的完成事件，`Dispose` 等到该操作退出后才解除钉住并释放事件／OVERLAPPED。`ReceiverLoop` 独占 `InputLease`，在 EOF、非法包、显式关闭、读写超时的 finally 中释放输入，看门狗只取消 IO。单次看门狗保留启动等待和 1500ms 活动期限；更新活动期限不重复重启计时器，未授权时只在首次请求或撤权时停用，不重复写入相同期限。

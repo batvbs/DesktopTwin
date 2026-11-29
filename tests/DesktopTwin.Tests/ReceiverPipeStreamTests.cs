@@ -9,6 +9,110 @@ namespace DesktopTwin.Tests;
 [Collection(WindowsDesktopTestGroup.Name)]
 public sealed class ReceiverPipeStreamTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PendingStaIoDoesNotEnterManagedContextWait(bool writing) => WithPipeAsync(async (server, io) =>
+    {
+        var context = new RecordingWaitContext();
+        const int frames = 1024;
+        var operation = RunSta(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+            try
+            {
+                if (writing)
+                {
+                    for (var i = 0; i < frames; i++) io.Write(io.StatusBytes, 0, 36);
+                    return frames;
+                }
+                return RelativeInputProtocol.ReadPacket(io, io.RequestBytes).X;
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(null); }
+        });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!(writing ? io.IsWritePending : io.IsIoPending)) await Task.Delay(1, timeout.Token);
+        await Task.Delay(30, timeout.Token);
+        Assert.False(operation.IsCompleted);
+        if (writing) await server.ReadExactlyAsync(new byte[frames * 36], timeout.Token);
+        else
+        {
+            var bytes = new byte[9]; RelativeInputProtocol.WritePacket(bytes, new(InputOperation.Move, 42, -3));
+            await server.WriteAsync(bytes.AsMemory(0, 3), timeout.Token);
+            await server.WriteAsync(bytes.AsMemory(3), timeout.Token);
+        }
+        Assert.Equal(writing ? frames : 42, await operation.WaitAsync(timeout.Token));
+        Assert.Equal(0, context.Waits);
+    });
+
+    [Theory]
+    [InlineData("disconnect")]
+    [InlineData("timeout")]
+    [InlineData("partial")]
+    [InlineData("blocked-reply")]
+    [InlineData("close")]
+    public Task StaNativeWaitPreservesLeaseAndDisconnectRelease(string termination) => WithPipeAsync(async (server, io) =>
+    {
+        var injected = new List<InputPacket>();
+        var lease = new InputLease(injected.Add);
+        var loop = RunSta(() => { ReceiverLoop.Run(io, 17, lease); return 0; });
+        Task feed = Task.CompletedTask;
+        try
+        {
+            await HoldAsync(server);
+            if (termination == "disconnect") server.Dispose();
+            else if (termination == "partial") await server.WriteAsync(new byte[] { 1 });
+            else if (termination == "close") Assert.Equal(0, (await ExchangeAsync(server, new(InputOperation.Close))).HeldCount);
+            else if (termination == "blocked-reply")
+            {
+                feed = Task.Run(async () =>
+                {
+                    var bytes = new byte[9]; RelativeInputProtocol.WritePacket(bytes, new(InputOperation.Heartbeat, 1));
+                    for (var i = 0; i < 2048; i++) await server.WriteAsync(bytes);
+                });
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (!io.IsWritePending) await Task.Delay(1, timeout.Token);
+                await Task.Delay(30, timeout.Token);
+                Assert.True(io.IsWritePending);
+            }
+            var failure = await Record.ExceptionAsync(() => loop.WaitAsync(TimeSpan.FromSeconds(5)));
+            if (termination == "close") Assert.Null(failure);
+            else Assert.IsAssignableFrom<IOException>(failure);
+            AssertReleased(injected, lease);
+        }
+        finally
+        {
+            io.Cancel(); server.Dispose();
+            await Record.ExceptionAsync(() => loop.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Record.ExceptionAsync(() => feed.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+    });
+
+    private static Task<int> RunSta(Func<int> operation)
+    {
+        var completed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try { completed.SetResult(operation()); }
+            catch (Exception error) { completed.SetException(error); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return completed.Task;
+    }
+
+    private sealed class RecordingWaitContext : SynchronizationContext
+    {
+        private int _waits;
+        internal int Waits => Volatile.Read(ref _waits);
+        internal RecordingWaitContext() { SetWaitNotificationRequired(); }
+        public override int Wait(IntPtr[] waitHandles, bool waitAll, int millisecondsTimeout)
+        {
+            Interlocked.Increment(ref _waits);
+            return WaitHelper(waitHandles, waitAll, millisecondsTimeout);
+        }
+    }
+
     [Fact]
     public Task ReusedCompletionEventsCannotCompleteTheNextPendingRead() => WithPipeAsync(async (server, io) =>
     {
