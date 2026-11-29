@@ -514,26 +514,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
     }
 
-    internal void NotifyFullscreenResolution(int screenWidth, int screenHeight)
-    {
-        var session = _settings.Current.Session;
-        if (session.DesktopWidth == screenWidth && session.DesktopHeight == screenHeight)
-        {
-            return;
-        }
-
-        ShowNotification(
-                Locale.Get("Notify.ResolutionMismatch.Title"),
-                Locale.Format(
-                    "Notify.ResolutionMismatch.Message",
-                    session.DesktopWidth,
-                    session.DesktopHeight,
-                    screenWidth,
-                    screenHeight),
-            InfoBarSeverity.Warning,
-            TimeSpan.FromSeconds(12));
-    }
-
     private void OnDesktopSizeChanged(object? sender, EventArgs e)
     {
         NotifyResolutionChanged();

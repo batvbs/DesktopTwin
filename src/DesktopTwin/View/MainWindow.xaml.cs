@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using DesktopTwin.Interop;
 using DesktopTwin.Services;
+using DesktopTwin.View.Behaviors;
 using DesktopTwin.ViewModel;
 using Wpf.Ui.Controls;
 using DesktopTwin.Localization;
@@ -23,7 +24,7 @@ public partial class MainWindow : FluentWindow
 
     private const double FullscreenBarHeight = 44;
 
-    private const double FullscreenBarHotZone = 6;
+    private const double FullscreenBarHotZone = 18;
 
     private const double NormalNotificationOffset = 32;
 
@@ -38,8 +39,8 @@ public partial class MainWindow : FluentWindow
     private bool _suppressStateChange;
     private bool _barPinned;
     private bool _wasMinimized;
-    private WindowState _stateBeforeFullscreen = WindowState.Normal;
-    private Rect _boundsBeforeFullscreen;
+    private System.Drawing.Rectangle _boundsBeforeFullscreen;
+    private bool _fullscreenBoundsPending;
     private WindowStyle _styleBeforeFullscreen = WindowStyle.SingleBorderWindow;
     private ResizeMode _resizeBeforeFullscreen = ResizeMode.CanResize;
     private WindowCornerPreference _cornerPreferenceBeforeFullscreen;
@@ -49,7 +50,6 @@ public partial class MainWindow : FluentWindow
     private double _maxWidthBeforeFullscreen;
     private double _minHeightBeforeFullscreen;
     private double _maxHeightBeforeFullscreen;
-    private bool _smartSizingBeforeFullscreen;
     private DispatcherTimer? _barAutoHideTimer;
     private DispatcherTimer? _cursorWatchTimer;
     private DispatcherTimer? _displayResizeTimer;
@@ -98,7 +98,6 @@ public partial class MainWindow : FluentWindow
         _displayConfirmationTimer.Tick += OnDisplayConfirmationTick;
         DesktopArea.SizeChanged += OnDesktopAreaSizeChanged;
         RdpHost.LoginCompleted += OnDisplayLoginCompleted;
-        RdpHost.ConnectionStateChanged += OnRdpConnectionStateChanged;
         RelativeInput = new RelativeInputController(this, settings, childSessionService);
 
         Background = new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20));
@@ -112,6 +111,7 @@ public partial class MainWindow : FluentWindow
         Activated += OnWindowActivated;
 
         IsVisibleChanged += OnWindowVisibilityChanged;
+        LocationChanged += OnWindowLocationChanged;
 
         _childSessionService.DesktopSizeChanged += OnDesktopSizeChanged;
 
@@ -153,11 +153,14 @@ public partial class MainWindow : FluentWindow
         }
 
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
+        StopCursorWatch();
+        HideFullscreenBar();
+        if (_cursorWatchTimer is not null) _cursorWatchTimer.Tick -= OnCursorWatchTick;
+        if (_barAutoHideTimer is not null) _barAutoHideTimer.Tick -= OnBarAutoHideTick;
         _displayResizeTimer?.Stop();
         _displayConfirmationTimer?.Stop();
         DesktopArea.SizeChanged -= OnDesktopAreaSizeChanged;
         RdpHost.LoginCompleted -= OnDisplayLoginCompleted;
-        RdpHost.ConnectionStateChanged -= OnRdpConnectionStateChanged;
         RelativeInput.Dispose();
 
         RdpFormsHost.Child = null;
@@ -199,7 +202,6 @@ public partial class MainWindow : FluentWindow
 
     private void OnDisplayLoginCompleted(object? sender, EventArgs e)
     {
-        if (_isFullscreen && IsActive) SetCurrentValue(TopmostProperty, true);
         _displayResizeFailureNotified = false;
         QueueDisplayResize();
     }
@@ -248,13 +250,14 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
-        if (WindowState == WindowState.Minimized) StopCursorWatch();
-        else if (_isFullscreen && IsVisible) StartCursorWatch();
         if (WindowState == WindowState.Minimized)
         {
             _wasMinimized = true;
+            StopCursorWatch();
+            HideFullscreenBar();
+            return;
         }
-        else if (WindowState == WindowState.Normal && _wasMinimized)
+        if (_wasMinimized)
         {
             _wasMinimized = false;
             ReopenPopupsAfterRestore();
@@ -262,17 +265,14 @@ public partial class MainWindow : FluentWindow
 
         if (_isFullscreen)
         {
-            if (WindowState == WindowState.Minimized)
+            if (WindowState == WindowState.Maximized)
             {
-                AppLog.Info("全屏窗口被最小化（视角切换挂后台的收尾）。");
-                HideFullscreenBar();
+                WindowState = WindowState.Normal;
+                return;
             }
-            else if (WindowState == WindowState.Normal)
-            {
-                AppLog.Info("全屏窗口从最小化还原。");
-                ShowFullscreenBar();
-            }
-
+            ApplyFullscreenBounds();
+            ShowFullscreenBar();
+            StartCursorWatch();
             return;
         }
 
@@ -302,12 +302,7 @@ public partial class MainWindow : FluentWindow
         }
 
         StopCursorWatch();
-        SetCurrentValue(TopmostProperty, false);
-
-        if (!_barPinned)
-        {
-            HideFullscreenBar();
-        }
+        HideFullscreenBar();
     }
 
     private void OnWindowActivated(object? sender, EventArgs e)
@@ -317,7 +312,8 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        SetCurrentValue(TopmostProperty, RdpHost.LoginComplete);
+        ApplyFullscreenBounds();
+        ShowFullscreenBar();
         StartCursorWatch();
     }
 
@@ -338,6 +334,7 @@ public partial class MainWindow : FluentWindow
         {
             if (_isFullscreen)
             {
+                ApplyFullscreenBounds();
                 StartCursorWatch();
             }
 
@@ -345,7 +342,7 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        FullscreenBarPopup.IsOpen = false;
+        HideFullscreenBar();
         StopCursorWatch();
 
         if (NotificationPopup.IsOpen)
@@ -358,13 +355,13 @@ public partial class MainWindow : FluentWindow
 
     internal void EnterFullscreen()
     {
-        if (_isFullscreen)
+        if (_isFullscreen || !IsVisible || WindowState == WindowState.Minimized)
         {
             return;
         }
 
-        _stateBeforeFullscreen = WindowState;
-        _boundsBeforeFullscreen = new Rect(Left, Top, ActualWidth, ActualHeight);
+        if (!WindowNativeMethods.TryGetWindowRect(new WindowInteropHelper(this).Handle, out var bounds)) return;
+        _boundsBeforeFullscreen = System.Drawing.Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
         _styleBeforeFullscreen = WindowStyle;
         _resizeBeforeFullscreen = ResizeMode;
         _cornerPreferenceBeforeFullscreen = WindowCornerPreference;
@@ -374,7 +371,6 @@ public partial class MainWindow : FluentWindow
         _maxWidthBeforeFullscreen = MaxWidth;
         _minHeightBeforeFullscreen = MinHeight;
         _maxHeightBeforeFullscreen = MaxHeight;
-        _smartSizingBeforeFullscreen = _settings.Current.Session.SmartSizing;
 
         _isFullscreen = true;
 
@@ -384,8 +380,8 @@ public partial class MainWindow : FluentWindow
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             WindowState = WindowState.Normal;
-
-            SetCurrentValue(TopmostProperty, IsActive && RdpHost.LoginComplete);
+            MinWidth = MinHeight = 0;
+            MaxWidth = MaxHeight = double.PositiveInfinity;
         }
         finally
         {
@@ -403,7 +399,6 @@ public partial class MainWindow : FluentWindow
         WindowTitleBar.Visibility = Visibility.Collapsed;
         TitleRow.Height = new GridLength(0);
 
-        RdpViewport.ClearValue(FrameworkElement.MarginProperty);
         RdpViewport.Margin = new Thickness(0);
 
         NotificationPopup.VerticalOffset = FullscreenNotificationOffset;
@@ -443,35 +438,25 @@ public partial class MainWindow : FluentWindow
 
             RdpViewport.ClearValue(FrameworkElement.MarginProperty);
 
-            SetCurrentValue(TopmostProperty, _settings.Current.Session.Topmost);
-
             MinWidth = _minWidthBeforeFullscreen;
             MaxWidth = _maxWidthBeforeFullscreen;
             MinHeight = _minHeightBeforeFullscreen;
             MaxHeight = _maxHeightBeforeFullscreen;
 
             WindowState = WindowState.Normal;
-            Left = _boundsBeforeFullscreen.Left;
-            Top = _boundsBeforeFullscreen.Top;
-            Width = _boundsBeforeFullscreen.Width;
-            Height = _boundsBeforeFullscreen.Height;
-
-            if (_stateBeforeFullscreen == WindowState.Maximized)
-            {
-                WindowState = WindowState.Maximized;
-            }
+            var bounds = WindowPlacement.ConstrainToScreens(_boundsBeforeFullscreen, true);
+            WindowNativeMethods.SetWindowBounds(new WindowInteropHelper(this).Handle,
+                bounds.Left, bounds.Top, bounds.Width, bounds.Height);
         }
         finally
         {
             _suppressStateChange = false;
         }
-
-        _childSessionService.SetSmartSizing(_smartSizingBeforeFullscreen, persist: false);
     }
 
     private void ApplyFullscreenBounds()
     {
-        if (!_isFullscreen)
+        if (!_isFullscreen || !IsVisible || WindowState == WindowState.Minimized)
         {
             return;
         }
@@ -481,73 +466,11 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        var monitorWidth = monitor.Right - monitor.Left;
-        var monitorHeight = monitor.Bottom - monitor.Top;
-        var dpi = VisualTreeHelper.GetDpi(this);
-
-        UpdateFullscreenScaling(monitorWidth, monitorHeight);
-
-        Left = monitor.Left / dpi.DpiScaleX;
-        Top = monitor.Top / dpi.DpiScaleY;
-
-        MinWidth = _minWidthBeforeFullscreen;
-        MaxWidth = _maxWidthBeforeFullscreen;
-        MinHeight = _minHeightBeforeFullscreen;
-        MaxHeight = _maxHeightBeforeFullscreen;
-
-        Width = monitorWidth / dpi.DpiScaleX;
-        Height = monitorHeight / dpi.DpiScaleY;
-
-        MinWidth = MaxWidth = Width;
-        MinHeight = MaxHeight = Height;
-    }
-
-    private void UpdateFullscreenScaling(int monitorWidth, int monitorHeight)
-    {
-        if (monitorWidth <= 0 || monitorHeight <= 0)
-        {
-            return;
-        }
-
-        var session = _settings.Current.Session;
-        if (session.AutomaticDesktopSize)
-        {
-            RdpHost.SetSmartSizing(true);
-            RdpViewport.Margin = new Thickness(0);
-            QueueDisplayResize();
-            return;
-        }
-        var desktopWidth = session.DesktopWidth;
-        var desktopHeight = session.DesktopHeight;
-
-        if (desktopWidth == monitorWidth && desktopHeight == monitorHeight)
-        {
-            _childSessionService.SetSmartSizing(false, persist: false);
-            RdpViewport.Margin = new Thickness(0);
-            return;
-        }
-
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var areaWidth = monitorWidth / dpi.DpiScaleX;
-        var areaHeight = monitorHeight / dpi.DpiScaleY;
-
-        var displayCoversDesktop = monitorWidth >= desktopWidth && monitorHeight >= desktopHeight;
-        if (displayCoversDesktop && !session.SmartSizing)
-        {
-            _childSessionService.SetSmartSizing(false, persist: false);
-
-            var contentWidth = desktopWidth / dpi.DpiScaleX;
-            var contentHeight = desktopHeight / dpi.DpiScaleY;
-            var insetX = Math.Max(0d, (areaWidth - contentWidth) / 2);
-            var insetY = Math.Max(0d, (areaHeight - contentHeight) / 2);
-            RdpViewport.Margin = new Thickness(insetX, insetY, insetX, insetY);
-            return;
-        }
-
-        _childSessionService.SetSmartSizing(true, persist: false);
-        RdpViewport.Margin = new Thickness(0);
-
-        NotifyResolutionMismatch();
+        if (WindowNativeMethods.TryGetWindowRect(new WindowInteropHelper(this).Handle, out var current)
+            && current.Equals(monitor)) return;
+        WindowNativeMethods.SetWindowBounds(new WindowInteropHelper(this).Handle,
+            monitor.Left, monitor.Top, monitor.Right - monitor.Left, monitor.Bottom - monitor.Top);
+        QueueFullscreenBarPlacement();
     }
 
     private IntPtr OnWindowMessage(
@@ -557,53 +480,33 @@ public partial class MainWindow : FluentWindow
         IntPtr lParam,
         ref bool handled)
     {
-        const int WmDisplayChange = 0x007E;
-
-        if (message == WmDisplayChange && _isFullscreen)
-        {
-            _ = Dispatcher.BeginInvoke(
-                new Action(OnDisplaySettingsChanged),
-                DispatcherPriority.Background);
-        }
+        if (message is 0x007E or 0x02E0) QueueFullscreenBounds();
 
         return IntPtr.Zero;
     }
 
-    private void OnDisplaySettingsChanged()
-    {
-        if (!_isFullscreen || !IsLoaded)
-        {
-            return;
-        }
+    private void OnWindowLocationChanged(object? sender, EventArgs e) => QueueFullscreenBounds();
 
-        ApplyFullscreenBounds();
+    private void QueueFullscreenBounds()
+    {
+        if (!_isFullscreen || _fullscreenBoundsPending) return;
+        _fullscreenBoundsPending = true;
+        _ = Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _fullscreenBoundsPending = false;
+            ApplyFullscreenBounds();
+        }), DispatcherPriority.Loaded);
     }
 
     private void OnDesktopSizeChanged(object? sender, EventArgs e)
     {
         QueueDisplayResize();
-        if (!_isFullscreen)
-        {
-            return;
-        }
-
-        _ = Dispatcher.BeginInvoke(
-            new Action(ApplyFullscreenBounds),
-            DispatcherPriority.Background);
     }
 
     private void OnFullscreenMinimizeClicked(object sender, RoutedEventArgs e)
     {
         HideFullscreenBar();
         WindowState = WindowState.Minimized;
-    }
-
-    private void OnFullscreenSwitchWindowClicked(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is MainWindowViewModel viewModel)
-        {
-            viewModel.SwitchWindowCommand.Execute(null);
-        }
     }
 
     private void OnFullscreenRestoreClicked(object sender, RoutedEventArgs e)
@@ -625,13 +528,13 @@ public partial class MainWindow : FluentWindow
 
         if (_barPinned)
         {
-            _barAutoHideTimer?.Stop();
-            ShowFullscreenBar(keepOpen: true);
+            StopCursorWatch();
         }
         else
         {
-            ShowFullscreenBar();
+            StartCursorWatch();
         }
+        ShowFullscreenBar();
     }
 
     private void UpdatePinButtons()
@@ -686,48 +589,54 @@ public partial class MainWindow : FluentWindow
             DispatcherPriority.Loaded);
     }
 
-    private void ShowFullscreenBar(bool keepOpen = false)
+    private void ShowFullscreenBar()
     {
-        if (!_isFullscreen)
+        if (!_isFullscreen || !IsVisible || !IsActive || WindowState == WindowState.Minimized)
         {
             return;
         }
 
         if (!FullscreenBarPopup.IsOpen)
         {
-            AppLog.Info($"全屏工具栏显示（固定={_barPinned}，来源：{(keepOpen ? "手动" : "自动/热区")}）。");
+            FullscreenBarPopup.IsOpen = true;
+            QueueFullscreenBarPlacement();
         }
 
-        FullscreenBarPopup.IsOpen = true;
-
-        Dispatcher.BeginInvoke(new Action(() =>
+        if (_barAutoHideTimer is null)
         {
-            if (FullscreenBarPopup.Child is FrameworkElement bar)
+            _barAutoHideTimer = new DispatcherTimer(DispatcherPriority.Background)
             {
-                var barWidth = bar.ActualWidth > 0 ? bar.ActualWidth : bar.DesiredSize.Width;
-                if (barWidth <= 0)
-                {
-                    barWidth = 300;
-                }
-
-                FullscreenBarPopup.HorizontalOffset = Math.Max(0, (ActualWidth - barWidth) / 2);
-                FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
-            }
-        }), DispatcherPriority.Loaded);
-
-        _barAutoHideTimer ??= new DispatcherTimer(DispatcherPriority.Background);
+                Interval = TimeSpan.FromSeconds(FullscreenBarAutoHideSeconds)
+            };
+            _barAutoHideTimer.Tick += OnBarAutoHideTick;
+        }
         _barAutoHideTimer.Stop();
 
-        if (_barPinned || keepOpen)
+        if (_barPinned || FullscreenBarPopup.Child?.IsMouseOver == true)
         {
             return;
         }
 
-        _barAutoHideTimer.Interval = TimeSpan.FromSeconds(FullscreenBarAutoHideSeconds);
-        _barAutoHideTimer.Tick -= OnBarAutoHideTick;
-        _barAutoHideTimer.Tick += OnBarAutoHideTick;
         _barAutoHideTimer.Start();
     }
+
+    private void QueueFullscreenBarPlacement()
+    {
+        if (!FullscreenBarPopup.IsOpen) return;
+        _ = Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (FullscreenBarPopup.IsOpen && FullscreenBarPopup.Child is FrameworkElement bar)
+            {
+                bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                FullscreenBarPopup.HorizontalOffset = Math.Max(0, (ActualWidth - bar.DesiredSize.Width) / 2);
+                FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
+            }
+        }), DispatcherPriority.Loaded);
+    }
+
+    private void OnFullscreenBarMouseEnter(object sender, MouseEventArgs e) => _barAutoHideTimer?.Stop();
+
+    private void OnFullscreenBarMouseLeave(object sender, MouseEventArgs e) => ShowFullscreenBar();
 
     private void OnBarAutoHideTick(object? sender, EventArgs e)
     {
@@ -742,35 +651,26 @@ public partial class MainWindow : FluentWindow
     private void HideFullscreenBar()
     {
         _barAutoHideTimer?.Stop();
-        if (FullscreenBarPopup.IsOpen)
-        {
-            AppLog.Info("全屏工具栏收起。");
-        }
-
         FullscreenBarPopup.IsOpen = false;
     }
 
     private void StartCursorWatch()
     {
-        if (!IsVisible || !IsActive || WindowState == WindowState.Minimized) return;
-        _cursorWatchTimer ??= new DispatcherTimer(DispatcherPriority.Background)
+        if (!_isFullscreen || _barPinned || !IsVisible || !IsActive || WindowState == WindowState.Minimized) return;
+        if (_cursorWatchTimer is null)
         {
-            Interval = TimeSpan.FromMilliseconds(180)
-        };
-
-        _cursorWatchTimer.Tick -= OnCursorWatchTick;
-        _cursorWatchTimer.Tick += OnCursorWatchTick;
+            _cursorWatchTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(180)
+            };
+            _cursorWatchTimer.Tick += OnCursorWatchTick;
+        }
         _cursorWatchTimer.Start();
     }
 
     private void StopCursorWatch()
     {
         _cursorWatchTimer?.Stop();
-    }
-
-    private void OnRdpConnectionStateChanged(object? sender, EventArgs e)
-    {
-        if (_isFullscreen && !RdpHost.LoginComplete) SetCurrentValue(TopmostProperty, false);
     }
 
     private void OnCursorWatchTick(object? sender, EventArgs e)
@@ -791,38 +691,15 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        var insideHorizontally = x >= rect.Left && x <= rect.Right;
-        var nearTop = y >= rect.Top && y <= rect.Top + FullscreenBarHotZone * 3;
+        var insideHorizontally = x >= rect.Left && x < rect.Right;
+        var nearTop = y >= rect.Top && y < rect.Top + FullscreenBarHotZone * VisualTreeHelper.GetDpi(this).DpiScaleY;
 
         if (!insideHorizontally || !nearTop)
         {
             return;
         }
 
-        if (!FullscreenBarPopup.IsOpen)
-        {
-            ShowFullscreenBar();
-        }
-        else if (!_barPinned)
-        {
-            ShowFullscreenBar();
-        }
-    }
-
-    private void NotifyResolutionMismatch()
-    {
-        if (DataContext is not MainWindowViewModel viewModel)
-        {
-            return;
-        }
-
-        var handle = new WindowInteropHelper(this).Handle;
-        if (!WindowNativeMethods.TryGetMonitorRect(handle, out var monitor))
-        {
-            return;
-        }
-
-        viewModel.NotifyFullscreenResolution(monitor.Right - monitor.Left, monitor.Bottom - monitor.Top);
+        ShowFullscreenBar();
     }
 
     private async Task ConfirmAndLogoffAsync()

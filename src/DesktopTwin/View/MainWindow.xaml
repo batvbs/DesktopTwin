@@ -353,12 +353,6 @@
                 <view:DesktopViewport.Style>
                     <Style TargetType="{x:Type view:DesktopViewport}">
                         <Setter Property="Margin" Value="3,0,3,3" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType={x:Type ui:FluentWindow}}}"
-                                         Value="Maximized">
-                                <Setter Property="Margin" Value="0" />
-                            </DataTrigger>
-                        </Style.Triggers>
                     </Style>
                 </view:DesktopViewport.Style>
                 <wfi:WindowsFormsHost x:Name="RdpFormsHost" Background="Black" />
@@ -496,6 +490,8 @@
                    PopupAnimation="Fade"
                    StaysOpen="True">
                 <Border Padding="10,6"
+                        MouseEnter="OnFullscreenBarMouseEnter"
+                        MouseLeave="OnFullscreenBarMouseLeave"
                         Background="#E61F1F1F"
                         BorderBrush="#40FFFFFF"
                         BorderThickness="1"
@@ -504,7 +500,7 @@
                         <ui:Button Width="36"
                                    Height="30"
                                    Margin="0,0,6,0"
-                                   Click="OnFullscreenSwitchWindowClicked"
+                                   Command="{Binding SwitchWindowCommand}"
                                    IsEnabled="{Binding IsSessionInteractionEnabled}"
                                    ToolTip="{loc:Loc Main.SwitchWindow.ToolTip}">
                             <ui:Button.Icon>

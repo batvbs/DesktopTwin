@@ -96,6 +96,7 @@ internal sealed class FakeRdpClient : IRdpSessionClient
     internal bool RemoteShortcuts { get; private set; }
     internal bool AudioMuted { get; private set; }
     internal bool InputBlocked { get; private set; }
+    internal bool SmartSizing { get; private set; }
     internal Exception? ConnectError { get; set; }
     internal Exception? DisconnectError { get; set; }
     internal Action? OnConnect { get; set; }
@@ -104,7 +105,7 @@ internal sealed class FakeRdpClient : IRdpSessionClient
     public event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
     public event EventHandler? LoginCompleted;
     public event EventHandler? ConnectionStateChanged;
-    public void SetSmartSizing(bool enabled) { }
+    public void SetSmartSizing(bool enabled) => SmartSizing = enabled;
     public void SetSendSystemShortcutsToRemote(bool enabled) => RemoteShortcuts = enabled;
     public void SetAudioMuted(bool muted) => AudioMuted = muted;
     public void SetInputBlocked(bool enabled) => InputBlocked = enabled;

@@ -17,6 +17,8 @@ internal static class Program
         try
         {
             if (args.Length == 1 && args[0] == "--presentation-lifecycle") return CheckPresentationLifecycle();
+            if (args.Length == 1 && args[0] == "--fullscreen-window") return FullscreenWindowProbe.Run(smallWindow: false);
+            if (args.Length == 1 && args[0] == "--fullscreen-small-window") return FullscreenWindowProbe.Run(smallWindow: true);
             const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
             var assembly = typeof(DesktopTwin.Models.AppSettings).Assembly;
             var type = assembly.GetType("DesktopTwin.Interop.RdpActiveXHost", throwOnError: true)!;

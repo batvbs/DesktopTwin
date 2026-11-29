@@ -7,6 +7,10 @@ namespace DesktopTwin.View.Behaviors;
 
 internal static class WindowPlacement
 {
+    internal static Rectangle ConstrainToScreens(Rectangle bounds, bool fitWindow, double dpiScale = 1) =>
+        Constrain(bounds, System.Windows.Forms.Screen.AllScreens.Select(screen => screen.WorkingArea).ToArray(),
+            fitWindow, dpiScale);
+
     internal static Rectangle Constrain(Rectangle bounds, IReadOnlyList<Rectangle> workAreas,
         bool fitWindow, double dpiScale = 1)
     {
