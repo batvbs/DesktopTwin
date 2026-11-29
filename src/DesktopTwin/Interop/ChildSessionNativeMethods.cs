@@ -171,12 +171,6 @@ internal static class ChildSessionNativeMethods
         return enabled;
     }
 
-    /// <summary>
-    /// 关闭 Windows 的 Child Sessions 功能。
-    ///
-    /// 该开关是系统级持久设置，关闭后本机不再支持创建第二个桌面会话。
-    /// 只有在用户明确要求「恢复系统原状」时才调用。
-    /// </summary>
     internal static void DisableChildSessions()
     {
         if (!WTSEnableChildSessions(false))
@@ -192,11 +186,6 @@ internal static class ChildSessionNativeMethods
             : null;
     }
 
-    /// <summary>
-    /// 枚举本机全部会话。
-    ///
-    /// 查询失败时返回空数组；会话状态可能在枚举过程中改变。
-    /// </summary>
     internal static IReadOnlyList<SessionInfo> EnumerateSessions()
     {
         if (!WTSEnumerateSessionsW(CurrentServerHandle, 0, 1, out var buffer, out var count)
@@ -214,7 +203,6 @@ internal static class ChildSessionNativeMethods
                 var item = Marshal.PtrToStructure<WtsSessionInfo>(
                     buffer + (index * size));
 
-                // 会话号大于 65535 的是伪会话（例如 Services），不参与判断。
                 if (item.SessionId > ushort.MaxValue)
                 {
                     continue;
@@ -237,12 +225,6 @@ internal static class ChildSessionNativeMethods
         return sessions;
     }
 
-    /// <summary>
-    /// 取「真正接着显示器」的那个会话。
-    ///
-    /// 先按 WinStation 名找 Console：<c>WTSGetActiveConsoleSessionId</c> 在会话切换的瞬间
-    /// 会短暂返回别的值（甚至 0xFFFFFFFF），只靠它会认错会话。
-    /// </summary>
     internal static uint? TryGetConsoleSessionId()
     {
         foreach (var session in EnumerateSessions())
@@ -256,9 +238,6 @@ internal static class ChildSessionNativeMethods
         return null;
     }
 
-    /// <summary>
-    /// 查询会话的连接状态。会话不存在时返回 -1。
-    /// </summary>
     internal static int GetSessionState(uint sessionId)
     {
         foreach (var session in EnumerateSessions())
@@ -272,14 +251,8 @@ internal static class ChildSessionNativeMethods
         return -1;
     }
 
-    /// <summary>
-    /// 会话状态码是否为「已连接（Active）」，即桌面上真的有人。
-    /// </summary>
     internal static bool IsSessionActive(uint sessionId) => GetSessionState(sessionId) == 0;
 
-    /// <summary>
-    /// 读会话的登录用户名。取不到时返回空串。
-    /// </summary>
     private static string QuerySessionUserName(uint sessionId)
     {
         const int userNameInfoClass = 5;
@@ -315,31 +288,16 @@ internal static class ChildSessionNativeMethods
         return TerminateChildSession(expectedSessionId: null, wait: wait);
     }
 
-    /// <summary>
-    /// 仅当当前 Child Session 与预期标识一致时注销会话，避免旧界面操作误伤新会话。
-    /// </summary>
-    /// <param name="expectedSessionId">用户请求关闭的 Child Session 标识。</param>
     internal static uint? TerminateChildSession(uint expectedSessionId)
     {
         return TerminateChildSession(expectedSessionId, wait: true);
     }
 
-    /// <summary>
-    /// 仅当当前 Child Session 与预期标识一致时注销会话，并指定是否等待注销完成。
-    /// 退出流程用 <c>wait: false</c>，避免阻塞进程关闭。
-    /// </summary>
-    /// <param name="expectedSessionId">需要匹配的会话标识。</param>
-    /// <param name="wait">是否等待注销操作完成。</param>
     internal static uint? TerminateChildSession(uint expectedSessionId, bool wait)
     {
         return TerminateChildSession((uint?)expectedSessionId, wait);
     }
 
-    /// <summary>
-    /// 查询并注销当前 Child Session，可选校验预期会话标识。
-    /// </summary>
-    /// <param name="expectedSessionId">需要匹配的会话标识；为空时注销当前 Child Session。</param>
-    /// <param name="wait">是否等待注销操作完成。</param>
     private static uint? TerminateChildSession(uint? expectedSessionId, bool wait)
     {
         if (!WTSGetChildSessionId(out var childSessionId))
@@ -394,10 +352,6 @@ internal static class ChildSessionNativeMethods
         return inputWindow != IntPtr.Zero && GetFocus() == inputWindow;
     }
 
-    /// <summary>
-    /// 禁用或恢复 RDP 的输入窗口。禁用后本机鼠标与键盘都不会进入桌面分身，
-    /// 画面渲染不受影响。输入窗口尚未创建时不做任何处理。
-    /// </summary>
     internal static void SetRdpInputWindowEnabled(IntPtr rdpHostWindow, bool enabled)
     {
         var inputWindow = FindRdpInputWindow(rdpHostWindow, out var fromCache);
@@ -474,9 +428,6 @@ internal static class ChildSessionNativeMethods
 
     private delegate bool EnumChildWindowCallback(IntPtr window, IntPtr parameter);
 
-    /// <summary>
-    /// <c>WTS_SESSION_INFO</c> 的托管映射。
-    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     private struct WtsSessionInfo
     {
@@ -486,13 +437,6 @@ internal static class ChildSessionNativeMethods
     }
 }
 
-/// <summary>
-/// 一个 Windows 会话的快照。
-/// </summary>
-/// <param name="SessionId">会话号。</param>
-/// <param name="WinStationName">WinStation 名，Console 表示接显示器的那个会话。</param>
-/// <param name="State">连接状态码，0 表示 Active。</param>
-/// <param name="UserName">登录用户名，未登录时为空串。</param>
 internal readonly record struct SessionInfo(
     uint SessionId,
     string WinStationName,

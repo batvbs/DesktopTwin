@@ -8,13 +8,6 @@ using Forms = System.Windows.Forms;
 
 namespace DesktopTwin.View;
 
-/// <summary>
-/// 托盘图标。
-///
-/// 存在的理由：窗口被「隐藏」之后，本程序没有任务栏按钮、也没有别的入口，
-/// 用户只能靠再次启动程序来唤回。托盘图标给这条路径一个看得见的落点，
-/// 顺便把「显示 / 隐藏 / 退出」三个动作放到右键菜单里。
-/// </summary>
 internal sealed class TrayIconController : IDisposable
 {
     private const string IconResourceUri = "pack://application:,,,/Assets/DesktopTwin.ico";
@@ -27,10 +20,6 @@ internal sealed class TrayIconController : IDisposable
     private readonly Forms.ToolStripMenuItem _hideItem;
     private bool _disposed;
 
-    /// <summary>
-    /// 创建托盘图标并立即显示。
-    /// </summary>
-    /// <param name="childSessionService">用于显示/隐藏窗口。</param>
     public TrayIconController(ChildSessionService childSessionService, Func<MainWindow?> getWindow)
     {
         _childSessionService = childSessionService;
@@ -62,7 +51,6 @@ internal sealed class TrayIconController : IDisposable
         UpdateMenuState();
     }
 
-    /// <inheritdoc />
     public void Dispose()
     {
         if (_disposed)
@@ -73,7 +61,6 @@ internal sealed class TrayIconController : IDisposable
         _disposed = true;
         _childSessionService.StateChanged -= OnStateChanged;
 
-        // 先隐藏再释放：否则图标会一直留到用户把鼠标划过通知区域才消失。
         _notifyIcon.Visible = false;
         _notifyIcon.MouseClick -= OnIconMouseClick;
         _notifyIcon.DoubleClick -= OnIconDoubleClick;
@@ -128,9 +115,6 @@ internal sealed class TrayIconController : IDisposable
 
     private async void OnExitClicked(object? sender, EventArgs e)
     {
-        // 托盘里的「退出」按用户要求直接退出，不再弹确认框——
-        // 托盘是常驻入口，用户点它就是要走，反复确认反而碍事。
-        // 注意：这仍然会注销分身会话，里面的程序会被关闭。
         var window = _getWindow();
         if (window is null)
         {
@@ -150,8 +134,6 @@ internal sealed class TrayIconController : IDisposable
 
     private void OnStateChanged(object? sender, EventArgs e)
     {
-        // 状态事件理论上都在界面线程上发出，但服务里也有 Task.Run 之后回调的路径。
-        // 托盘菜单属于 WinForms 对象，统一回到界面线程再改，省得排查跨线程问题。
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher is not null && !dispatcher.CheckAccess())
         {
@@ -195,12 +177,6 @@ internal sealed class TrayIconController : IDisposable
         }
     }
 
-    /// <summary>
-    /// 取托盘图标。
-    ///
-    /// 显式指定 32×32：ico 里的 256 档是 PNG 压缩的，<see cref="Icon"/> 的解析器对
-    /// PNG 编码的目录项支持有限，按尺寸取可以稳定命中 BMP 编码的那几档。
-    /// </summary>
     private static Icon LoadTrayIcon()
     {
         try
@@ -221,7 +197,6 @@ internal sealed class TrayIconController : IDisposable
             AppLog.Warn("读取内置图标失败，改用可执行文件自带的图标。", exception);
         }
 
-        // 兜底：exe 的 Win32 图标资源（csproj 的 ApplicationIcon 写入）由 shell 直接解出。
         var executablePath = Environment.ProcessPath;
         if (!string.IsNullOrEmpty(executablePath)
             && Icon.ExtractAssociatedIcon(executablePath) is { } extracted)

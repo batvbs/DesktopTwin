@@ -17,7 +17,7 @@ namespace DesktopTwin.Tests;
 public sealed class DesktopViewportTests
 {
     [Theory]
-    [InlineData(960, 1000, 16, 9, 960, 540, 0, 230)] // Half-screen game beside a video.
+    [InlineData(960, 1000, 16, 9, 960, 540, 0, 230)]
     [InlineData(2560, 1080, 16, 9, 1920, 1080, 320, 0)]
     [InlineData(960, 1000, 16, 10, 960, 600, 0, 200)]
     [InlineData(640, 960, 4, 3, 640, 480, 0, 240)]
@@ -126,7 +126,6 @@ public sealed class DesktopViewportTests
             fixture.Window.Width = 900;
             fixture.Window.Height = 640;
             DrainDispatcher();
-            // A native control can revise its extent without changing the WPF layout constraint.
             rdp.Bounds = new System.Drawing.Rectangle(50, 0, 700, 500);
             DrainDispatcher();
             Assert.Equal(System.Drawing.Point.Empty, rdp.Location);

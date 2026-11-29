@@ -31,19 +31,12 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- ===== 标题栏：左侧状态灯，右侧全部控制入口 ===== -->
         <ui:TitleBar x:Name="WindowTitleBar"
                      Grid.Row="0"
                      Height="32"
                      Background="#FF1F1F1F"
                      VerticalContentAlignment="Top">
             <ui:TitleBar.Header>
-                <!-- 左侧留出与窗口边框的距离：ExtendsContentIntoTitleBar 下标题栏内容从 x=0 开始，
-                     不留边距时状态灯会贴着窗口左边缘。12 与系统标题栏图标的缩进量一致。
-
-                     标题限宽：TitleBar 模板里 Header 是 Auto 列，会按内容宽度占位、
-                     不会自己让位给右侧按钮。不限宽的话，窄窗口下标题把按钮和
-                     系统按钮（最小化/全屏/关闭）一起顶出可视区。 -->
                 <StackPanel Margin="12,0,0,0"
                             VerticalAlignment="Center"
                             Orientation="Horizontal">
@@ -113,7 +106,6 @@
                                CornerRadius="0"
                                ToolTip="{Binding WatchModeButtonToolTip}">
                         <ui:Button.Icon>
-                            <!-- 两态循环：控制模式（光标）→ 观看模式（眼睛） -->
                             <ui:SymbolIcon>
                                 <ui:SymbolIcon.Style>
                                     <Style TargetType="{x:Type ui:SymbolIcon}">
@@ -132,7 +124,6 @@
                         </ui:Button.Icon>
                     </ui:Button>
 
-                    <!-- 窗口变窄时，被折叠的按钮在这里仍然可用 -->
                     <ui:DropDownButton Width="40"
                                        Height="32"
                                        Background="Transparent"
@@ -342,10 +333,6 @@
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
 
-        <!-- ===== 通知条 =====
-             挂在根容器上而不是标题栏：全屏时标题栏是 Collapsed，
-             以它为锚点的 Popup 会失去定位基准，提示就飘到看不见的地方。
-             Popup 是独立窗口，所以提示始终画在外层桌面、浮在分身画面之上。 -->
         <Popup x:Name="NotificationPopup"
                Width="{Binding ActualWidth, ElementName=RootGrid}"
                AllowsTransparency="True"
@@ -371,7 +358,6 @@
             </Grid>
         </Popup>
 
-        <!-- ===== 内容区：RDP 画面与连接引导 ===== -->
         <Grid x:Name="DesktopArea" Grid.Row="1"
               Background="Black">
             <b:Interaction.Behaviors>
@@ -388,7 +374,6 @@
                                   Visibility="{Binding IsConnectionPromptVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                 <view:DesktopViewport.Style>
                     <Style TargetType="{x:Type view:DesktopViewport}">
-                        <!-- 为父窗口保留命中测试区域，避免 RDP 的子 HWND 截获窗口边缘的鼠标消息 -->
                         <Setter Property="Margin" Value="3,0,3,3" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType={x:Type ui:FluentWindow}}}"
@@ -526,9 +511,6 @@
                 </Border>
             </Grid>
 
-            <!-- ===== 全屏顶栏 =====
-                 必须用 Popup 承载：分身画面是 WindowsFormsHost 里的独立 HWND，
-                 WPF 元素没法画在它上面（airspace 问题）。Popup 是独立窗口，才能真的浮在画面之上。 -->
             <Popup x:Name="FullscreenBarPopup"
                    AllowsTransparency="True"
                    Placement="Relative"
@@ -541,8 +523,6 @@
                         BorderThickness="1"
                         CornerRadius="8">
                     <StackPanel Orientation="Horizontal">
-                        <!-- 与非全屏标题栏那个按钮同一个命令：向分身发送 Win+Tab，来回切窗口。
-                             全屏下标题栏不可见，这里给一个同样的入口，免得为了切窗口先退出全屏。 -->
                         <ui:Button Width="36"
                                    Height="30"
                                    Margin="0,0,6,0"
@@ -553,7 +533,6 @@
                                 <ui:SymbolIcon FontSize="14" Symbol="ArrowSwap24" />
                             </ui:Button.Icon>
                         </ui:Button>
-                        <!-- 标题位置换成观看/控制切换按钮：与标题栏那个同一个命令、同一份文案。 -->
                         <ui:Button MinWidth="88"
                                    Height="30"
                                    Margin="6,0,14,0"

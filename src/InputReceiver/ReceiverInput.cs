@@ -6,7 +6,6 @@ using DesktopTwin.Input;
 
 namespace DesktopTwinInputReceiver
 {
-    /// <summary>The serialized receiver owns one native input buffer for its entire lifetime.</summary>
     internal sealed class ReceiverInput
     {
         private readonly NativeInput[] _input = new NativeInput[1];
@@ -19,7 +18,6 @@ namespace DesktopTwinInputReceiver
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Session input insertion failed.");
         }
 
-        /// <summary>Builds one transition in owned storage, clearing the union before every reuse.</summary>
         internal NativeInput[] Prepare(InputPacket packet)
         {
             var input = new NativeInput();
@@ -66,7 +64,7 @@ namespace DesktopTwinInputReceiver
             RelativeInputProtocol.WriteInt32(bytes, 12, cursor.Point.X);
             RelativeInputProtocol.WriteInt32(bytes, 16, cursor.Point.Y);
             RelativeInputProtocol.WriteInt64(bytes, 20, lease.Moves);
-            RelativeInputProtocol.WriteInt32(bytes, 28, 0); // Failed insertion closes the channel instead.
+            RelativeInputProtocol.WriteInt32(bytes, 28, 0);
             RelativeInputProtocol.WriteInt32(bytes, 32, lease.HeldCount);
         }
 

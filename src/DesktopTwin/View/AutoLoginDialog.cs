@@ -5,43 +5,21 @@ using System.Windows.Media;
 using DesktopTwin.Localization;
 using Wpf.Ui.Controls;
 
-// WPF-UI 也有一个 TextBlock，同时引入两个命名空间会歧义。这里明确用 WPF 原生的。
 using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace DesktopTwin.View;
 
-/// <summary>
-/// 自动登录方式选择框。
-///
-/// 两种做法的影响范围完全不同，所以摆在一起讲清楚，让用户自己选：
-/// 本程序自带的那种只作用于「重连分身」这一个动作；Windows 系统那种是整机开机即进桌面。
-/// 程序不替用户做这个决定，也不替用户去改系统设置。
-/// </summary>
 internal static class AutoLoginDialog
 {
-    /// <summary>
-    /// 用户在对话框里选择要做的事。
-    /// </summary>
     internal enum Choice
     {
-        /// <summary>什么都没选，直接关掉。</summary>
         None,
 
-        /// <summary>启用本程序自带的自动登录（会接着弹密码框）。</summary>
         EnableAppAutoLogin,
 
-        /// <summary>打开 Windows 的 netplwiz 去配置系统级自动登录。</summary>
         OpenSystemAutoLogin
     }
 
-    /// <summary>
-    /// 弹出对话框。
-    /// </summary>
-    /// <param name="appAutoLoginEnabled">本程序自动登录是否已启用。</param>
-    /// <param name="hasPassword">是否已保存密码。</param>
-    /// <param name="userName">自动登录使用的账户名。</param>
-    /// <param name="systemAutoLoginEnabled">Windows 自动登录是否已开启。</param>
-    /// <param name="systemAutoLoginUser">Windows 自动登录配置的账户。</param>
     internal static Task<Choice> ShowAsync(
         bool appAutoLoginEnabled,
         bool hasPassword,
@@ -57,7 +35,6 @@ internal static class AutoLoginDialog
 
         var choice = Choice.None;
 
-        // ---------- 方式一：本程序自带 ----------
         var appStatus = appAutoLoginEnabled
             ? (hasPassword
                 ? Locale.Get("AutoLogin.Status.On")
@@ -85,7 +62,6 @@ internal static class AutoLoginDialog
             ],
             enableButton);
 
-        // ---------- 方式二：Windows 系统自动登录 ----------
         var systemStatus = systemAutoLoginEnabled
             ? Locale.Format("AutoLogin.Card2.Status.On", systemAutoLoginUser)
             : Locale.Get("AutoLogin.Card2.Status.Off");

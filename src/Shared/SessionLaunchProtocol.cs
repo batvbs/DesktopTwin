@@ -3,7 +3,6 @@ using System.IO;
 
 namespace DesktopTwin.Launching
 {
-    // Shared with the C# 5 / .NET Framework worker. No success is inferred from RunEx.
     internal static class SessionLaunchProtocol
     {
         internal const int Version = 4;

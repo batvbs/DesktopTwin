@@ -63,7 +63,7 @@ public sealed class AccountCredentialStoreTests
         var reader = original.GetEnumerator();
         Assert.True(reader.MoveNext());
         store.SavePassword("new");
-        Assert.True(reader.MoveNext()); // The reader can finish enumerating the earlier table.
+        Assert.True(reader.MoveNext());
         Assert.NotSame(original, settings.AutoLoginPasswords);
         Assert.Equal(3, original.Count);
         Assert.Equal("cipher:old", original["Alice"]);

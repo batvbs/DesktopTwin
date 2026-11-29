@@ -6,12 +6,6 @@ using DesktopTwin.Models;
 
 namespace DesktopTwin.Services;
 
-/// <summary>
-/// 设置读写服务。
-///
-/// 写盘采用「延迟合并 + 显式冲刷」策略：界面上的每次开关都会调用 <see cref="Update"/>，
-/// 800 毫秒内的连续改动只写一次盘；明确需要立即持久化时调用 <see cref="Flush"/>。
-/// </summary>
 public sealed class SettingsService : IDisposable
 {
     private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(800);
@@ -28,12 +22,6 @@ public sealed class SettingsService : IDisposable
     private bool _disposed;
     private bool _migrated;
 
-    /// <summary>
-    /// 创建设置服务并立即加载已有配置。
-    /// </summary>
-    /// <param name="settingsDirectory">
-    /// 设置目录。默认 <c>%AppData%\DesktopTwin</c>；传入其他路径主要用于测试。
-    /// </param>
     public SettingsService(string? settingsDirectory = null)
     {
         SettingsDirectory = settingsDirectory ?? Path.Combine(
@@ -44,32 +32,18 @@ public sealed class SettingsService : IDisposable
         _current = Load();
         _persisted = _migrated ? null : _current;
 
-        // 迁移过就立刻写回，否则每次启动都要再迁一遍，而且用户看到的是被临时改过的值。
         if (_migrated)
         {
             ScheduleSave();
         }
     }
 
-    /// <summary>
-    /// 当前生效的不可变快照。持有旧快照的读者不会看到半次修改。
-    /// </summary>
     public AppSettings Current => _current;
 
-    /// <summary>
-    /// 设置文件所在目录。
-    /// </summary>
     public string SettingsDirectory { get; }
 
-    /// <summary>
-    /// 设置文件完整路径。
-    /// </summary>
     public string SettingsPath { get; }
 
-    /// <summary>
-    /// 原子发布一次完整修改，稍后合并写盘。回调不得执行 I/O 或等待外部操作。
-    /// 释放后忽略迟到的修改，避免退出时后台诊断通知重新安排写盘。
-    /// </summary>
     public void Update(Func<AppSettings, AppSettings> change)
     {
         ArgumentNullException.ThrowIfNull(change);
@@ -88,9 +62,6 @@ public sealed class SettingsService : IDisposable
         _saveTimer.Change(SaveDelay, Timeout.InfiniteTimeSpan);
     }
 
-    /// <summary>
-    /// 立即写盘；失败向调用方传播，未持久化的快照保留给下次修改或退出时补存。
-    /// </summary>
     public void Flush()
     {
         lock (_writeLock)
@@ -106,9 +77,6 @@ public sealed class SettingsService : IDisposable
         }
     }
 
-    /// <summary>
-    /// 停止计时器并做最后一次写盘。
-    /// </summary>
     public void Dispose()
     {
         lock (_writeLock)
@@ -182,8 +150,6 @@ public sealed class SettingsService : IDisposable
         var temporaryPath = SettingsPath + ".tmp";
         File.WriteAllText(temporaryPath, JsonSerializer.Serialize(snapshot, SerializerOptions));
         File.Move(temporaryPath, SettingsPath, overwrite: true);
-        // Readers may have published a newer snapshot during I/O. Save only this
-        // immutable identity; the newer snapshot must still be considered dirty.
         lock (_syncRoot) _persisted = snapshot;
     }
 }

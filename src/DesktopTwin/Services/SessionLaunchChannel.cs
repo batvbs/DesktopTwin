@@ -22,8 +22,6 @@ internal sealed class SessionLaunchChannel : IDisposable
     {
         _workerPath = workerPath;
         _sessionId = sessionId;
-        // CurrentUserOnly also enforces elevation equality on Windows, which would reject
-        // the intentionally unelevated worker. Validate the peer's PID, path and user instead.
         _pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
     }
@@ -57,7 +55,6 @@ internal sealed class SessionLaunchChannel : IDisposable
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(observationMilliseconds + 5000);
-        // Closing the channel unblocks synchronous Framework-compatible protocol reads.
         using var cancel = budget.Token.Register(Dispose);
         try
         {
@@ -80,7 +77,6 @@ internal sealed class SessionLaunchChannel : IDisposable
                 var exited = target.HasExited;
                 var observedSession = target.SessionId;
                 var observedStart = exited ? 0 : ProcessCreationIdentity.Read(pid);
-                // The loader's MainModule list can still be empty immediately after CreateProcess.
                 var pathMatches = !exited && string.Equals(ProcessCreationIdentity.ReadImagePath(pid), path, StringComparison.OrdinalIgnoreCase);
                 if (exited || session != _sessionId || observedSession != session
                     || observedStart != started || !pathMatches

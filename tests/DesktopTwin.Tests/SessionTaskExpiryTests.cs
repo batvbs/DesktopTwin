@@ -30,7 +30,7 @@ public sealed class SessionTaskExpiryTests
             definition.Principal.LogonType = 3;
             actionObject = definition.Actions.Create(0);
             dynamic action = actionObject;
-            action.Path = Environment.ProcessPath!; // disabled trigger, NEVER executed
+            action.Path = Environment.ProcessPath!;
             registered = folder.RegisterTaskDefinition(name, definition, 2, identity.Name, null, 3, null);
             var deleted = false;
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -47,7 +47,6 @@ public sealed class SessionTaskExpiryTests
         }
         finally
         {
-            // Only an emergency test cleanup, never the evidence for the assertion above.
             if (folderObject is not null) ChildSessionProcessLauncher.DeleteTemporaryTask(name);
             Release(registered); Release(actionObject); Release(triggerObject);
             Release(definitionObject); Release(folderObject); Release(schedulerObject);

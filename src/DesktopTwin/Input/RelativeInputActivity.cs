@@ -2,7 +2,6 @@ using System;
 
 namespace DesktopTwin.Input;
 
-/// <summary>Separates passive cursor discovery from the short authorization needed for captured input.</summary>
 internal sealed class RelativeInputActivity(Action<bool> authorize, Action requestStatus, TimeProvider timeProvider)
 {
     internal static readonly TimeSpan CaptureInterval = TimeSpan.FromMilliseconds(32);
@@ -11,7 +10,6 @@ internal sealed class RelativeInputActivity(Action<bool> authorize, Action reque
     internal TimeSpan? PollInterval { get; private set; }
     internal bool Authorized { get; private set; }
 
-    /// <summary>Foreground discovery cannot authorize input; leaving the foreground stops both activities.</summary>
     internal void Update(bool foreground, bool captured, bool keysHeld, bool inputAvailable = true)
     {
         Authorized = foreground && inputAvailable && (captured || keysHeld);
@@ -22,7 +20,6 @@ internal sealed class RelativeInputActivity(Action<bool> authorize, Action reque
             _lastDiscovery = null;
             return;
         }
-        // Losing the local input window revokes input but must not reset the discovery deadline.
         if (!inputAvailable) return;
         if (_lastDiscovery is { } last && timeProvider.GetElapsedTime(last) < DiscoveryInterval) return;
         _lastDiscovery = timeProvider.GetTimestamp();

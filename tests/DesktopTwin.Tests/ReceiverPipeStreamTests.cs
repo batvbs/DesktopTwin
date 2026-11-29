@@ -5,7 +5,6 @@ using DesktopTwinInputReceiver;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Real overlapped pipes and the shipped loop; fake injection records transitions without SendInput.</summary>
 [Collection(WindowsDesktopTestGroup.Name)]
 public sealed class ReceiverPipeStreamTests
 {

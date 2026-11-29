@@ -48,7 +48,7 @@ public sealed class RdpCaptureGestureTests
                 System.Windows.Forms.Application.FilterMessage(ref rightDown);
                 var leftUp = System.Windows.Forms.Message.Create(child.Handle, 0x202, 0, 0);
                 System.Windows.Forms.Application.FilterMessage(ref leftUp);
-                Assert.True(capture.HasLegacyButtons); // Releasing one button cannot transfer the other button's ownership.
+                Assert.True(capture.HasLegacyButtons);
                 var rightUp = System.Windows.Forms.Message.Create(child.Handle, 0x205, 0, 0);
                 System.Windows.Forms.Application.FilterMessage(ref rightUp);
                 Assert.False(capture.HasLegacyButtons);
@@ -71,7 +71,6 @@ public sealed class RdpCaptureGestureTests
 
     private static void CheckObserver()
     {
-        // Message-only windows: never focus, capture or inject into the user's desktop.
         var first = new System.Windows.Forms.NativeWindow();
         var second = new System.Windows.Forms.NativeWindow();
         first.CreateHandle(new System.Windows.Forms.CreateParams { Parent = (nint)(-3) });

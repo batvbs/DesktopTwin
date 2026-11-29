@@ -7,7 +7,6 @@ using Microsoft.Win32;
 
 namespace DesktopTwin.Services;
 
-/// <summary>升级时停用旧版 UU 热键代理；不触碰 UU 本身及一次性启动代理。</summary>
 internal static class LegacyUuAgentCleanup
 {
     internal static void Run()
@@ -34,8 +33,6 @@ internal static class LegacyUuAgentCleanup
         { AppLog.Warn("删除旧版热键代理自启项失败。", error); }
 
         var executable = Path.GetFullPath(Path.Combine(directory, "DesktopTwin.Agent.exe"));
-        // Only stop the retired executable at this user's exact data path. The launch
-        // worker has a different name and path; other users' agents are left alone.
         foreach (var process in Process.GetProcessesByName("DesktopTwin.Agent"))
         {
             using (process)

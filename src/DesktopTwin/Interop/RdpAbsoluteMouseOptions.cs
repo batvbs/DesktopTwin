@@ -4,10 +4,8 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Interop;
 
-/// <summary>The session receiver owns relative motion; native RDP always uses absolute coordinates.</summary>
 internal static class RdpAbsoluteMouseOptions
 {
-    /// <summary>Attempts both resets even when one optional property is unsupported.</summary>
     internal static bool Reset(Action<bool> allowRelativeMode, Action<bool> setRelativeMode)
     {
         var modeReset = TryReset("RelativeMouseMode", setRelativeMode);

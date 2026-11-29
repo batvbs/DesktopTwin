@@ -5,7 +5,6 @@ using System.Threading.Tasks.Sources;
 
 namespace DesktopTwin.Input;
 
-/// <summary>Coalesces producer notifications; timed waits resume directly on their existing pool worker.</summary>
 internal sealed class InputWakeSignal : IDisposable, IValueTaskSource<byte>
 {
     private enum WakeState { Idle, Waiting, Ready }
@@ -30,8 +29,6 @@ internal sealed class InputWakeSignal : IDisposable, IValueTaskSource<byte>
             Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
-    // GetTickCount64 advances in 10-16 ms steps on .NET 10/Windows. Share a high-resolution
-    // monotonic clock for grants and heartbeat deadlines, avoiding repeated short remainder waits.
     internal long Milliseconds => (long)_clock.GetElapsedTime(_origin).TotalMilliseconds;
 
     internal void Set()
@@ -42,11 +39,9 @@ internal sealed class InputWakeSignal : IDisposable, IValueTaskSource<byte>
             if (_state != WakeState.Waiting) { _notified = true; return; }
             PrepareCompletion(runAsynchronously: true);
         }
-        // Producers only publish; input IO never runs on the notifying thread.
         _source.SetResult(0);
     }
 
-    /// <summary>The single reader clears one old token before rechecking durable queue, lease and request state.</summary>
     internal bool ClearPending()
     {
         lock (_gate)
@@ -57,7 +52,6 @@ internal sealed class InputWakeSignal : IDisposable, IValueTaskSource<byte>
         }
     }
 
-    /// <summary>The single owner consumes each result once; its shutdown must signal the pending read.</summary>
     internal ValueTask<byte> WaitAsync(int milliseconds)
     {
         lock (_gate)
@@ -87,14 +81,11 @@ internal sealed class InputWakeSignal : IDisposable, IValueTaskSource<byte>
             var remaining = _wakeAt - Milliseconds;
             if (remaining > 0)
             {
-                // A queued callback belongs to an old wait; do not turn it into a new wake token.
                 _timer.Change(TimeSpan.FromMilliseconds(remaining), Timeout.InfiniteTimeSpan);
                 return;
             }
             PrepareCompletion(runAsynchronously: false);
         }
-        // Already on a managed timer worker. An inline continuation may consume this result,
-        // rearm or dispose the signal; nothing may touch the old operation after publishing.
         _source.SetResult(0);
     }
 

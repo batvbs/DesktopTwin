@@ -1,6 +1,5 @@
 namespace DesktopTwin.Input;
 
-/// <summary>Remembers complete gestures even when down/up both arrive between timer samples.</summary>
 internal sealed class CaptureReleaseGesture
 {
     private bool _alt;

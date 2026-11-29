@@ -5,10 +5,6 @@ using DesktopTwin.Models;
 
 namespace DesktopTwin.Credentials;
 
-/// <summary>
-/// Account-scoped credential policy. Platform encryption and persistence are injected.
-/// The injected update serializes writers; background readers finish using an immutable snapshot.
-/// </summary>
 internal sealed class AccountCredentialStore(
     Func<AutomationSettings> readSettings,
     Func<string> currentUser,

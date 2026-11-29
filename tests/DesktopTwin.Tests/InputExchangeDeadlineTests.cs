@@ -7,7 +7,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Native deadline lifetime, renewal and callback disposal retain the transport's cancellation contract.</summary>
 public sealed class InputExchangeDeadlineTests
 {
     [Fact]
@@ -122,7 +121,6 @@ public sealed class InputExchangeDeadlineTests
         expiresAt.SetValue(deadline, 1L);
         deadline.End();
         deadline.Begin();
-        // Deliver the old callback after renewal without depending on two scheduled delays.
         deadline.Observe();
         Assert.False(deadline.Token.IsCancellationRequested);
         expiresAt.SetValue(deadline, 1L);

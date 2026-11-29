@@ -18,9 +18,6 @@ using Wpf.Ui.Controls;
 
 namespace DesktopTwin.ViewModel;
 
-/// <summary>
-/// 主窗口 ViewModel：把 <see cref="ChildSessionService"/> 的状态映射为界面可绑定的属性与命令。
-/// </summary>
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private const double DefaultWindowWidth = 1280d;
@@ -135,13 +132,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private bool _hasAutoLoginPassword;
 
-    /// <summary>
-    /// 创建 ViewModel 并订阅服务事件。
-    /// </summary>
     public MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings)
         : this(childSessionService, settings, null) { }
 
-    /// <summary>Receives the app-owned credential service independently of session orchestration.</summary>
     internal MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings, AutoLoginService? autoLogin)
     {
         _autoLogin = autoLogin;
@@ -180,107 +173,60 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         UpdateConnectionStatus();
     }
 
-    /// <summary>
-    /// 置顶按钮提示文本。
-    /// </summary>
     public string TopmostButtonToolTip => IsTopmost ? Locale.Get("Main.Topmost.Off") : Locale.Get("Main.Topmost.On");
 
-    /// <summary>
-    /// 音频按钮提示文本。
-    /// </summary>
     public string AudioButtonToolTip => IsAudioMuted
         ? Locale.Get("Main.Audio.Unmute")
         : Locale.Get("Main.Audio.Mute");
 
-    /// <summary>
-    /// 小窗模式菜单文本。
-    /// </summary>
     public string WindowSizeModeMenuHeader => IsSmallWindowMode ? Locale.Get("Main.SmallWindow.Restore") : Locale.Get("Main.SmallWindow.Enable");
 
-    /// <summary>
-    /// 小窗模式菜单提示。
-    /// </summary>
     public string WindowSizeModeMenuToolTip => IsSmallWindowMode
         ? Locale.Get("Main.SmallWindow.Restore.ToolTip")
         : Locale.Get("Main.SmallWindow.Enable.ToolTip");
 
-    /// <summary>
-    /// 标题栏上观看/控制切换按钮显示的文字：显示**当前**所处的模式。
-    /// </summary>
     public string WatchModeButtonText => IsWatchModeEnabled
         ? Locale.Get("Main.WatchMode.Watch")
         : Locale.Get("Main.WatchMode.Control");
 
-    /// <summary>
-    /// 观看/控制切换按钮的提示：说明当前模式，并告知点击后的去向。
-    /// </summary>
     public string WatchModeButtonToolTip => IsWatchModeEnabled
         ? Locale.Get("Main.WatchMode.Button.Watch.ToolTip")
         : Locale.Get("Main.WatchMode.Button.Control.ToolTip");
 
-    /// <summary>
-    /// 尺寸切换目标宽度。
-    /// </summary>
     public double WindowResizeTargetWidth => IsSmallWindowMode ? SmallWindowWidth : DefaultWindowWidth;
 
-    /// <summary>
-    /// 当前是否已连接。
-    /// </summary>
     public bool IsSessionInteractionEnabled => !IsSessionClosing;
 
-    /// <summary>
-    /// 当前分辨率是否为 1920 × 1080。
-    /// </summary>
     public bool IsDefaultResolutionSelected =>
         IsFixedResolution && _settings.Current.Session.DesktopWidth == 1920
         && _settings.Current.Session.DesktopHeight == 1080;
 
-    /// <summary>
-    /// 当前分辨率是否为 2560 × 1440。
-    /// </summary>
     public bool IsQuadHdResolutionSelected =>
         IsFixedResolution && _settings.Current.Session.DesktopWidth == 2560
         && _settings.Current.Session.DesktopHeight == 1440;
 
-    /// <summary>
-    /// 当前分辨率是否为 1600 × 900。
-    /// </summary>
     public bool IsHdPlusResolutionSelected =>
         IsFixedResolution && _settings.Current.Session.DesktopWidth == 1600
         && _settings.Current.Session.DesktopHeight == 900;
 
-    /// <summary>
-    /// 当前分辨率是否为 1280 × 720。
-    /// </summary>
     public bool IsHdResolutionSelected =>
         IsFixedResolution && _settings.Current.Session.DesktopWidth == 1280
         && _settings.Current.Session.DesktopHeight == 720;
 
-    /// <summary>
-    /// 当前分辨率不在预设列表里，也就是用户自定义的尺寸。
-    /// </summary>
     public bool IsCustomResolutionSelected =>
         IsFixedResolution && !IsDefaultResolutionSelected
         && !IsQuadHdResolutionSelected
         && !IsHdPlusResolutionSelected
         && !IsHdResolutionSelected;
 
-    /// <summary>
-    /// 当前分辨率的显示文本，形如 <c>1920 × 1080</c>。
-    /// </summary>
     public string CurrentResolutionText => IsAutomaticResolution
         ? Locale.Get("Menu.Resolution.Automatic")
         : $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
 
-    /// <summary>是否按窗口空间调整分身桌面。</summary>
     public bool IsAutomaticResolution => _settings.Current.Session.AutomaticDesktopSize;
 
-    /// <summary>是否选用了固定分辨率。</summary>
     public bool IsFixedResolution => !IsAutomaticResolution;
 
-    /// <summary>
-    /// 分身桌面的宽高比。画面布局与小窗尺寸都按设定分辨率计算。
-    /// </summary>
     public double DesktopAspectRatio
     {
         get
@@ -292,9 +238,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
-    /// </summary>
     public async Task LogoffAndHideAsync()
     {
         if (IsSessionClosing)
@@ -307,7 +250,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         try
         {
-            // 先让「正在关闭」状态完成渲染，再执行可能耗时的注销操作。
             await Dispatcher.Yield(DispatcherPriority.Render);
             await _childSessionService.LogoffAndHideAsync();
         }
@@ -346,8 +288,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _settings.Update(s => s with { Launch = s.Launch with { AutoLaunchOnConnect = value } });
 
-        // 打开自动启动时如果已经开着「管理员权限」，要补一次明确授权
-        // （用户可能是先勾了提权、再勾自动启动）。
         if (value && _settings.Current.Launch.RunAsAdministrator)
         {
             _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: true);
@@ -358,28 +298,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _settings.Update(s => s with { Launch = s.Launch with { RunAsAdministrator = value } });
 
-        // 「自动启动 + 提权」= 每次连上分身都会以管理员权限跑这个程序。
-        // 这是一条需要用户明确点头的路径，所以在这里要一次确认，
-        // 确认结果与目标程序绑定后存下来，后面就不再拦。
         if (value && _settings.Current.Launch.AutoLaunchOnConnect)
         {
             _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: false);
         }
         else if (!value)
         {
-            // 关掉提权就不需要这份授权了，顺手清掉，避免以后误用。
             _settings.Update(s => s with { Launch = s.Launch with { ElevatedAutoLaunchConsent = null } });
         }
     }
 
-    /// <summary>
-    /// 为「自动启动 + 管理员权限」取得一次性授权。
-    ///
-    /// 授权与当前目标程序的路径、参数绑定：之后换了目标程序就要重新确认。
-    /// 没选过目标程序时先不弹（等选了目标再说），避免弹一个没有对象的确认框。
-    /// </summary>
-    /// <param name="revertAutoLaunch">用户拒绝时，是否把「自动启动」开关退回关闭。</param>
-    /// <param name="launchImmediately">授权成功后立刻启动一次（用于「连接时被跳过」的补救）。</param>
     private async Task EnsureElevatedAutoLaunchConsentAsync(
         bool revertAutoLaunch,
         bool launchImmediately = false)
@@ -434,8 +362,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (launchImmediately)
         {
-            // 这次连接时因为没授权被跳过了：现在补上，立刻启动一次，
-            // 用户不必再去菜单里点「立即在分身中启动」。
             try
             {
                 await _childSessionService.LaunchTargetAsync();
@@ -453,14 +379,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// 启动桌面分身。启动前依次检查环境阻塞项与风险项，用户选择不继续则中止。
-    /// </summary>
     [RelayCommand]
     private async Task StartAsync()
     {
-        // 记下代际要放在最前面：下面这个说明框不是模态的，用户完全可能在它开着的时候
-        // 从诊断面板关掉桌面分身，随后「同意」接着把会话又建回来。
         var startGeneration = _childSessionService.StartGeneration;
 
         if (!await EnsureSystemChangeDisclosedAsync())
@@ -470,12 +391,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (_childSessionService.ConnectedState != 1)
         {
-            // 连接只等必要检查；完整扫描由诊断面板按需运行。
             await _childSessionService.RefreshEnvironmentCheckAsync();
 
-            // 服务只是「没启动」时先替用户拉一次：状态栏已经写着「TermService：未启动」，
-            // 用户点「启动」即视为同意。被禁用或启动失败的情况不在这里处理，
-            // 照常走下面的拦截提示，由用户到诊断面板里修。
             if (_childSessionService.HasBlockingEnvironmentIssue
                 && await _childSessionService.TryStartTermServiceIfStoppedAsync())
             {
@@ -483,9 +400,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _childSessionService.RefreshState();
             }
 
-            // 阻塞项（例如缺少 RDP 主机）直接拒绝，避免用户白等 60 秒超时。
-            // 不再弹一个只有「我知道了」的框——那是个死胡同；直接把诊断面板推到用户面前，
-            // 他下一步要做的事（修复）就在那里。
             if (_childSessionService.HasBlockingEnvironmentIssue)
             {
                 ShowDiagnostics(showAll: false, startupFailure: true);
@@ -494,7 +408,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             if (_childSessionService.HasEnvironmentIssue)
             {
-                // 风险项只是提示，不应该挡住本来可以连上的用户。
                 var confirmed = await Dialogs.ConfirmAsync(
                     _childSessionService.EnvironmentIssueSummary
                     + Locale.Get("Startup.IssueConfirm.Suffix"),
@@ -513,7 +426,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             await Dispatcher.Yield(DispatcherPriority.Background);
 
-            // 带上代际：等待期间被注销的启动由服务侧直接放弃。
             await _childSessionService.StartAsync(startGeneration);
         }
         catch (Exception exception)
@@ -527,13 +439,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// 首次启动前，把「会修改系统级设置」这件事明确告诉用户。
-    ///
-    /// 这一步不能省：`WTSEnableChildSessions(true)` 是持久设置，重启后依然生效，
-    /// 用户有权在第一次动手之前就知道，而不是事后从 README 里读到。
-    /// </summary>
-    /// <returns>用户是否同意继续。</returns>
     private async Task<bool> EnsureSystemChangeDisclosedAsync()
     {
         if (_settings.Current.ChildSessionNoticeAccepted)
@@ -565,9 +470,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Execute(_childSessionService.ShowChildSessionTaskView);
     }
 
-    /// <summary>
-    /// 选择要在分身中启动的程序。选择后立即保存，下次连接时自动启动。
-    /// </summary>
     [RelayCommand]
     private void SelectTargetProgram()
     {
@@ -589,7 +491,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var path = Path.GetFullPath(fileDialog.FileName);
         _settings.Update(s =>
         {
-            // Build and publish the target and its bounded history as one snapshot.
             var recent = s.Launch.RecentTargets.RemoveAll(item =>
                 string.Equals(item, path, StringComparison.OrdinalIgnoreCase)).Insert(0, path);
             if (recent.Count > LaunchSettings.MaxRecentTargets)
@@ -602,8 +503,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 Locale.Format("Notify.TargetSelected.Message", Path.GetFileName(path)),
             InfoBarSeverity.Success);
 
-        // 换了目标程序，之前那份「自动以管理员权限启动」的授权就作废了
-        // （它是和路径绑定的），这里重新确认一次；不确认就退化成「跳过并提示」。
         var launch = _settings.Current.Launch;
         if (launch.RunAsAdministrator && launch.AutoLaunchOnConnect)
         {
@@ -611,16 +510,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// 在分身中立即启动当前目标程序。
-    /// </summary>
     [RelayCommand]
     private async Task LaunchTargetAsync()
     {
         var launch = _settings.Current.Launch;
         if (launch.RunAsAdministrator && !string.IsNullOrWhiteSpace(launch.TargetPath))
         {
-            // 提权启动等于在本机管理员上下文里执行这个文件，必须让用户看清目标再确认一次。
             var confirmed = await Dialogs.ConfirmAsync(
             Locale.Format(
                 "Startup.ElevatedLaunch.Message",
@@ -638,32 +533,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         await ExecuteAsync(_childSessionService.LaunchTargetAsync);
     }
 
-    /// <summary>
-    /// 切换「连接成功后自动启动目标程序」。
-    /// </summary>
     [RelayCommand]
     private void ToggleAutoLaunch()
     {
         AutoLaunchOnConnect = !AutoLaunchOnConnect;
     }
 
-    /// <summary>
-    /// 切换「以管理员权限启动目标程序」。
-    /// </summary>
     [RelayCommand]
     private void ToggleRunAsAdministrator()
     {
         RunAsAdministrator = !RunAsAdministrator;
     }
 
-    /// <summary>
-    /// 自动登录菜单文本。
-    /// </summary>
     public string AutoLoginMenuHeader => AutoLoginEnabled
         ? Locale.Get("Menu.AutoLogin.Enabled")
         : Locale.Get("Menu.AutoLogin.Disabled");
 
-    /// <summary>窗口关闭时释放服务事件订阅。</summary>
     public void Dispose()
     {
         if (_disposed) return;
@@ -678,11 +563,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
     }
 
-    /// <summary>
-    /// 全屏时提示「分身分辨率与屏幕分辨率不一致」。
-    /// </summary>
-    /// <param name="screenWidth">屏幕物理宽度。</param>
-    /// <param name="screenHeight">屏幕物理高度。</param>
     internal void NotifyFullscreenResolution(int screenWidth, int screenHeight)
     {
         var session = _settings.Current.Session;
@@ -703,35 +583,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             TimeSpan.FromSeconds(12));
     }
 
-    /// <summary>
-    /// 分身分辨率被改动（菜单里改的，或检测到分身内部自己改的）。
-    /// 刷新分辨率菜单的勾选状态与状态栏文本。
-    /// </summary>
     private void OnDesktopSizeChanged(object? sender, EventArgs e)
     {
         NotifyResolutionChanged();
     }
 
-    /// <summary>
-    /// 打开诊断与修复面板。已经打开时把它叫到前面并刷新一次。
-    /// </summary>
     [RelayCommand]
     private void OpenDiagnostics() => ShowDiagnostics(showAll: false);
 
-    /// <summary>
-    /// 打开「全部检查项」视图：把当前没有触发的检查也列出来。
-    ///
-    /// 入口是「按住 Shift 点诊断与修复」。正常视图只列当前存在的问题，
-    /// 想核对某条文案（尤其是改翻译）时根本看不到它——这个视图补上这一块。
-    /// 不带 [RelayCommand]：它需要参数，由菜单项的 Click 事件直接调用。
-    /// </summary>
-    /// <param name="showAll">是否列出未触发的检查项。</param>
-    /// <param name="startupFailure">
-    /// true 表示这次是被「启动失败」带进来的：面板顶部会显示「启动失败」与下一步引导。
-    /// </param>
-    /// <param name="credentialHint">
-    /// true 表示补一条「密码可能不正确」的运行时结论。只有连接失败后的现场才传 true。
-    /// </param>
     internal void ShowDiagnostics(
         bool showAll,
         bool startupFailure = false,
@@ -762,13 +621,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Dialogs.Show(window);
     }
 
-    /// <summary>
-    /// 打开「自动登录方式」对话框：让用户在本程序自动登录与 Windows 系统自动登录之间自己选。
-    ///
-    /// 已经启用本程序的自动登录时不再弹这个对话框：里面那个「启用自动登录」按钮
-    /// 对着已经启用的用户是废话，用户点进来通常就是想换密码——直接复用
-    /// 「设置登录密码」的弹窗。（系统自动登录有单独的菜单项，不受影响。）
-    /// </summary>
     [RelayCommand]
     private async Task ShowAutoLoginOptionsAsync()
     {
@@ -810,9 +662,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// 直接打开 Windows 的 netplwiz，配置系统级自动登录。
-    /// </summary>
     [RelayCommand]
     private void OpenSystemAutoLoginSettings()
     {
@@ -835,9 +684,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             TimeSpan.FromSeconds(12));
     }
 
-    /// <summary>
-    /// 启用本程序自带的自动登录（调用方负责先确保密码已保存）。
-    /// </summary>
     private void EnableAppAutoLogin()
     {
         var autoLogin = _autoLogin;
@@ -850,9 +696,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             TimeSpan.FromSeconds(7));
     }
 
-    /// <summary>
-    /// 启用 / 关闭分身自动登录。
-    /// </summary>
     [RelayCommand]
     private async Task ToggleAutoLoginAsync()
     {
@@ -874,7 +717,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        // 没有密码就先要一个：只开开关不存密码，等于开了个没用的开关。
         if (!autoLogin.HasStoredPassword && !await TrySaveAndVerifyPasswordAsync())
         {
             return;
@@ -883,18 +725,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         EnableAppAutoLogin();
     }
 
-    /// <summary>
-    /// 设置（或更新）自动登录密码，并立即校验一次。
-    /// </summary>
     [RelayCommand]
     private async Task SetAutoLoginPasswordAsync()
     {
         _ = await TrySaveAndVerifyPasswordAsync();
     }
 
-    /// <summary>
-    /// 清除已保存的自动登录密码，并关闭自动登录。
-    /// </summary>
     [RelayCommand]
     private void ClearAutoLoginPassword()
     {
@@ -908,16 +744,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             InfoBarSeverity.Informational);
     }
 
-    /// <summary>
-    /// 弹出密码框，在**弹窗内**完成校验，验证通过才保存。
-    ///
-    /// 校验用 <c>LogonUser</c> 的交互式登录（LOGON32_LOGON_INTERACTIVE）：不弹系统框、
-    /// 不创建进程；对微软账户会先比对本机缓存，不匹配时联网校验并回写缓存，
-    /// 因此云端改密后也能直接得到真实结论，顺带把缓存修好。
-    ///
-    /// 失败时窗口保持打开、显示原因，密码不落盘——避免把错密码存进去覆盖原来的正确密码。
-    /// </summary>
-    /// <returns>验证通过并保存成功返回 true。</returns>
     private async Task<bool> TrySaveAndVerifyPasswordAsync()
     {
         var autoLogin = _autoLogin;
@@ -943,7 +769,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     return PasswordValidationResult.Fail(BuildVerifyFailureMessage(check, errorCode));
                 }
 
-                // 只有验证通过才落盘；失败时原有密码保持不变。
                 return autoLogin.SavePassword(password)
                     ? PasswordValidationResult.Ok()
                     : PasswordValidationResult.Fail(Locale.Get("AutoLogin.SaveFailed.Message"));
@@ -964,12 +789,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         return true;
     }
 
-    /// <summary>
-    /// 把校验失败翻译成一句可执行的话，显示在密码框下面。
-    ///
-    /// 1326 已用交互式登录校验过（会对微软账户联网验证），所以「密码错」与「网络不通」
-    /// 会得到同一个错误码，文案把这两种可能一起说清楚，而不是断言密码错了。
-    /// </summary>
     private static string BuildVerifyFailureMessage(
         AutoLoginService.PasswordCheckResult result,
         int errorCode)
@@ -993,9 +812,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         };
     }
 
-    /// <summary>
-    /// 切换分辨率。参数形如 <c>1920x1080</c>。
-    /// </summary>
     [RelayCommand]
     private void SelectResolution(string? resolution)
     {
@@ -1020,9 +836,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         NotifyResolutionChanged();
     }
 
-    /// <summary>
-    /// 打开对话框输入自定义分辨率。
-    /// </summary>
     [RelayCommand]
     private async Task CustomResolutionAsync()
     {
@@ -1059,7 +872,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (Execute(_childSessionService.UseAutomaticDesktopSize)) NotifyResolutionChanged();
     }
 
-    /// <summary>原生控件拒绝联机尺寸更新时给出可操作的提示。</summary>
     internal void NotifyAutomaticResolutionUnavailable() => ShowNotification(
         Locale.Get("Notify.AutomaticResolution.Title"), Locale.Get("Notify.AutomaticResolution.Message"),
         InfoBarSeverity.Warning, TimeSpan.FromSeconds(12));
@@ -1067,11 +879,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void UseAdaptive()
     {
-        // 菜单项是勾选框：勾上 = 自适应缩放，取消勾选 = 1:1 原始像素。
         var useAdaptive = !IsAdaptive;
         if (!Execute(() => _childSessionService.SetSmartSizing(useAdaptive)))
         {
-            // WPF 已在命令执行前把勾选拨过去了，切换失败要把勾选状态拉回真实值。
             OnPropertyChanged(nameof(IsAdaptive));
             return;
         }
@@ -1224,9 +1034,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IsTopmost = _childSessionService.TopmostEnabled;
     }
 
-    /// <summary>
-    /// 把环境快照复制到剪贴板，方便用户在反馈问题时直接粘贴。
-    /// </summary>
     [RelayCommand]
     private void CopyDiagnostics()
     {
@@ -1245,37 +1052,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// 打开日志目录。
-    /// </summary>
     [RelayCommand]
     private void OpenLogFolder()
     {
         Execute(() => OpenDirectory(AppLog.LogDirectory));
     }
 
-    /// <summary>
-    /// 打开设置文件所在目录。
-    /// </summary>
     [RelayCommand]
     private void OpenSettingsFolder()
     {
         Execute(() => OpenDirectory(_settings.SettingsDirectory));
     }
 
-    /// <summary>
-    /// 用资源管理器打开目录。
-    ///
-    /// 这里刻意不直接 ShellExecute 目录路径：本程序以管理员权限运行，
-    /// 对用户可写目录做 ShellExecute 会执行该目录下的 autorun 类处理程序。
-    /// </summary>
     private static void OpenDirectory(string directory)
     {
         Directory.CreateDirectory(directory);
 
-        // 必须给出 explorer.exe 的完整路径：UseShellExecute=false 走 CreateProcess 的搜索顺序，
-        // 第一站是「本程序所在目录」。本程序以管理员权限运行，如果被解压到 Downloads 这类
-        // 用户可写目录，同目录放一个 explorer.exe 就能在管理员上下文里执行。
         var explorerPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "explorer.exe");
@@ -1284,14 +1076,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             UseShellExecute = false
         };
 
-        // 用 ArgumentList 而不是手工拼引号，避免目录名含引号时参数被截断。
         startInfo.ArgumentList.Add(directory);
         _ = Process.Start(startInfo);
     }
 
-    /// <summary>
-    /// 关闭 Windows 的 Child Sessions 功能，恢复系统原状。
-    /// </summary>
     [RelayCommand]
     private async Task DisableChildSessionsAsync()
     {
@@ -1386,9 +1174,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     InfoBarSeverity.Error,
                     TimeSpan.FromSeconds(10));
 
-                // 连接失败时自动弹诊断面板：RDP ActiveX 只会回报「发生内部错误」，
-                // 真正的原因几乎都在环境检查里，让用户自己去菜单里找太绕。
-                // 打上「启动失败」横幅并带上「密码可能不正确」的推断——两者都是这次失败的一部分。
                 ShowDiagnostics(
                     showAll: false,
                     startupFailure: true,
@@ -1396,12 +1181,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }));
     }
 
-    /// <summary>
-    /// 面板上「设置自动登录…」被点击：输入并验证密码，通过后启用本程序的自动登录。
-    ///
-    /// 「密码可能不正确」这条结论只有用户把密码重设一次才算处理掉，
-    /// 所以成功之后要一并作废推断，让面板上的那条跟着消失。
-    /// </summary>
     private async void OnPasswordSetupRequested(object? sender, EventArgs e)
     {
         if (!await TrySaveAndVerifyPasswordAsync())
@@ -1447,8 +1226,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (_disposed) return;
                 var launch = _settings.Current.Launch;
 
-                // 用户其实早就把两个开关都勾上了（比如从旧版本带过来的设置），
-                // 但「确认一次」这个动作没发生过——这里当场问，别让它一直跳过。
                 if (launch.RunAsAdministrator
                     && launch.AutoLaunchOnConnect
                     && !string.IsNullOrWhiteSpace(launch.TargetPath)
@@ -1513,12 +1290,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _notificationTimer.Start();
     }
 
-    /// <summary>
-    /// 通知是否仍在有效期内（超时定时器还没走完）。
-    ///
-    /// 窗口隐藏时通知条会被临时关掉，而它是两向绑定的，一关就把 IsNotificationOpen
-    /// 写回 false。所以恢复窗口时不能看那个值，只能看定时器还在不在跑。
-    /// </summary>
     public bool IsNotificationActive => _notificationTimer.IsEnabled;
 
     private void OnNotificationTimerTick(object? sender, EventArgs e)
@@ -1540,8 +1311,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IsRdpConnected = connectedState == 1;
         IsConnectionPromptVisible = IsSessionClosing || (connectedState == 0 && !_startRequested);
 
-        // 连上了说明凭据是对的：这次失败的推断作废，面板上那条提示跟着撤掉。
-        // 只在确实还挂着推断时才动手，避免每轮轮询都写一次。
         if (IsRdpConnected && _childSessionService.CredentialFailureSuspected)
         {
             _childSessionService.ClearCredentialFailureSuspected();

@@ -6,7 +6,6 @@ using DesktopTwin.Input;
 
 namespace DesktopTwinInputReceiver
 {
-    /// <summary>The IO thread owns the lease, including all releases after timeout, EOF or malformed input.</summary>
     internal static class ReceiverLoop
     {
         internal static void Run(ReceiverPipeStream pipe, int session, InputLease lease)
@@ -30,7 +29,7 @@ namespace DesktopTwinInputReceiver
             finally
             {
                 try { lease.Reset(); }
-                catch (Win32Exception) { } // The input desktop may already have ended during session shutdown.
+                catch (Win32Exception) { }
             }
         }
 

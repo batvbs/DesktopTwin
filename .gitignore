@@ -1,4 +1,3 @@
-## 构建产物
 [Bb]in/
 [Oo]bj/
 [Ll]og/
@@ -6,7 +5,6 @@
 publish/
 artifacts/
 
-## Visual Studio / Rider
 .vs/
 .idea/
 *.user
@@ -15,7 +13,6 @@ artifacts/
 *.sln.docstates
 *.DotSettings.user
 
-## 测试与覆盖率
 [Tt]est[Rr]esult*/
 coverage*.json
 !build/coverage-policy.json
@@ -23,25 +20,19 @@ coverage*.xml
 *.coverage
 *.coveragexml
 
-## 打包
 *.nupkg
 *.snupkg
 *.zip
 
-## 系统
 Thumbs.db
 Desktop.ini
 .DS_Store
 
-## 本地临时文件
 *.tmp
 *.bak
 *.orig
 
-## WPF 增量编译留下的临时工程文件
 *_wpftmp.csproj
 
-# 界面语言文件：属于用户/译者自己的数据，不进仓库。
-# 例外是 Localization/ 下随仓库分发的成品译文，见该目录的 README。
 *.lng
 !Localization/*.lng

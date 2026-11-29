@@ -15,16 +15,8 @@ using FormsScreen = System.Windows.Forms.Screen;
 
 namespace DesktopTwin.View.Behaviors;
 
-/// <summary>
-/// 负责窗口尺寸切换与位置记忆：
-/// 1. <see cref="ResizeRequest"/> 变化时按 <see cref="TargetWidth"/> 与 <see cref="AspectRatio"/> 重算窗口尺寸；
-/// 2. 普通窗口与小窗模式各自记忆位置，并保证标题栏始终有可见部分留在某个屏幕内。
-/// </summary>
 public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
 {
-    /// <summary>
-    /// 目标窗口宽度（设备无关像素）。
-    /// </summary>
     public static readonly DependencyProperty TargetWidthProperty =
         DependencyProperty.Register(
             nameof(TargetWidth),
@@ -32,9 +24,6 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             typeof(WindowResizeBehavior),
             new PropertyMetadata(double.NaN));
 
-    /// <summary>
-    /// 内容区宽高比。
-    /// </summary>
     public static readonly DependencyProperty AspectRatioProperty =
         DependencyProperty.Register(
             nameof(AspectRatio),
@@ -42,9 +31,6 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             typeof(WindowResizeBehavior),
             new PropertyMetadata(double.NaN));
 
-    /// <summary>
-    /// 尺寸重算请求号。值变化即触发一次重算，避免依赖绑定值的语义。
-    /// </summary>
     public static readonly DependencyProperty ResizeRequestProperty =
         DependencyProperty.Register(
             nameof(ResizeRequest),
@@ -52,9 +38,6 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             typeof(WindowResizeBehavior),
             new PropertyMetadata(0, OnResizeRequestChanged));
 
-    /// <summary>
-    /// 当前是否处于小窗模式。
-    /// </summary>
     public static readonly DependencyProperty IsSmallWindowModeProperty =
         DependencyProperty.Register(
             nameof(IsSmallWindowMode),
@@ -62,18 +45,12 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             typeof(WindowResizeBehavior),
             new PropertyMetadata(false));
 
-    /// <summary>
-    /// 普通窗口模式下的记忆位置。
-    /// </summary>
     public static readonly DependencyProperty NormalWindowPositionProperty =
         DependencyProperty.Register(
             nameof(NormalWindowPosition),
             typeof(WindowPosition),
             typeof(WindowResizeBehavior));
 
-    /// <summary>
-    /// 小窗模式下的记忆位置。
-    /// </summary>
     public static readonly DependencyProperty SmallWindowPositionProperty =
         DependencyProperty.Register(
             nameof(SmallWindowPosition),
@@ -87,61 +64,42 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
     private HwndSource? _source;
     private bool _positionCorrectionPending;
 
-    /// <summary>
-    /// 目标窗口宽度。
-    /// </summary>
     public double TargetWidth
     {
         get => (double)GetValue(TargetWidthProperty);
         set => SetValue(TargetWidthProperty, value);
     }
 
-    /// <summary>
-    /// 内容区宽高比。
-    /// </summary>
     public double AspectRatio
     {
         get => (double)GetValue(AspectRatioProperty);
         set => SetValue(AspectRatioProperty, value);
     }
 
-    /// <summary>
-    /// 尺寸重算请求号。
-    /// </summary>
     public int ResizeRequest
     {
         get => (int)GetValue(ResizeRequestProperty);
         set => SetValue(ResizeRequestProperty, value);
     }
 
-    /// <summary>
-    /// 当前是否处于小窗模式。
-    /// </summary>
     public bool IsSmallWindowMode
     {
         get => (bool)GetValue(IsSmallWindowModeProperty);
         set => SetValue(IsSmallWindowModeProperty, value);
     }
 
-    /// <summary>
-    /// 普通窗口模式下的记忆位置。
-    /// </summary>
     public WindowPosition? NormalWindowPosition
     {
         get => (WindowPosition?)GetValue(NormalWindowPositionProperty);
         set => SetValue(NormalWindowPositionProperty, value);
     }
 
-    /// <summary>
-    /// 小窗模式下的记忆位置。
-    /// </summary>
     public WindowPosition? SmallWindowPosition
     {
         get => (WindowPosition?)GetValue(SmallWindowPositionProperty);
         set => SetValue(SmallWindowPositionProperty, value);
     }
 
-    /// <inheritdoc />
     protected override void OnAttached()
     {
         base.OnAttached();
@@ -154,7 +112,6 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         }
     }
 
-    /// <inheritdoc />
     protected override void OnDetaching()
     {
         AssociatedObject.Loaded -= OnAssociatedObjectLoaded;
@@ -209,7 +166,6 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         _savePositionTimer.Tick += OnSavePositionTimerTick;
         _source = HwndSource.FromHwnd(new WindowInteropHelper(_window).Handle);
         _source?.AddHook(WindowProc);
-        // 首次恢复前不能保存当前临时位置，否则会覆盖待恢复的旧位置。
         _isApplyingPlacement = true;
         _ = _window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ResizeWindowCore));
     }
@@ -465,7 +421,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
     private nint WindowProc(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
         if (_window?.ResizeMode == ResizeMode.NoResize || _window?.WindowState != WindowState.Normal) return 0;
-        if (message == 0x0216 && lParam != 0) // WM_MOVING: constrain the proposed rectangle before it is applied.
+        if (message == 0x0216 && lParam != 0)
         {
             var rect = Marshal.PtrToStructure<WindowNativeMethods.NativeRect>(lParam);
             var proposed = DrawingRectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
@@ -476,7 +432,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             handled = true;
             return 1;
         }
-        if (message is 0x007E or 0x02E0 or 0x0232) // Display change, DPI change, end move/resize.
+        if (message is 0x007E or 0x02E0 or 0x0232)
             SchedulePositionCorrection(fitWindow: message != 0x0232);
         return 0;
     }

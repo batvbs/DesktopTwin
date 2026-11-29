@@ -65,7 +65,6 @@ public sealed class PresentationLifecycleTests
     [Fact]
     public async Task HiddenUnconnectedFullscreenDoesNotScanForCredentials()
     {
-        // WPF Application.Shutdown is process-wide; keep it out of the shared native test host.
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name
             ?? throw new DirectoryNotFoundException("Missing test configuration directory.");
         var probe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",

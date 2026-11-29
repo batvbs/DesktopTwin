@@ -7,7 +7,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Real bundled process/pipe tests; heartbeat leases never send input transitions to the desktop.</summary>
 public sealed class RelativeInputReceiverTests
 {
     [Theory]
@@ -105,7 +104,6 @@ public sealed class RelativeInputReceiverTests
             session = await RelativeInputSession.ConnectAsync((uint)Process.GetCurrentProcess().SessionId, default, (path, arguments, token) =>
             {
                 receiver = Process.Start(new ProcessStartInfo(path, arguments) { UseShellExecute = false, CreateNoWindow = true });
-                // Real first-launch verification can outlast the receiver's active input lease.
                 return Task.Delay(2500, token);
             });
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -116,7 +114,6 @@ public sealed class RelativeInputReceiverTests
             Assert.Equal(0, initialStatus.InjectedMoves);
             Assert.Equal(0, initialStatus.HeldCount);
             Assert.True(initialStatus.Sequence > 0);
-            // Longer than the active lease: an unarmed peer must survive without background exchanges.
             await Task.Delay(1800, deadline.Token);
             Assert.Equal(initialStatus, session.Status);
             Assert.NotNull(receiver);
@@ -161,7 +158,6 @@ public sealed class RelativeInputReceiverTests
             Assert.Equal(passive, session.Status);
             Assert.True(session.Ready);
 
-            // Authorize heartbeats only: this test never injects a mouse/key/button into the desktop.
             session.SetForegroundLease(true);
             await WaitForStatusChangeAsync(session, passive, timeout.Token);
             var active = session.Status;
@@ -176,8 +172,6 @@ public sealed class RelativeInputReceiverTests
                 if (previous != current) { changes++; previous = current; }
                 await Task.Delay(5, timeout.Token);
             }
-            // One already in-flight active reply may precede the single revocation reply.
-            // Continued heartbeats would exceed this bound during the observation window.
             Assert.InRange(changes, 1, 2);
             var idle = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
             Assert.True(session.Ready);
@@ -226,7 +220,6 @@ public sealed class RelativeInputReceiverTests
             {
                 for (var i = 0; i < 2500; i++) session.RequestStatus();
             }, timeout.Token)));
-            // A disarmed session drops these bounded controls; no input transition is ever requested.
             for (var i = 0; i < 64; i++) Assert.True(session.TrySend(new(InputOperation.ReleasePointer)));
             AppDomain.CurrentDomain.FirstChanceException -= handler;
             Assert.Equal(0, Volatile.Read(ref signalExceptions));
@@ -291,7 +284,6 @@ public sealed class RelativeInputReceiverTests
             await pipe.WaitForConnectionAsync(timeout.Token);
             var hello = new byte[12];
             await pipe.ReadExactlyAsync(hello, timeout.Token);
-            // Authorize a lease without sending any key/button/move; expiry still closes the channel.
             var request = new byte[RelativeInputProtocol.PacketBytes];
             RelativeInputProtocol.WritePacket(request, new(InputOperation.Heartbeat, 1));
             await pipe.WriteAsync(request, timeout.Token);
@@ -329,7 +321,6 @@ public sealed class RelativeInputReceiverTests
             RelativeInputProtocol.WritePacket(request, new(InputOperation.Heartbeat, 1));
             await pipe.WriteAsync(request, timeout.Token);
             await pipe.ReadExactlyAsync(new byte[RelativeInputProtocol.StatusBytes], timeout.Token);
-            // A complete move is never sent, so this process test cannot inject any desktop input.
             await pipe.WriteAsync(new byte[] { (byte)InputOperation.Move }, timeout.Token);
             await receiver.WaitForExitAsync(timeout.Token);
             Assert.Equal(1, receiver.ExitCode);

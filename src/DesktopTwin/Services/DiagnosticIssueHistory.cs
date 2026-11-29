@@ -3,7 +3,6 @@ using System.Collections.Generic;
 
 namespace DesktopTwin.Services;
 
-/// <summary>Tracks confirmed diagnostic resolutions independently of window rendering.</summary>
 internal sealed class DiagnosticIssueHistory
 {
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
@@ -13,7 +12,6 @@ internal sealed class DiagnosticIssueHistory
     internal IReadOnlyCollection<string> ResolvedIds => _resolved;
     internal string GetTitle(string id) => _titles.TryGetValue(id, out var title) ? title : id;
 
-    /// <summary>Missing integrity evidence must revoke an earlier resolution, never imply success.</summary>
     internal void Update(IReadOnlyList<ChildSessionEnvironmentCheck.Issue> issues, bool integrityVerified)
     {
         var current = new HashSet<string>(StringComparer.Ordinal);

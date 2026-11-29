@@ -3,7 +3,6 @@ using System.Diagnostics;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>The notification buffer may drop redundant wakes, while the separate packet queue retains all input.</summary>
 public sealed class InputWakeSignalTests
 {
     [Fact]
@@ -40,7 +39,6 @@ public sealed class InputWakeSignalTests
     public void PendingWakeResultsMustBeReadyAndConsumedBeforeReuse()
     {
         using var signal = new InputWakeSignal();
-        // Deliberate invalid ValueTask consumption verifies the reusable source's safety contract.
 #pragma warning disable CA2012
         var first = signal.WaitAsync(Timeout.Infinite);
         Assert.Throws<InvalidOperationException>(() => first.GetAwaiter().GetResult());
@@ -176,7 +174,6 @@ public sealed class InputWakeSignalTests
         Assert.False(pending.IsCompleted);
         for (var i = 0; i < 10000; i++) signal.Set();
         Assert.Equal(0, Completed(pending));
-        // One in-flight read and at most one buffered notification cover the entire burst.
         Assert.Equal(0, Completed(signal.WaitAsync(Timeout.Infinite)));
         var next = signal.WaitAsync(Timeout.Infinite);
         Assert.False(next.IsCompleted);
@@ -220,7 +217,6 @@ public sealed class InputWakeSignalTests
     {
         signal.Set();
         var buffered = Completed(signal.WaitAsync(Timeout.Infinite));
-        // A distant deadline exercises timer reuse without making wall-clock speed a test condition.
         var pending = signal.WaitAsync(60000);
         if (pending.IsCompleted) throw new InvalidOperationException("Unexpected notification.");
         signal.Set();

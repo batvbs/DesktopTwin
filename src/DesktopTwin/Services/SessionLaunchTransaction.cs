@@ -6,8 +6,6 @@ namespace DesktopTwin.Services;
 
 internal static class SessionLaunchTransaction
 {
-    // The cleanup obligation begins before registration: an RPC failure may occur
-    // after Windows accepted registration but before returning its response.
     internal static async Task ExecuteAsync(Func<Task> registerAndRun, Func<Task> connect,
         Func<Task> deleteAndVerify, Func<Task> launchAndConfirm, CancellationToken cancellationToken)
     {

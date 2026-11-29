@@ -12,7 +12,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Diagnostics;
 
-/// <summary>只在命令行显式启用的当前用户命名管道；一条连接只执行一个有界请求。</summary>
 internal sealed class LocalControlBridge : IDisposable
 {
     private const int MaximumRequestBytes = 4096;
@@ -34,8 +33,6 @@ internal sealed class LocalControlBridge : IDisposable
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
             PipeAccessRights.FullControl, AccessControlType.Deny));
         security.AddAccessRule(new PipeAccessRule(sid, PipeAccessRights.FullControl, AccessControlType.Allow));
-        // CurrentUserOnly also compares elevation. An explicit user ACL permits the owner's
-        // ordinary test client to reach this opt-in elevated application without a general broker.
         _pipe = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 4096, 4096, security);
         _loop = RunAsync();
@@ -73,8 +70,6 @@ internal sealed class LocalControlBridge : IDisposable
                     var response = await HandlePacketAsync(requestStop.Token).ConfigureAwait(false);
                     await WritePacketAsync(_pipe, JsonSerializer.SerializeToUtf8Bytes(response, JsonOptions),
                         requestStop.Token).ConfigureAwait(false);
-                    // DisconnectNamedPipe can discard unread output. Wait for the client to
-                    // acknowledge the complete reply, using the same deadline as the request.
                     var acknowledgement = new byte[1];
                     await _pipe.ReadExactlyAsync(acknowledgement, requestStop.Token).ConfigureAwait(false);
                 }
@@ -84,15 +79,12 @@ internal sealed class LocalControlBridge : IDisposable
                 }
                 finally
                 {
-                    // A read from a disconnected peer marks the stream Broken, so IsConnected
-                    // is false even though Disconnect is still required before the next accept.
                     if (!_stop.IsCancellationRequested) _pipe.Disconnect();
                 }
             }
         }
         catch (Exception error) when (_stop.IsCancellationRequested && error is (OperationCanceledException or ObjectDisposedException or IOException))
         {
-            // Disposal cancels either the accept or the currently bounded request.
         }
         catch (Exception error)
         {

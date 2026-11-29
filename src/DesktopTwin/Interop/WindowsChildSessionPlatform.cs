@@ -9,41 +9,28 @@ using Microsoft.Win32;
 
 namespace DesktopTwin.Interop;
 
-/// <summary>Adapts Windows session, diagnostics and process operations to the session lifecycle.</summary>
 internal sealed class WindowsChildSessionPlatform(TimeProvider timeProvider) : IChildSessionPlatform
 {
-    /// <inheritdoc />
     public bool IsChildSessionsEnabled() => ChildSessionNativeMethods.IsChildSessionsEnabled();
-    /// <inheritdoc />
     public uint? TryGetChildSessionId() => ChildSessionNativeMethods.TryGetChildSessionId();
-    /// <inheritdoc />
     public bool IsSessionActive(uint sessionId) => ChildSessionNativeMethods.IsSessionActive(sessionId);
-    /// <inheritdoc />
     public void EnableChildSessions() => ChildSessionNativeMethods.EnableChildSessions();
-    /// <inheritdoc />
     public void DisableChildSessions() => ChildSessionNativeMethods.DisableChildSessions();
-    /// <inheritdoc />
     public (string State, string StartType) QueryTermService() => ChildSessionEnvironmentCheck.QueryTermService();
-    /// <inheritdoc />
     public Task<SessionEnvironment> CollectConnectionIssuesAsync() => Task.Run(() =>
     {
         var issues = ChildSessionEnvironmentCheck.CollectForConnection();
         return new SessionEnvironment(issues.Count > 0, ChildSessionEnvironmentCheck.HasBlockingIssue(issues),
             ChildSessionEnvironmentCheck.BuildSummary(issues));
     });
-    /// <inheritdoc />
     public Task<uint?> RequestLogoffAsync(uint sessionId) => Task.Run(() =>
         ChildSessionNativeMethods.TerminateChildSession(sessionId, wait: false));
-    /// <inheritdoc />
     public Task LaunchAsync(uint sessionId, string path, string arguments, bool elevated, CancellationToken cancellationToken) =>
         ChildSessionProcessLauncher.LaunchAsync(sessionId, path, arguments, elevated, cancellationToken);
-    /// <inheritdoc />
     public void RecordConnectionFailure(int error, int? extendedError, string message) =>
         ChildSessionEnvironmentCheck.RecordConnectionFailure(error, extendedError, message);
-    /// <inheritdoc />
     public void ClearConnectionFailure() => ChildSessionEnvironmentCheck.ClearConnectionFailure();
 
-    /// <inheritdoc />
     public bool IsLeastPrivilegeEnforced()
     {
         try
@@ -57,7 +44,6 @@ internal sealed class WindowsChildSessionPlatform(TimeProvider timeProvider) : I
         }
     }
 
-    /// <inheritdoc />
     public Task<bool> TryStartTermServiceIfStoppedAsync(CancellationToken cancellationToken) =>
         Task.Run(() => StartTermServiceCoreAsync(cancellationToken), cancellationToken);
 

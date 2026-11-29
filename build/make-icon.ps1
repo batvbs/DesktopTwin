@@ -1,23 +1,10 @@
-﻿# 从系统自带的「远程桌面连接」客户端提取图标，重打包为多尺寸 .ico。
-#
-# 用法：powershell -NoProfile -ExecutionPolicy Bypass -File build/make-icon.ps1
-#
-# 为什么不是截屏或缩放：
-#   mstsc.exe 的图标资源里已经有多档尺寸（16/32/48/256 等），
-#   直接读取 RT_GROUP_ICON + RT_ICON 原始数据并重新拼成 .ico，
-#   可以做到零缩放、零重采样，各档都是微软画的原图。
-#   用 System.Drawing.Icon.ExtractAssociatedIcon 只能拿到一档，放大后必然发虚。
-#
-# 产物：src/DesktopTwin/Assets/DesktopTwin.ico
-# 注意：图标版权归 Microsoft，随本项目一起分发属于「沿用系统视觉语言」，
-#       商用或再分发前请自行确认授权。详见 THIRD-PARTY-NOTICES.md。
+﻿# 图标版权归 Microsoft；来源及授权说明见 THIRD-PARTY-NOTICES.md。
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $outputPath = Join-Path $repoRoot 'src/DesktopTwin/Assets/DesktopTwin.ico'
 
-# 远程桌面客户端。用 System32 而不是 SysWOW64：32 位视图下可能拿到不同的资源。
 $sourcePath = Join-Path $env:SystemRoot 'System32/mstsc.exe'
 if (-not (Test-Path -LiteralPath $sourcePath)) {
     throw "找不到系统远程桌面客户端：$sourcePath"
@@ -78,7 +65,6 @@ public static class IconExtractor
         return buffer;
     }
 
-    /// <summary>取第一个图标组，把它的全部尺寸拼成标准 .ico 字节流。</summary>
     public static byte[] Extract(string path)
     {
         IntPtr module = LoadLibraryExW(path, IntPtr.Zero, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
@@ -98,7 +84,6 @@ public static class IconExtractor
             if (groupIds.Count == 0)
                 throw new InvalidOperationException("该模块没有图标组资源。");
 
-            // 资源 ID 是数值时低位就是 ID，直接按数值升序取第一个（通常是主图标）。
             groupIds.Sort(delegate(IntPtr a, IntPtr b) { return a.ToInt64().CompareTo(b.ToInt64()); });
 
             foreach (IntPtr groupId in groupIds)
@@ -148,22 +133,22 @@ public static class IconExtractor
         using (var stream = new MemoryStream())
         using (var writer = new BinaryWriter(stream))
         {
-            writer.Write((ushort)0);                 // reserved
-            writer.Write((ushort)1);                 // type = icon
-            writer.Write((ushort)images.Count);      // count
+            writer.Write((ushort)0);
+            writer.Write((ushort)1);
+            writer.Write((ushort)images.Count);
 
             int offset = 6 + images.Count * 16;
             for (int i = 0; i < images.Count; i++)
             {
                 int[] meta = entries[i];
-                writer.Write((byte)meta[0]);         // width（0 表示 256）
-                writer.Write((byte)meta[1]);         // height
-                writer.Write((byte)meta[2]);         // 调色板颜色数
-                writer.Write((byte)0);               // reserved
-                writer.Write((ushort)meta[3]);       // planes
-                writer.Write((ushort)meta[4]);       // bit count
-                writer.Write(images[i].Length);      // 数据长度
-                writer.Write(offset);                // 数据偏移
+                writer.Write((byte)meta[0]);
+                writer.Write((byte)meta[1]);
+                writer.Write((byte)meta[2]);
+                writer.Write((byte)0);
+                writer.Write((ushort)meta[3]);
+                writer.Write((ushort)meta[4]);
+                writer.Write(images[i].Length);
+                writer.Write(offset);
                 offset += images[i].Length;
             }
 
@@ -187,7 +172,6 @@ if (-not (Test-Path -LiteralPath $outputDirectory)) {
 }
 [System.IO.File]::WriteAllBytes($outputPath, $bytes)
 
-# 报告实际包含的尺寸，便于确认拿到的是多档原图而不是单一 32×32
 $count = [BitConverter]::ToUInt16($bytes, 4)
 Write-Host "已生成：$outputPath"
 Write-Host ("包含 {0} 档尺寸：" -f $count)

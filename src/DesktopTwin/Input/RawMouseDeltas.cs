@@ -2,7 +2,6 @@ using System;
 
 namespace DesktopTwin.Input;
 
-/// <summary>Relative devices bypass OS pointer acceleration; absolute devices establish a fresh baseline.</summary>
 internal sealed class RawMouseDeltas
 {
     private (nint Device, int Width, int Height, bool Virtual, int X, int Y)? _last;

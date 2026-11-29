@@ -12,7 +12,6 @@ using DesktopTwin.Launching;
 
 namespace DesktopTwin.Services;
 
-/// <summary>One authenticated companion in one child session; all writes are serialized off the UI thread.</summary>
 internal sealed class RelativeInputSession : IDisposable
 {
     private readonly NamedPipeServerStream _pipe;
@@ -31,7 +30,6 @@ internal sealed class RelativeInputSession : IDisposable
     internal RelativeInputStatus? Status { get { lock (_statusGate) return _status; } }
     private int _ready;
     internal bool Ready => Volatile.Read(ref _ready) != 0;
-    /// <summary>Completes after the single exchange loop stops using its pipe and signal.</summary>
     internal Task Completion => _loop;
     internal string? Failure { get; private set; }
     internal string PipeName { get; } = "DesktopTwin.Input." + Guid.NewGuid().ToString("N");
@@ -90,11 +88,9 @@ internal sealed class RelativeInputSession : IDisposable
         var handshake = AcceptPeerAsync(path, sessionId, budget.Token);
         try
         {
-            // A failed launch cannot produce a handshake. Preserve its cause without waiting for the pipe deadline.
             await Task.WhenAny(launchTask, handshake).ConfigureAwait(false);
             if (launchTask.IsCompleted) await launchTask.ConfigureAwait(false);
             await handshake.ConfigureAwait(false);
-            // No foreground lease is issued by the controller until creation verification finishes.
             _loop = RunAsync(sessionId);
             await launchTask.ConfigureAwait(false);
             budget.Token.ThrowIfCancellationRequested();
@@ -143,17 +139,14 @@ internal sealed class RelativeInputSession : IDisposable
         if (identity.User is null || identity.User != peer) throw new IOException("Input receiver user does not match.");
     }
 
-    // If the UI stalls or loses focus, its short authorization expires even while IO still runs.
     internal void SetForegroundLease(bool allowed)
     {
         var now = _signal.Milliseconds;
         var previous = Interlocked.Exchange(ref _armedUntil, allowed ? now + 250 : 0);
         if (!allowed && previous != 0) _queue.Clear();
-        // Repeated UI samples renew a lease, not another reset/heartbeat round trip.
         if (allowed ? previous <= now : previous != 0) Signal();
     }
 
-    /// <summary>Requests one fresh status without granting a lease or starting a periodic heartbeat.</summary>
     internal void RequestStatus()
     {
         if (!Ready || Volatile.Read(ref _disposed) != 0) return;
@@ -186,15 +179,12 @@ internal sealed class RelativeInputSession : IDisposable
         finally
         {
             Volatile.Write(ref _ready, 0);
-            // Release the adapter's borrowed handle before closing the pipe, including loop failures
-            // that precede an explicit session disposal. Otherwise the peer cannot observe EOF.
             try { _transport.Dispose(); }
             finally { _pipe.Dispose(); }
         }
     }
     private void PublishStatus(RelativeInputStatus status)
     {
-        // Copy one immutable value under a short lock; readers cannot see torn fields or buffer reuse.
         lock (_statusGate) _status = status with { Sequence = (_status?.Sequence ?? 0) + 1 };
     }
     public void Dispose()

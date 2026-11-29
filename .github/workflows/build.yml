@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
@@ -35,7 +35,7 @@ jobs:
           }
 
       - name: 安装 .NET SDK
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           global-json-file: global.json
 
@@ -51,11 +51,9 @@ jobs:
       - name: 编译（Release，警告视为错误）
         run: dotnet build DesktopTwin.sln -c Release --no-restore -warnaserror
 
-      # 用 Windows PowerShell 而不是 pwsh：脚本在 5.1 上验证过，两个引擎的正则/编码行为不完全一致。
       - name: 校验 XAML 绑定与资源键
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build/verify-xaml.ps1
 
-      # 安全常量必须只有一处定义。这类约束编译器管不到，测试也测不出来。
       - name: 校验常量单一来源
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build/verify-invariants.ps1
 
@@ -80,7 +78,7 @@ jobs:
 
       - name: 上传测试及完整应用覆盖率报告
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: quality-reports
           path: |
@@ -90,7 +88,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # 一次产出两个版本：自带运行时的给普通用户，框架依赖的给已装 .NET 10 的机器。
       - name: 发布（自带运行时）
         run: >
           dotnet publish src/DesktopTwin/DesktopTwin.csproj
@@ -112,12 +109,11 @@ jobs:
           -p:RestoreLockedMode=true
           -o artifacts/publish/framework
 
-      # 发布包只给最终用户看，调试符号既没用又占体积，还会暴露源码路径。
       - name: 剔除调试符号
         run: Get-ChildItem artifacts/publish -Filter *.pdb -Recurse | Remove-Item -Force
 
       - name: 上传构建产物
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: DesktopTwin-win-x64
           path: artifacts/publish
@@ -142,24 +138,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      # 必须先 checkout 再下载产物：actions/checkout 默认 clean=true，
-      # 会把工作区里未跟踪的文件（包括刚下载的 artifact）一起清掉。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: DesktopTwin-win-x64
           path: artifacts/publish
 
-      # 文件名用英文并带版本号，和本地 build.ps1 产出的名字保持一致。
-      # 三个文件直接作为 Release 附件，不再打 zip。
-      #
-      # 为什么不用中文文件名：GitHub 保存 Release 附件时会把中文截断
-      # （桌面分身-0.2.2.exe -> -0.2.2.exe，使用说明.txt -> default.txt），
-      # gh CLI 和 REST API 都试过，都拦不住。程序本身不依赖自身文件名，
-      # 中文文件名照样能跑，只是发布环节改用英文。
       - name: 准备三个文件
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
@@ -170,7 +157,6 @@ jobs:
           Copy-Item "artifacts/publish/standalone/DesktopTwin.exe" $standaloneExe
           Copy-Item "artifacts/publish/framework/DesktopTwin.exe" $frameworkExe
 
-          # 两个 exe 名字相近，哈希要分别给出，所以写进说明文件里。
           $standaloneHash = (Get-FileHash $standaloneExe -Algorithm SHA256).Hash
           $frameworkHash = (Get-FileHash $frameworkExe -Algorithm SHA256).Hash
 
@@ -187,8 +173,6 @@ jobs:
             "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)"
           }
 
-      # 三个文件直接作为附件，不打 zip：用户点开就能下到要用的那一个。
-      # 校验值写在 README.txt 里，不再单独出 SHA256SUMS.txt。
       - name: 创建 Release
         shell: pwsh
         env:
@@ -196,8 +180,6 @@ jobs:
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
 
-          # gh 将附件上传到草稿后才公开发行，避免留下可见但缺少附件的发行。
-          # 优先使用仓库中的手写发行说明；没有对应文件时才生成说明。
           $notesFile = "build/release-notes/${{ github.ref_name }}.md"
           $files = @(Get-ChildItem "stage" -File | Select-Object -ExpandProperty FullName)
           if ($files.Count -ne 3) {

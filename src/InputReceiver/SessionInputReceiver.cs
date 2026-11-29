@@ -9,7 +9,6 @@ using DesktopTwin.Input;
 
 namespace DesktopTwinInputReceiver
 {
-    /// <summary>Session-scoped receiver. No command execution, installation, hooks or startup entries.</summary>
     internal static class Program
     {
         [STAThread]

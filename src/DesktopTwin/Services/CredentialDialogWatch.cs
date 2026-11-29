@@ -4,7 +4,6 @@ using System.Threading.Tasks;
 
 namespace DesktopTwin.Services;
 
-/// <summary>Owns queued and running watchers, including cancellation and the handoff to a new connection.</summary>
 internal sealed class CredentialDialogWatch : IDisposable
 {
     private readonly object _sync = new();
@@ -24,7 +23,6 @@ internal sealed class CredentialDialogWatch : IDisposable
         {
             if (_disposed || _started) return;
             var cancellation = new CancellationTokenSource();
-            // Capture before queuing. Only the worker disposes this source, after all use ends.
             var token = cancellation.Token;
             var previous = _completion;
             _cancellation = cancellation;
@@ -48,7 +46,6 @@ internal sealed class CredentialDialogWatch : IDisposable
     {
         try
         {
-            // Cancellation cannot interrupt a COM call already in progress. Drain it before the next generation.
             await previous.ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             await watch(token).ConfigureAwait(false);

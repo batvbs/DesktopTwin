@@ -171,7 +171,6 @@ public sealed class SessionLifecycleTests
         using var rig = new SessionTestRig();
         var first = rig.Service.StartAsync();
         rig.View.Client.Fail();
-        // A fired callback is already queued on the UI thread when logoff cancels it.
         rig.Time.Advance(TimeSpan.FromSeconds(4));
         await rig.Service.LogoffAndHideAsync();
         await first;
@@ -281,7 +280,6 @@ public sealed class SessionLifecycleTests
         Assert.Equal(1, rig.AutoLogin.Starts);
         rig.View.Client.DisconnectImmediately = false;
         rig.Service.SetAudioMuted(true);
-        // A stale native Connected=2 is not evidence of an owned login attempt.
         rig.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(1, rig.AutoLogin.Starts);
         rig.View.Client.ConnectedState = 0;
@@ -366,7 +364,6 @@ public sealed class SessionLifecycleTests
         Assert.False(rig.View.IsVisible);
         Assert.Equal(1, rig.View.ShowCalls);
         rig.Time.Advance(TimeSpan.FromSeconds(5));
-        // The only connection timer is its deadline; idle status reads no longer queue UI work.
         Assert.Equal(0, rig.Dispatcher.QueuedCount);
         rig.Dispatcher.Drain();
         rig.View.Client.Login();

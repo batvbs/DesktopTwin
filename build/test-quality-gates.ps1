@@ -1,4 +1,3 @@
-# Prove the gate rejects missing reports, skipped tests and insufficient coverage.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $directory = Join-Path ([IO.Path]::GetTempPath()) ('DesktopTwin-quality-' + [Guid]::NewGuid().ToString('N'))
@@ -55,7 +54,6 @@ try {
     Write-Host 'Registered release gate negative checks passed.'
 }
 finally {
-    # Remove only these explicitly created files, without recursively deleting a computed path.
     foreach ($file in @($trx, $coverage, $policy)) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     }

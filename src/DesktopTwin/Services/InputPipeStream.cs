@@ -10,7 +10,6 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DesktopTwin.Services;
 
-/// <summary>Serial native pipe IO on a pool worker; its ValueTask resumes there without another enqueue.</summary>
 internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTaskSource
 {
     private readonly object _gate = new();
@@ -21,7 +20,7 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
     private static readonly NativeWaitCallback Callback = OnCompleted;
     [ThreadStatic] private static bool _completingIo;
     private CancellationTokenRegistration _cancellation;
-    private ManualResetValueTaskSourceCore<int> _source; // Continuations may run on the native IO worker.
+    private ManualResetValueTaskSourceCore<int> _source;
     private GCHandle _requestPin, _statusPin, _context;
     private IntPtr _handle, _overlapped, _wait, _requestAddress, _statusAddress;
     private bool _handleOwned, _disposed, _inOperation, _awaitingResult, _writing;
@@ -47,21 +46,17 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             _overlapped = Marshal.AllocHGlobal(Marshal.SizeOf<OverlappedData>());
             Marshal.StructureToPtr(new OverlappedData
             {
-                // Suppress the existing PipeStream IOCP binding; only our event reports this operation.
                 Event = new IntPtr(_completion.SafeWaitHandle.DangerousGetHandle().ToInt64() | 1)
             }, _overlapped, false);
             _context = GCHandle.Alloc(this, GCHandleType.Weak);
             _wait = (createWait ?? CreateWait)(Marshal.GetFunctionPointerForDelegate(Callback), GCHandle.ToIntPtr(_context));
             if (_wait == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-            // The transport token is permanent after timeout/stop; no per-operation registration is needed.
             _cancellation = stop.UnsafeRegister(CancelCallback, this);
         }
         catch { Dispose(false); throw; }
     }
 
     ~InputPipeStream() { Dispose(false); }
-    // Event-based IO is canceled when its issuing thread exits. The owner moves arbitrary callers
-    // to the managed pool; native completion workers can continue the same serial chain directly.
     internal static bool IsIoWorker => _completingIo || Thread.CurrentThread.IsThreadPoolThread;
     internal bool IsIoPending { get { lock (_gate) return _inOperation; } }
 
@@ -121,7 +116,6 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
         return bytes;
     }
 
-    /// <summary>A partial control frame ends the channel rather than reporting an incomplete write as success.</summary>
     internal static void ValidateWrite(int bytes, int expected)
     {
         if (bytes != expected) throw new IOException("Input pipe write did not complete its frame.");
@@ -142,8 +136,6 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
                 catch (Exception errorResult) when (errorResult is IOException or OperationCanceledException) { failure = errorResult; }
             }
         }
-        // SetResult can resume the pump, consume this result and start the next IO inline.
-        // All native state was inspected above; nothing may touch that operation after signaling.
         if (!signal) return;
         if (failure is null) _source.SetResult(bytes);
         else _source.SetException(failure);
@@ -188,7 +180,6 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
     private static void OnCompleted(IntPtr instance, IntPtr context, IntPtr wait, uint result)
     {
         if (GCHandle.FromIntPtr(context).Target is not InputPipeStream owner) return;
-        // An inline continuation may dispose the wait itself; context is no longer used below.
         DisassociateCurrentThreadFromCallback(instance);
         var wasCompleting = _completingIo;
         _completingIo = true;

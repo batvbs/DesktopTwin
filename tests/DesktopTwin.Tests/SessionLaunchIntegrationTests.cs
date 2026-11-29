@@ -47,7 +47,7 @@ public sealed class SessionLaunchIntegrationTests : IClassFixture<SessionLaunchF
             Assert.False(File.Exists(Path.Combine(legacyDirectory, "session-agent-heartbeat.txt")));
             Assert.Equal("retained settings", File.ReadAllText(retainedSettings));
             Assert.True(File.Exists(_fixture.Worker));
-            LegacyUuAgentCleanup.Remove(legacyDirectory, startup); // Repeated upgrades are harmless.
+            LegacyUuAgentCleanup.Remove(legacyDirectory, startup);
         }
         finally
         {
@@ -154,8 +154,6 @@ public sealed class SessionLaunchIntegrationTests : IClassFixture<SessionLaunchF
             _fixture.SessionId, _fixture.Target, "check-tasks " + prefix, _fixture.Directory, false,
             prefix, () => _fixture.SessionId, default));
         Assert.Equal("0", File.ReadAllText(Path.Combine(_fixture.Directory, "tasks-at-target-start.txt")));
-        // The scheduler worker exits after its receipt; deleting its definition must not
-        // tear down the independently launched target when the worker subsequently exits.
         await Task.Delay(300);
         var targets = Process.GetProcessesByName("LaunchFixture");
         try { Assert.Contains(targets, process => string.Equals(process.MainModule?.FileName,
@@ -265,8 +263,6 @@ public sealed class SessionLaunchFixture : IDisposable
             process.Kill();
             if (!process.WaitForExit(5000)) throw new TimeoutException("Owned launch fixture did not exit during cleanup.");
         }
-        // A snapshot from GetProcessesByName may exit before identity lookup or Kill.
-        // Ignore only confirmed exit; access failures for a live process still fail CI.
         catch (Win32Exception) when (process.HasExited || process.WaitForExit(1000)) { }
         catch (InvalidOperationException) when (process.HasExited || process.WaitForExit(1000)) { }
     }

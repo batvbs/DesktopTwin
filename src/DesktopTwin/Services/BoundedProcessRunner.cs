@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 
 namespace DesktopTwin.Services;
 
-/// <summary>Drains stdout concurrently with exit under one deadline, including output held open by a child.</summary>
 internal static class BoundedProcessRunner
 {
     internal static async Task<(string? Output, int ExitCode)> RunAsync(string fileName, string arguments, TimeSpan timeout)
@@ -30,7 +29,6 @@ internal static class BoundedProcessRunner
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {
                 await StopAsync(process).ConfigureAwait(false);
-                // A descendant can keep the pipe open after the parent exits. Closing our end bounds that wait too.
                 process.StandardOutput.Dispose();
                 _ = ObserveAsync(completed);
                 return (null, -1);
@@ -62,7 +60,6 @@ internal static class BoundedProcessRunner
         try { await task.ConfigureAwait(false); }
         catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
         {
-            // Expected when closing the redirected stream at the deadline. Always observe the task.
         }
     }
 }

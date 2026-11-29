@@ -13,7 +13,6 @@ public sealed class ProcessImageIdentityTests : IClassFixture<SessionLaunchFixtu
     [Fact]
     public void ImageIdentityIsAvailableBeforeTheTargetLoaderStarts()
     {
-        // A suspended, owned fixture has no initialized CLR or UI. Module enumeration cannot be a launch precondition.
         var target = Path.Combine(_fixture.Directory, "ImageIdentityFixture.exe");
         File.Copy(_fixture.Target, target);
         var startup = new byte[IntPtr.Size == 8 ? 104 : 68];

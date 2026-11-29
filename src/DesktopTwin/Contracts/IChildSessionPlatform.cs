@@ -3,13 +3,11 @@ using System.Threading.Tasks;
 
 namespace DesktopTwin.Contracts;
 
-/// <summary>Only the immutable preflight evidence needed by the session lifecycle.</summary>
 internal sealed record SessionEnvironment(bool HasIssues, bool HasBlockingIssues, string Summary)
 {
     internal static SessionEnvironment Empty { get; } = new(false, false, string.Empty);
 }
 
-/// <summary>Windows effects used by the lifecycle owner; implementations own background native work.</summary>
 internal interface IChildSessionPlatform
 {
     bool IsChildSessionsEnabled();

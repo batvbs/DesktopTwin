@@ -5,7 +5,6 @@ using DesktopTwinInputReceiver;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Tests the shipped encoder source. Preparation and status inspection never call SendInput.</summary>
 [Collection(WindowsDesktopTestGroup.Name)]
 public sealed class ReceiverInputTests
 {

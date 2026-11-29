@@ -2,7 +2,6 @@ using System;
 
 namespace DesktopTwin.Diagnostics;
 
-/// <summary>显式启用的本地测试桥接所接受的有限命令，不接受路径、脚本或任意按键组合。</summary>
 internal sealed record DesktopControlRequest(string Command, int X = 0, int Y = 0,
     string? Key = null, int Milliseconds = 100, int Width = 0, int Height = 0, bool Alt = false)
 {

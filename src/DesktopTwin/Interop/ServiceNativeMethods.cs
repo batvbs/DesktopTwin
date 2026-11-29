@@ -4,12 +4,6 @@ using System.Runtime.InteropServices;
 
 namespace DesktopTwin.Interop;
 
-/// <summary>
-/// 服务控制管理器（SCM）的最小封装，只覆盖诊断修复需要的四个动作。
-///
-/// 没有引入 System.ServiceProcess 包：那套 API 不能改启动类型，也不能等待状态迁移，
-/// 这里直接调 advapi32，行为更可控。
-/// </summary>
 internal static class ServiceNativeMethods
 {
     private const uint ScManagerConnect = 0x0001;
@@ -30,9 +24,6 @@ internal static class ServiceNativeMethods
 
     private static readonly TimeSpan StateTimeout = TimeSpan.FromSeconds(15);
 
-    /// <summary>
-    /// 查询服务状态码（SERVICE_STATUS.dwCurrentState）。查询失败返回 false。
-    /// </summary>
     internal static bool TryQueryState(string serviceName, out int state)
     {
         state = 0;
@@ -52,9 +43,6 @@ internal static class ServiceNativeMethods
         return true;
     }
 
-    /// <summary>
-    /// 启动服务并等待它进入运行状态。
-    /// </summary>
     internal static bool TryStart(string serviceName, out string error)
     {
         error = string.Empty;
@@ -74,7 +62,6 @@ internal static class ServiceNativeMethods
         if (!StartService(handle.Value, 0, IntPtr.Zero))
         {
             var code = Marshal.GetLastWin32Error();
-            // 1056 = 服务已在运行
             if (code != 1056)
             {
                 error = $"启动服务 {serviceName} 失败（错误 {code}：{new Win32Exception(code).Message}）。";
@@ -91,9 +78,6 @@ internal static class ServiceNativeMethods
         return false;
     }
 
-    /// <summary>
-    /// 停止服务并等待它停下来。服务本来就没运行时视为成功。
-    /// </summary>
     internal static bool TryStop(string serviceName, out string error)
     {
         error = string.Empty;
@@ -135,9 +119,6 @@ internal static class ServiceNativeMethods
         return false;
     }
 
-    /// <summary>
-    /// 把启动类型改为「手动」（Windows 对 TermService 的默认值）。
-    /// </summary>
     internal static bool TrySetStartTypeToManual(string serviceName, out string error)
     {
         error = string.Empty;
@@ -197,9 +178,6 @@ internal static class ServiceNativeMethods
         return false;
     }
 
-    /// <summary>
-    /// 打开服务句柄并在 Dispose 时关闭。
-    /// </summary>
     private sealed class ServiceHandle : IDisposable
     {
         private ServiceHandle(IntPtr value)

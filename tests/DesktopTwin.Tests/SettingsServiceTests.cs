@@ -7,9 +7,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>
-/// 设置的持久化测试。覆盖「改完能读回来」与「文件损坏时不让程序起不来」两条主路径。
-/// </summary>
 public sealed class SettingsServiceTests : IDisposable
 {
     private readonly string _directory;
@@ -35,20 +32,16 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.False(settings.Session.RelativeMouseMode);
         Assert.True(settings.Launch.AutoLaunchOnConnect);
 
-        // 提权默认关闭：减少与反作弊、账号安全机制的冲突
         Assert.False(settings.Launch.RunAsAdministrator);
 
-        // 首次运行提示默认未确认
         Assert.False(settings.ChildSessionNoticeAccepted);
 
         Assert.True(settings.Automation.AutoLoginEnabled);
 
-        // 密码表默认是空的，且按键不区分大小写（多账户各存一份）
         Assert.Empty(settings.Automation.AutoLoginPasswords);
         settings = settings with { Automation = settings.Automation with { AutoLoginPasswords = settings.Automation.AutoLoginPasswords.Add("SomeUser", "x") } };
         Assert.True(settings.Automation.AutoLoginPasswords.ContainsKey("someuser"));
 
-        // 全屏顶栏默认不固定：只在鼠标到顶端时出现
         Assert.False(settings.Window.FullscreenBarPinned);
     }
 
@@ -122,7 +115,6 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.True(reader.Current.Launch.RunAsAdministrator);
         Assert.True(reader.Current.ChildSessionNoticeAccepted);
 
-        // 全屏顶栏的固定状态要能记住，否则每次进全屏都要重新点一次图钉。
         Assert.True(reader.Current.Window.FullscreenBarPinned);
     }
 
@@ -155,12 +147,10 @@ public sealed class SettingsServiceTests : IDisposable
     public async Task FailedDeferredSaveRetainsTheLatestSnapshotForExit()
     {
         using var service = new SettingsService(_directory);
-        // A directory at the final filename deterministically rejects the atomic move.
         Directory.CreateDirectory(service.SettingsPath);
         service.Update(s => s with { Session = s.Session with { DesktopWidth = 3840 } });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!File.Exists(service.SettingsPath + ".tmp")) await Task.Delay(25, timeout.Token);
-        // Flush takes the same write lock, so the failed timer callback has drained.
         Assert.True(Record.Exception(service.Flush) is IOException or UnauthorizedAccessException);
         Directory.Delete(service.SettingsPath);
         service.Dispose();
@@ -373,10 +363,8 @@ public sealed class SettingsServiceTests : IDisposable
         using var reader = new SettingsService(_directory);
         var passwords = reader.Current.Automation.AutoLoginPasswords;
 
-        // 两个账户各存一份，互不覆盖
         Assert.Equal(2, passwords.Count);
 
-        // 从文件读回来后仍然是忽略大小写的字典（反序列化会重建字典，比较器要补回来）
         Assert.True(passwords.ContainsKey("BATVB"));
         Assert.True(passwords.ContainsKey("otheruser"));
         Assert.Equal("enc-2", passwords["OTHERUSER"]);
@@ -391,10 +379,8 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.NotNull(consent);
         Assert.True(ElevatedLaunchConsent.IsValid(consent, path, "--windowed"));
 
-        // 路径大小写不影响判定
         Assert.True(ElevatedLaunchConsent.IsValid(consent, @"C:\games\GAME.EXE", "--windowed"));
 
-        // 换程序或换参数，授权立即失效——不能靠改 settings.json 让别的程序被提权执行
         Assert.False(ElevatedLaunchConsent.IsValid(consent, @"C:\Games\other.exe", "--windowed"));
         Assert.False(ElevatedLaunchConsent.IsValid(consent, path, "--fullscreen"));
         Assert.False(ElevatedLaunchConsent.IsValid(null, path, "--windowed"));
@@ -403,7 +389,6 @@ public sealed class SettingsServiceTests : IDisposable
     [Fact]
     public void 旧版单账户密码会迁移到多账户表()
     {
-        // 模拟 0.2.3 测试版写下的设置：只有一个 AutoLoginPassword 字段
         File.WriteAllText(
             Path.Combine(_directory, "settings.json"),
             """
@@ -419,12 +404,10 @@ public sealed class SettingsServiceTests : IDisposable
         using var service = new SettingsService(_directory);
         var passwords = service.Current.Automation.AutoLoginPasswords;
 
-        // 迁移到「当前账户」名下，值保持不变（仍是 DPAPI 密文）
         Assert.Single(passwords);
         Assert.True(passwords.TryGetValue(Environment.UserName, out var migrated));
         Assert.Equal("enc-legacy", migrated);
 
-        // 旧字段清空，不再写回
         Assert.Null(service.Current.Automation.LegacyAutoLoginPassword);
         service.Flush();
 
@@ -468,7 +451,6 @@ public sealed class SettingsServiceTests : IDisposable
         }
         catch (IOException)
         {
-            // 测试清理失败不影响结论
         }
     }
 }

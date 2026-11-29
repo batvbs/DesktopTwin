@@ -6,7 +6,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Interop;
 
-/// <summary>Observes RDP gestures even while released; captured raw motion replaces legacy motion.</summary>
 internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<int, int, bool> observe) : NativeWindow, IMessageFilter, IDisposable
 {
     private readonly RawMouseDeltas _deltas = new();
@@ -63,7 +62,6 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private void ReleaseConfinement()
     {
         if (!_ownsClip) return;
-        // A different foreground app may have acquired its own clip already. Never release that one.
         if (RawMouseNative.GetClipCursor(out var current) && current.Left == _clip.Left && current.Top == _clip.Top
             && current.Right == _clip.Right && current.Bottom == _clip.Bottom) RawMouseNative.ReleaseClip(0);
         _ownsClip = false;

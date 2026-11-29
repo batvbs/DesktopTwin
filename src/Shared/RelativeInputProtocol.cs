@@ -3,7 +3,6 @@ using System.IO;
 
 namespace DesktopTwin.Input
 {
-    // C# 5 compatible: the same codec is compiled into the session receiver.
     internal enum InputOperation : byte { Heartbeat, Move, Button, Key, Wheel, ReleasePointer, Reset, Close }
 
     internal struct InputPacket
@@ -35,7 +34,6 @@ namespace DesktopTwin.Input
         internal const int PacketBytes = 9;
         internal const int StatusBytes = 36;
         internal const int LeaseMilliseconds = 1500;
-        /// <summary>Reads one complete frame into caller-owned storage and validates it at construction.</summary>
         internal static InputPacket ReadPacket(Stream stream, byte[] buffer)
         {
             var offset = 0;
@@ -48,7 +46,6 @@ namespace DesktopTwin.Input
             return new InputPacket((InputOperation)buffer[0], ReadInt32(buffer, 1), ReadInt32(buffer, 5));
         }
 
-        /// <summary>Encodes an already validated immutable packet; the caller owns the stream write.</summary>
         internal static void WritePacket(byte[] buffer, InputPacket packet)
         {
             buffer[0] = (byte)packet.Operation;

@@ -35,7 +35,6 @@ internal static class Program
             Console.WriteLine("Windows=" + Environment.OSVersion.Version);
             Console.WriteLine("MsTscAx=" + FileVersionInfo.GetVersionInfo(Environment.SystemDirectory + "\\mstscax.dll").FileVersion);
 
-            // Exercise the production reconnect policy on this unconnected native control.
             advanced.GetType().InvokeMember("EnableAutoReconnect", BindingFlags.SetProperty,
                 null, advanced, new object[] { true }, CultureInfo.InvariantCulture);
             type.GetMethod("ApplyReconnectPolicy", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, new[] { advanced });
@@ -44,8 +43,6 @@ internal static class Program
             Console.WriteLine($"EnableAutoReconnect={autoReconnect}");
             if (autoReconnect) throw new InvalidOperationException("Native reconnect must be owned by the session lifecycle.");
 
-            // Seed stale native state, then exercise the production absolute-input reset.
-            // The game-relative setting belongs to the separate session receiver.
             foreach (var staleRelative in new[] { false, true, true, false })
             {
                 object stale = staleRelative;
@@ -95,7 +92,6 @@ internal static class Program
             rig.View.Client.ConnectError = new ArgumentException("synthetic configuration error");
             if (!rig.Service.StartAsync().IsCompletedSuccessfully)
                 throw new InvalidOperationException("Synchronous configuration failure was not completed.");
-            // Drain the queued failure only after disposal: it must not reopen UI or restart a timer.
             viewModel.Dispose();
             application.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
             if (viewModel.IsNotificationActive || application.Windows.OfType<DiagnosticsWindow>().Any())

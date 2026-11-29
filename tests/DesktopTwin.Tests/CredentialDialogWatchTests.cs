@@ -47,7 +47,6 @@ public sealed class CredentialDialogWatchTests
         await watch.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(nextEntered.Task.IsCompletedSuccessfully);
         Assert.False(submitted);
-        // Natural completion must not reset the once-per-connection retry budget.
         watch.Start(_ => throw new InvalidOperationException("must not restart a completed connection"));
         watch.Stop();
         watch.Stop();

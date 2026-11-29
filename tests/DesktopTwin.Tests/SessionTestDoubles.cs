@@ -6,7 +6,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Only explicit advancement fires timers; no wall-clock sleeps or dispatcher threads.</summary>
 internal sealed class ManualSessionTime : TimeProvider
 {
     private readonly List<ManualTimer> _timers = [];

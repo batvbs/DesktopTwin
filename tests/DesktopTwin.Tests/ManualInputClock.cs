@@ -1,6 +1,5 @@
 namespace DesktopTwin.Tests;
 
-/// <summary>Fires callbacks explicitly, including callbacks already queued before a timer was stopped.</summary>
 internal sealed class ManualInputClock : TimeProvider
 {
     private long _milliseconds;

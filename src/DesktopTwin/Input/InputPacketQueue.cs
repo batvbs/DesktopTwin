@@ -2,7 +2,6 @@ using System;
 
 namespace DesktopTwin.Input;
 
-/// <summary>Coalesces adjacent movement only; button/key ordering is never changed or silently dropped.</summary>
 internal sealed class InputPacketQueue
 {
     private readonly object _gate = new();
@@ -12,7 +11,6 @@ internal sealed class InputPacketQueue
     private int _count;
     internal bool TryAdd(InputPacket packet) => TryAdd(packet, out _);
 
-    /// <summary>Only the empty-to-nonempty transition needs to wake the serialized reader.</summary>
     internal bool TryAdd(InputPacket packet, out bool requiresWake)
     {
         lock (_gate)
@@ -45,6 +43,5 @@ internal sealed class InputPacketQueue
             return true;
         }
     }
-    // Packets contain no references; clearing indices is sufficient even when the ring wrapped.
     internal void Clear() { lock (_gate) { _head = 0; _count = 0; } }
 }

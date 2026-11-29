@@ -5,10 +5,8 @@ using System.Linq;
 
 namespace DesktopTwin.Models;
 
-/// <summary>Repairs deserialized settings and migrates defaults without accessing storage or UI.</summary>
 internal static class AppSettingsNormalizer
 {
-    /// <summary>Returns whether repaired or migrated values need to be persisted.</summary>
     internal static bool NormalizeAndMigrate(ref AppSettings settings, string defaultAccount)
     {
         var changed = settings.Session is null || settings.Launch is null
@@ -19,7 +17,6 @@ internal static class AppSettingsNormalizer
             launch = launch with { RecentTargets = [] };
             changed = true;
         }
-        // Repair snapshots already damaged by an older concurrent writer.
         var recent = launch.RecentTargets.Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(LaunchSettings.MaxRecentTargets).ToImmutableList();
         if (!launch.RecentTargets.SequenceEqual(recent)) changed = true;
@@ -33,7 +30,6 @@ internal static class AppSettingsNormalizer
         changed |= passwordsChanged;
         if (settings.SettingsVersion >= AppSettings.CurrentVersion) return changed;
 
-        // Version 1 changed the default from smart sizing to native resolution.
         if (settings.SettingsVersion < 1) settings = settings with { Session = settings.Session with { SmartSizing = false } };
         if (settings.SettingsVersion < 2)
         {
@@ -53,7 +49,6 @@ internal static class AppSettingsNormalizer
         var normalized = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.OrdinalIgnoreCase);
         if (automation.AutoLoginPasswords is not null)
         {
-            // Invalid files may contain case collisions. Resolve independently of hash order.
             foreach (var pair in automation.AutoLoginPasswords.OrderByDescending(pair => pair.Key, StringComparer.Ordinal))
             {
                 if (string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null)

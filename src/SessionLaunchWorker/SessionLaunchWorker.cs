@@ -10,8 +10,6 @@ using DesktopTwin.Launching;
 
 namespace DesktopTwinSessionLaunchWorker
 {
-    // A short-lived worker in the destination desktop, with no resident mode.
-    // It waits for the host to remove the bootstrap task BEFORE receiving a launch request.
     internal static class SessionLaunchWorker
     {
         internal static int Run(string pipeName, int parentId)
@@ -28,7 +26,6 @@ namespace DesktopTwinSessionLaunchWorker
 
                     var reader = new BinaryReader(pipe, Encoding.UTF8, true);
                     var writer = new BinaryWriter(pipe, Encoding.UTF8, true);
-                    // A host that dies before authorizing the launch cannot strand this worker.
                     var request = Task.Factory.StartNew(delegate
                     {
                         if (reader.ReadInt32() != SessionLaunchProtocol.Version)
@@ -42,11 +39,10 @@ namespace DesktopTwinSessionLaunchWorker
                     if (value.ObservationMilliseconds < 1
                         || value.ObservationMilliseconds > SessionLaunchProtocol.ObservationMilliseconds) return 4;
 
-                    // EOF/cancellation from the host stops observation, never starts another target.
                     var disconnected = Task.Factory.StartNew(delegate { return pipe.ReadByte(); });
                     return Launch(value, writer, disconnected);
                 }
-                catch (Exception) { return 1; } // Host sees EOF, never a fabricated success.
+                catch (Exception) { return 1; }
             }
         }
 
@@ -79,8 +75,6 @@ namespace DesktopTwinSessionLaunchWorker
                 if (target.SessionId != request.SessionId)
                     throw new InvalidOperationException("目标进程不在请求的会话中。");
 
-                // A bundled headless companion confirms readiness over its own authenticated
-                // channel. This receipt confirms creation/identity only, never input readiness.
                 if (!request.RequireWindow)
                 {
                     SessionLaunchProtocol.WriteResult(writer, true, pid, request.SessionId,
@@ -120,7 +114,6 @@ namespace DesktopTwinSessionLaunchWorker
         {
             if (window == IntPtr.Zero || !IsWindowVisible(window)) return false;
             IntPtr result;
-            // A visible HWND alone is not evidence that its UI thread responds.
             return SendMessageTimeout(window, 0, IntPtr.Zero, IntPtr.Zero, 0x2, 200, out result) != IntPtr.Zero;
         }
 
