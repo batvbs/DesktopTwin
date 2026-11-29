@@ -18,7 +18,7 @@ internal sealed class RelativeInputSession : IDisposable
     private readonly NamedPipeServerStream _pipe;
     private readonly CancellationTokenSource _stop = new();
     private readonly InputPacketQueue _queue = new();
-    private readonly InputWakeSignal _signal = new();
+    private readonly InputWakeSignal _signal;
     private readonly RelativeInputTransport _transport;
     private Task _loop = Task.CompletedTask;
     private readonly TaskCompletionSource _startup = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -36,8 +36,11 @@ internal sealed class RelativeInputSession : IDisposable
     internal string? Failure { get; private set; }
     internal string PipeName { get; } = "DesktopTwin.Input." + Guid.NewGuid().ToString("N");
 
-    internal RelativeInputSession()
+    internal RelativeInputSession() : this(null) { }
+
+    internal RelativeInputSession(TimeProvider? clock)
     {
+        _signal = new InputWakeSignal(clock);
         _pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         _transport = new RelativeInputTransport(_pipe, _stop.Token);
@@ -143,7 +146,7 @@ internal sealed class RelativeInputSession : IDisposable
     // If the UI stalls or loses focus, its short authorization expires even while IO still runs.
     internal void SetForegroundLease(bool allowed)
     {
-        var now = Environment.TickCount64;
+        var now = _signal.Milliseconds;
         var previous = Interlocked.Exchange(ref _armedUntil, allowed ? now + 250 : 0);
         if (!allowed && previous != 0) _queue.Clear();
         // Repeated UI samples renew a lease, not another reset/heartbeat round trip.

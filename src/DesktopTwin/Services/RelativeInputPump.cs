@@ -11,7 +11,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
     Func<long>? milliseconds = null)
 {
     private const int HeartbeatMilliseconds = 50;
-    private readonly Func<long> _now = milliseconds ?? (static () => Environment.TickCount64);
+    private readonly Func<long> _now = milliseconds ?? (() => signal.Milliseconds);
 
     internal async Task RunAsync(uint sessionId, CancellationToken stop)
     {

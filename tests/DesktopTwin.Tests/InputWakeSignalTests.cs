@@ -6,6 +6,99 @@ namespace DesktopTwin.Tests;
 public sealed class InputWakeSignalTests
 {
     [Fact]
+    public void BufferedNotificationsDoNotScheduleTimeoutWork()
+    {
+        var clock = new ManualInputClock();
+        using var signal = new InputWakeSignal(clock);
+        signal.Set();
+        Assert.Equal(0, Completed(signal.WaitAsync(60000)));
+        Assert.Equal(0, clock.Timer.Arms);
+        Assert.False(clock.Timer.Scheduled);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Completed(signal.WaitAsync(-2)));
+    }
+
+    [Fact]
+    public void QueuedTimeoutCannotWakeIdleOrCompleteANewerWaitEarly()
+    {
+        var clock = new ManualInputClock();
+        using var signal = new InputWakeSignal(clock);
+        var first = signal.WaitAsync(10);
+        signal.Set();
+        Assert.False(clock.Timer.Scheduled);
+        Assert.Equal(0, Completed(first));
+        var idle = signal.WaitAsync(Timeout.Infinite);
+        clock.Advance(100);
+        clock.Timer.FireQueued();
+        Assert.False(idle.IsCompleted);
+        signal.Set();
+        Assert.Equal(0, Completed(idle));
+        var fresh = signal.WaitAsync(100);
+        clock.Advance(40);
+        clock.Timer.FireQueued();
+        Assert.False(fresh.IsCompleted);
+        clock.Advance(60);
+        clock.Timer.FireQueued();
+        Assert.Equal(0, Completed(fresh));
+        clock.Timer.FireQueued();
+        Assert.False(signal.ClearPending());
+    }
+
+    [Fact]
+    public void DisposalDrainsTheReaderAndIgnoresAnAlreadyQueuedTimeout()
+    {
+        var clock = new ManualInputClock();
+        var signal = new InputWakeSignal(clock);
+        var pending = signal.WaitAsync(10);
+        signal.Dispose();
+        Assert.Equal(0, Completed(pending));
+        clock.Advance(10);
+        clock.Timer.FireQueued();
+        signal.Set();
+        signal.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => Completed(signal.WaitAsync(1)));
+    }
+
+    [Fact]
+    public Task ProducerSignalsNeverRunTheReaderOnTheProducerThread() => CheckProducerContinuationAsync();
+
+    private static async Task CheckProducerContinuationAsync()
+    {
+        using var signal = new InputWakeSignal();
+        var pending = signal.WaitAsync(60000);
+        Assert.False(pending.IsCompleted);
+        var finished = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() =>
+        {
+            try { Assert.Equal(0, Completed(pending)); finished.SetResult(Environment.CurrentManagedThreadId); }
+            catch (Exception error) { finished.SetException(error); }
+        });
+        var producerId = 0;
+        var producer = new Thread(() => { producerId = Environment.CurrentManagedThreadId; signal.Set(); });
+        producer.Start();
+        Assert.True(producer.Join(TimeSpan.FromSeconds(5)));
+        Assert.NotEqual(producerId, await finished.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task ProducerAndTimeoutRacesPreserveTheNextNotification()
+    {
+        for (var round = 0; round < 32; round++)
+        {
+            var clock = new ManualInputClock();
+            using var signal = new InputWakeSignal(clock);
+            var pending = signal.WaitAsync(1);
+            clock.Advance(1);
+            await Task.WhenAll(Task.Run(clock.Timer.FireQueued), Task.Run(signal.Set));
+            Assert.Equal(0, Completed(pending));
+            signal.ClearPending();
+            var next = signal.WaitAsync(Timeout.Infinite);
+            Assert.False(next.IsCompleted);
+            signal.Set();
+            Assert.Equal(0, Completed(next));
+        }
+    }
+
+    [Fact]
     public void ClearingAnOldNotificationPreservesTheNextRacingSignal()
     {
         using var signal = new InputWakeSignal();

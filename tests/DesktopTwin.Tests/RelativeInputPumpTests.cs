@@ -8,6 +8,32 @@ namespace DesktopTwin.Tests;
 public sealed class RelativeInputPumpTests
 {
     [Fact]
+    public async Task DefaultHeartbeatAndLeaseExpiryUseTheSignalsMonotonicClock()
+    {
+        var clock = new ManualInputClock();
+        await using var rig = new Rig(clock) { Until = 250 };
+        _ = rig.Run();
+        Assert.Equal(2, rig.Published);
+        clock.Advance(49);
+        clock.Timer.FireQueued();
+        Assert.Equal(2, rig.Published);
+        clock.Advance(1);
+        clock.Timer.FireQueued();
+        await rig.WaitPublishedAsync(3);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!clock.Timer.Scheduled) await Task.Delay(1, timeout.Token);
+        clock.Advance(200);
+        clock.Timer.FireQueued();
+        await rig.WaitPublishedAsync(4);
+        Assert.Equal(new[] { (InputOperation.Heartbeat, 0, 0), (InputOperation.Heartbeat, 1, 0),
+            (InputOperation.Heartbeat, 1, 0), (InputOperation.Heartbeat, 0, 0) }, rig.Packets());
+        Assert.False(clock.Timer.Scheduled);
+        clock.Advance(1000);
+        clock.Timer.FireQueued();
+        Assert.Equal(4, rig.Published);
+    }
+
+    [Fact]
     public async Task PassiveQueryWaitsForANewNotificationWithoutRescanningItsState()
     {
         await using var rig = new Rig();
@@ -202,23 +228,29 @@ public sealed class RelativeInputPumpTests
     private sealed class Rig : IAsyncDisposable
     {
         internal readonly InputPacketQueue Queue = new();
-        internal readonly InputWakeSignal Signal = new();
+        internal readonly InputWakeSignal Signal;
         internal readonly CancellationTokenSource Stop = new();
         internal readonly PeerStream Stream = new();
         private readonly SemaphoreSlim _publishedSignal = new(0);
         private readonly RelativeInputTransport _transport;
         private Task? _run;
         private int _requested;
+        private readonly bool _useSignalClock;
         internal int Published;
         internal long Now, Until;
         internal Action? BeforeTakeRequest;
 
-        internal Rig() => _transport = new(Stream, Stop.Token);
+        internal Rig(TimeProvider? clock = null)
+        {
+            Signal = new InputWakeSignal(clock);
+            _useSignalClock = clock is not null;
+            _transport = new(Stream, Stop.Token);
+        }
         internal Task Run()
         {
             _run = new RelativeInputPump(_transport, Queue, Signal, () => Volatile.Read(ref Until), Take,
                 _ => { Interlocked.Increment(ref Published); _publishedSignal.Release(); },
-                () => Volatile.Read(ref Now)).RunAsync(17, Stop.Token);
+                _useSignalClock ? null : () => Volatile.Read(ref Now)).RunAsync(17, Stop.Token);
             return _run;
         }
         private bool Take()
