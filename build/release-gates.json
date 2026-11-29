@@ -301,5 +301,25 @@
       "DesktopTwin.Tests.PresentationLifecycleTests.HiddenUnconnectedFullscreenDoesNotScanForCredentials",
       "DesktopTwin.Tests.EnvironmentCheckTests.ReadingTermsrvSnapshotDoesNotStartSystemVerification"
     ]
+  },
+  "INPUT010": {
+    "description": "Dedicated receiver IO waits directly on its private native completion event without managed synchronization-context waits; STA blocked reads/writes, lease expiry, truncated frames, EOF, cancellation/disposal draining and exactly-once held-input release remain enforced.",
+    "tests": [
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.PendingStaIoDoesNotEnterManagedContextWait(writing: False)",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.PendingStaIoDoesNotEnterManagedContextWait(writing: True)",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.StaNativeWaitPreservesLeaseAndDisconnectRelease(termination: \"disconnect\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.StaNativeWaitPreservesLeaseAndDisconnectRelease(termination: \"timeout\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.StaNativeWaitPreservesLeaseAndDisconnectRelease(termination: \"partial\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.StaNativeWaitPreservesLeaseAndDisconnectRelease(termination: \"blocked-reply\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.StaNativeWaitPreservesLeaseAndDisconnectRelease(termination: \"close\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.ReusedCompletionEventsCannotCompleteTheNextPendingRead",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.LeaseRenewalSurvivesTheOldDeadlineAndRevocationReturnsToIdle",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.CancellationAndPeerCompletionRaceWithoutReusingPendingStorage",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.DisposalCancelsAndDrainsAPendingReadBeforeFreeingItsBuffers",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.WarmNativeReadWriteAndFragmentedFramesHaveNoPerExchangeAllocation",
+      "DesktopTwin.Tests.RelativeInputReceiverTests.RealFrameworkReceiverCancelsATruncatedFrameWhenItsLeaseExpires",
+      "DesktopTwin.Tests.RelativeInputReceiverTests.ReceiverStopsWhenTheHostLeaseExpiresEvenIfTheHostProcessIsAlive",
+      "DesktopTwin.Tests.RelativeInputReceiverTests.RealReceiverReportsItsSessionAndExitsWhenHostDisconnects"
+    ]
   }
 }
