@@ -65,13 +65,12 @@ public sealed class SessionLifecycleTests
     }
 
     [Fact]
-    public async Task ConcurrentStartsSharePreflightAndOneConnection()
+    public async Task ConcurrentStartsShareOneConnection()
     {
         using var rig = new SessionTestRig();
         var first = rig.Service.StartAsync();
         var second = rig.Service.StartAsync();
         Assert.Same(first, second);
-        Assert.Equal(1, rig.Platform.CollectionCalls);
         Assert.Single(rig.View.Client.Connections);
         Assert.False(first.IsCompleted);
         rig.Platform.SessionId = 17;
@@ -80,7 +79,7 @@ public sealed class SessionLifecycleTests
     }
 
     [Fact]
-    public async Task ConnectedActiveSessionDoesNotReconnectOrRepeatPreflight()
+    public async Task ConnectedActiveSessionDoesNotReconnect()
     {
         using var rig = new SessionTestRig();
         var start = rig.Service.StartAsync();
@@ -90,22 +89,16 @@ public sealed class SessionLifecycleTests
         await start;
         await rig.Service.StartAsync();
         Assert.Single(rig.View.Client.Connections);
-        Assert.Equal(1, rig.Platform.CollectionCalls);
     }
 
     [Fact]
-    public async Task LogoffDuringPreflightCannotEnableOrReconnectTheOldSession()
+    public async Task ExpiredStartAfterLogoffCannotEnableOrConnect()
     {
         using var rig = new SessionTestRig();
-        var preflight = new TaskCompletionSource<SessionEnvironment>();
-        rig.Platform.Collection = preflight.Task;
-        var start = rig.Service.StartAsync();
-        var oldGeneration = rig.Service.StartGeneration;
+        var generation = rig.Service.StartGeneration;
         await rig.Service.LogoffAndHideAsync();
-        preflight.SetResult(SessionEnvironment.Empty);
-        await start;
-        await rig.Service.StartAsync(oldGeneration);
-        Assert.Equal(oldGeneration + 1, rig.Service.StartGeneration);
+        await rig.Service.StartAsync(generation);
+        Assert.Equal(generation + 1, rig.Service.StartGeneration);
         Assert.Equal(0, rig.Platform.EnableCalls);
         Assert.Empty(rig.View.Client.Connections);
     }
@@ -317,21 +310,4 @@ public sealed class SessionLifecycleTests
         Assert.Throws<ObjectDisposedException>(() => rig.Service.ShowWindow());
     }
 
-    [Fact]
-    public async Task NewerEnvironmentCheckWinsEvenWhenOlderCollectionFinishesLast()
-    {
-        using var rig = new SessionTestRig();
-        var old = new TaskCompletionSource<SessionEnvironment>();
-        var current = new TaskCompletionSource<SessionEnvironment>();
-        rig.Platform.Collection = old.Task;
-        var first = rig.Service.RefreshEnvironmentCheckAsync();
-        rig.Platform.Collection = current.Task;
-        var second = rig.Service.RefreshEnvironmentCheckAsync();
-        current.SetResult(new SessionEnvironment(true, true, "newer"));
-        await second;
-        old.SetResult(SessionEnvironment.Empty);
-        await first;
-        Assert.True(rig.Service.HasBlockingEnvironmentIssue);
-        Assert.Contains("newer", rig.Service.EnvironmentIssueSummary);
-    }
 }

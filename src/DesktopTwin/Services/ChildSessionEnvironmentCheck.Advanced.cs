@@ -15,9 +15,6 @@ public static partial class ChildSessionEnvironmentCheck
 {
     internal const string TermServiceKeyPath = @"SYSTEM\CurrentControlSet\Services\TermService";
 
-    internal const string RdpTcpRegistryPath =
-        @"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp";
-
     private static readonly string[] ToolKeywords =
     [
         "rdpwrap",
@@ -33,7 +30,6 @@ public static partial class ChildSessionEnvironmentCheck
         "rdpwupdater",
         "rdp_cnc",
         "rdp-cnc",
-        "rdp-switch",
         "rdpwrap.ini"
     ];
 
@@ -50,8 +46,6 @@ public static partial class ChildSessionEnvironmentCheck
     internal readonly record struct ServiceDllEntry(bool Exists, RegistryValueKind Kind, string? Value);
 
     internal sealed record ServiceKeyDeviation(string Field, string Current, string Expect);
-
-    internal sealed record RdpSecurityDowngrade(string Name, int Current, int Expect);
 
     internal sealed record ToolPersistenceHit(string Kind, string Target, string Reason);
 
@@ -149,25 +143,6 @@ public static partial class ChildSessionEnvironmentCheck
         }
 
         return deviations;
-    }
-
-    internal static IReadOnlyList<RdpSecurityDowngrade> GetRdpSecurityDowngrades()
-    {
-        var result = new List<RdpSecurityDowngrade>();
-
-        Add(RdpTcpRegistryPath, "UserAuthentication", 1);
-        Add(RdpTcpRegistryPath, "SecurityLayer", 2);
-        Add(RdpTcpRegistryPath, "MinEncryptionLevel", 2);
-        return result;
-
-        void Add(string path, string name, int expected)
-        {
-            var current = ReadInt(RegistryHive.LocalMachine, path, name);
-            if (current is { } value && value < expected)
-            {
-                result.Add(new RdpSecurityDowngrade(name, value, expected));
-            }
-        }
     }
 
     private static List<ToolPersistenceHit> GetToolPersistenceHits(out bool scanIncomplete)
@@ -303,7 +278,6 @@ public static partial class ChildSessionEnvironmentCheck
                 ? Locale.Format("Check.DllType.Detail.Kind", entry.Value ?? string.Empty, entry.Kind.ToString())
                 : Locale.Get("Check.DllType.Detail.Missing"),
             Severity.Warning,
-            IsBlocking: true,
             CanAutoFix: true));
     }
 
@@ -339,21 +313,19 @@ public static partial class ChildSessionEnvironmentCheck
                 string.Join(Locale.Get("Common.ListSeparator"), deviations.Select(d => d.Field).Distinct())),
             Locale.Format("Check.ServiceKey.Detail", builder.ToString()),
             Severity.Warning,
-            IsBlocking: true,
             CanAutoFix: true));
     }
 
     internal static void CollectToolPersistenceIssue(List<Issue> issues, IReadOnlyList<ToolPersistenceHit> hits, bool scanIncomplete)
     {
-        if (scanIncomplete)
+        if (scanIncomplete && hits.Count == 0)
         {
             issues.Add(new Issue(
-                "rdp-tool-persistence-incomplete",
+                "rdp-tool-persistence",
                 Locale.Get("Check.Persistence.IncompleteTitle"),
                 Locale.Get("Check.Persistence.IncompleteSummary"),
                 Locale.Get("Check.Persistence.IncompleteDetail"),
                 Severity.Notice,
-                IsBlocking: false,
                 CanAutoFix: false));
         }
 
@@ -395,40 +367,7 @@ public static partial class ChildSessionEnvironmentCheck
                 runs),
             Locale.Format("Check.Persistence.Detail", builder.ToString()),
             Severity.Notice,
-            IsBlocking: false,
             CanAutoFix: false));
-    }
-
-    private static void CollectRdpSecurityIssue(List<Issue> issues)
-    {
-        var downgrades = GetRdpSecurityDowngrades();
-        if (downgrades.Count == 0)
-        {
-            return;
-        }
-
-        var builder = new StringBuilder();
-        foreach (var downgrade in downgrades)
-        {
-            if (builder.Length > 0)
-            {
-                builder.Append('、');
-            }
-
-            builder.Append(downgrade.Name).Append('=').Append(downgrade.Current);
-        }
-
-        issues.Add(new Issue(
-            "rdp-security-downgraded",
-            Locale.Get("Check.RdpSecurity.Title"),
-            Locale.Format("Check.RdpSecurity.Summary", builder.ToString()),
-            Locale.Format(
-                "Check.RdpSecurity.Detail",
-                string.Join("\n", downgrades.Select(
-                    d => Locale.Format("Check.RdpSecurity.Detail.Item", d.Name, d.Current, d.Expect)))),
-            Severity.Notice,
-            IsBlocking: false,
-            CanAutoFix: true));
     }
 
     private static void CollectTermsrvIssue(List<Issue> issues)
@@ -457,9 +396,9 @@ public static partial class ChildSessionEnvironmentCheck
                 backups),
             Severity.Warning,
 
-            IsBlocking: false,
             CanAutoFix: true));
     }
+
 
     private static void AddOrInactive(
         List<Issue> all,
@@ -469,8 +408,7 @@ public static partial class ChildSessionEnvironmentCheck
         string summaryKey,
         string inactiveDetailKey,
         object? summaryValue,
-        object? detailValue,
-        bool blocking)
+        object? detailValue)
     {
         if (active.TryGetValue(id, out var found))
         {
@@ -484,7 +422,6 @@ public static partial class ChildSessionEnvironmentCheck
             Locale.Format("Check.Inactive.Summary", Locale.Format(summaryKey, summaryValue)),
             Locale.Format(inactiveDetailKey, detailValue),
             Severity.Inactive,
-            IsBlocking: false,
 
             CanAutoFix: false));
     }
@@ -500,8 +437,7 @@ public static partial class ChildSessionEnvironmentCheck
             "Check.DllType.InactiveSummary",
             "Check.DllType.InactiveDetail",
             dllEntry.Exists ? dllEntry.Kind.ToString() : Locale.Get("Check.None"),
-            dllEntry.Exists ? dllEntry.Kind.ToString() : Locale.Get("Check.None"),
-            blocking: true);
+            dllEntry.Exists ? dllEntry.Kind.ToString() : Locale.Get("Check.None"));
 
         var deviations = GetServiceKeyDeviations();
         AddOrInactive(
@@ -511,8 +447,7 @@ public static partial class ChildSessionEnvironmentCheck
             "Check.ServiceKey.InactiveSummary",
             "Check.ServiceKey.InactiveDetail",
             deviations.Count == 0 ? Locale.Get("Check.None") : deviations.Count.ToString(CultureInfo.InvariantCulture),
-            deviations.Count == 0 ? Locale.Get("Check.None") : deviations.Count.ToString(CultureInfo.InvariantCulture),
-            blocking: true);
+            deviations.Count == 0 ? Locale.Get("Check.None") : deviations.Count.ToString(CultureInfo.InvariantCulture));
 
         var scanReadable = IsTaskScanReadable();
         var persistenceState = !scanReadable
@@ -530,29 +465,7 @@ public static partial class ChildSessionEnvironmentCheck
                 : "Check.Persistence.StateSummary",
             "Check.Persistence.InactiveDetail",
             persistenceState,
-            persistenceState,
-            blocking: false);
-
-        AddOrInactive(
-            all, active,
-            "rdp-tool-persistence-incomplete",
-            "Check.Persistence.IncompleteTitle",
-            "Check.Persistence.IncompleteInactive",
-            "Check.Persistence.IncompleteDetail",
-            scanIncomplete ? Locale.Get("Check.Persistence.IncompleteValue") : Locale.Get("Check.None"),
-            scanIncomplete ? Locale.Get("Check.Persistence.IncompleteValue") : Locale.Get("Check.None"),
-            blocking: false);
-
-        var downgrades = GetRdpSecurityDowngrades();
-        AddOrInactive(
-            all, active,
-            "rdp-security-downgraded",
-            "Check.RdpSecurity.Title",
-            "Check.RdpSecurity.InactiveSummary",
-            "Check.RdpSecurity.InactiveDetail",
-            downgrades.Count == 0 ? Locale.Get("Check.None") : downgrades.Count.ToString(CultureInfo.InvariantCulture),
-            downgrades.Count == 0 ? Locale.Get("Check.None") : downgrades.Count.ToString(CultureInfo.InvariantCulture),
-            blocking: false);
+            persistenceState);
 
         var termsrv = GetTermsrvState();
         AddOrInactive(
@@ -562,8 +475,7 @@ public static partial class ChildSessionEnvironmentCheck
             "Check.Termsrv.InactiveSummary",
             "Check.Termsrv.InactiveDetail",
             DescribeTermsrvState(termsrv),
-            DescribeTermsrvState(termsrv),
-            blocking: false);
+            DescribeTermsrvState(termsrv));
     }
 
 

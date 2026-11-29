@@ -12,7 +12,7 @@
 | `TrayIconController` | 托盘菜单与具体窗口的呈现交互，属于 View 层 |
 | `ChildSessionService` | 通过注入的依赖编排启动、注销、程序启动与状态发布 |
 | `SessionConnection` | 唯一的连接阶段、重连合并、重试预算和截止时间所有者 |
-| `IChildSessionPlatform` / `WindowsChildSessionPlatform` | Windows 会话、预检、服务与程序启动操作的边界和生产适配器 |
+| `IChildSessionPlatform` / `WindowsChildSessionPlatform` | Windows 会话、服务状态读取与程序启动操作的边界和生产适配器 |
 | `ISessionDispatcher` / `WpfSessionDispatcher` | 将状态转换及控件命令串行调度到宿主 UI 线程 |
 | `RdpActiveXHost` | MsRdpClient10 COM 配置、连接/断开命令及原生回调 |
 | `DesktopViewport` | 按桌面分辨率在可用区域内等比居中安排原生 RDP 宿主，窗口与全屏共用布局 |
@@ -26,7 +26,7 @@
 
 App 提供视窗工厂并保留具体 MainWindow 引用。会话服务只使用 `IDesktopSessionView`、`IRdpSessionClient`，不创建或引用具体窗口和 ActiveX 控件。视窗配置失败会关闭部分创建的视窗，重试时重新创建；关闭前先解除事件订阅。
 
-架构测试禁止任何服务依赖具体窗口，没有豁免名单；契约和 DesktopSessionHost 也不能依赖 WPF 或 Interop。会话编排、连接状态机和注销观察不依赖 WPF、Interop 或注册表。App 显式注入 Windows 平台适配器、UI 调度器和 `TimeProvider`。平台端口只返回不可变的预检摘要与阻塞结论。ViewModel 通过幂等 `Dispose` 释放资源；WPF 窗口在关闭时调用。发布门禁见 [质量门禁](quality-gates.md)。
+架构测试禁止任何服务依赖具体窗口，没有豁免名单；契约和 DesktopSessionHost 也不能依赖 WPF 或 Interop。会话编排、连接状态机和注销观察不依赖 WPF、Interop 或注册表。App 显式注入 Windows 平台适配器、UI 调度器和 `TimeProvider`。会话端口不暴露环境诊断或修复动作；检查与修复只由诊断面板请求。ViewModel 通过幂等 `Dispose` 释放资源；WPF 窗口在关闭时调用。发布门禁见 [质量门禁](quality-gates.md)。
 
 ## 画面布局
 
@@ -46,9 +46,9 @@ App 提供视窗工厂并保留具体 MainWindow 引用。会话服务只使用 
 
 ## 连接
 
-`StartAsync` 经注入的调度器进入宿主线程，同一启动代际内共用未完成的启动任务。请求先校验代际，再决定是否共用；启动任务引用只在该线程写入，不再另建后台清理任务和配套锁。已有且实际活动的连接直接返回；已有会话的重连复用预检结果，新建会话前的近期预检快照可复用 30 秒。
+`StartAsync` 经注入的调度器进入宿主线程，同一启动代际内共用未完成的启动任务。请求先校验代际，再决定是否共用；启动任务引用只在该线程写入，不再另建后台清理任务和配套锁。已有且实际活动的连接直接返回；启动不采集环境诊断，不缓存预检，也不自动修改服务、Hello 或 RDP 安全参数。
 
-`CollectForConnection` 与完整 `Collect` 共用全部阻塞检查及廉价提示，但连接路径不等待计划任务、启动项扫描或触发 sfc 完整性验证。完整诊断保留在诊断面板；未做完整扫描不表示环境已全面验证。残留临时任务的后台清扫推迟到主窗口首帧之后。
+诊断范围固定为 [BetterGI 原版清单](bgi-diagnostics-baseline.md)：`Collect` 返回当前问题，`CollectAll` 另列未触发项与只读的 Hello 配置。连接失败只报告错误并提示诊断入口，不自动弹出诊断面板。计划任务、启动项和 sfc 检查均由用户主动请求。残留临时任务的后台清扫推迟到主窗口首帧之后。
 
 连接配置的目标固定为 `127.0.0.1`，并设置 `ConnectToChildSession`。本机图形优化由 `RdpLocalGraphicsOptions` 在连接前分别尝试；失败不会阻断必要设置。控件返回成功不等于图形路径已协商成功。
 
@@ -68,7 +68,7 @@ ActiveX 的 [EnableAutoReconnect](https://learn.microsoft.com/en-us/windows/win3
 
 ## 取消与注销
 
-`StartGeneration` 使旧预检与排队启动无法写回新操作；连接计时器版本隔离旧回调。注销/释放还取消捕获的会话生命周期 token，撤销排队的程序启动而不等待正在执行的外部 COM 收尾。
+`StartGeneration` 使过期的启动请求与排队程序启动无法进入新操作；连接计时器版本隔离旧回调。注销/释放还取消捕获的会话生命周期 token，撤销排队的程序启动而不等待正在执行的外部 COM 收尾。
 
 注销先校验会话号、撤销旧意图，不等待程序启动占用的 COM 信号量。重复请求共用同一次注销。`SessionLogoffOperation` 区分请求接受与实际完成：WTS 注销使用 `wait: false`，普通注销/关闭系统功能随后异步观察最多 15 秒；窗口关闭及托盘退出只等待请求接受。退出期间仍阻止重新连接，释放资源时不重复下发已接受的注销。进程退出不证明 Windows 已完成清理；超时也只表示程序未确认完成。接口语义见 [WTSLogoffSession](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtslogoffsession)。
 
@@ -126,7 +126,7 @@ ReadFile／WriteFile 在开始操作时会复位 OVERLAPPED 的完成事件，�
 
 - RDP 连接/断线回调和窗口操作刷新状态，只有快照变化时触发 `StateChanged`。全屏窗口在登录完成前不强制置顶，避免依赖窗口枚举或跨进程凭据操作；断开、会话释放与注销的有界观察保留。
 - 诊断在打开、激活、手动重检和后台完整性校验完成时采集；采集在后台，界面只渲染快照。没有每两秒完整重扫。
-- 后台 SFC 校验持有独立取消来源。新重检或修复复核取消旧请求的异步闸门等待；`SfcVerificationQueue` 在取得与修复共享的闸门后再次检查代际，再允许启动 SFC。取消不终止已经运行的校验；工作收尾后释放自己的取消来源，旧结果不能改写新代际的缓存或运行标记。
+- 系统文件修复前同步取得新的校验结果，文件已正常或无法验证时不进入修改服务/文件的链路。后台 SFC 校验持有独立取消来源。新重检或修复复核取消旧请求的异步闸门等待；`SfcVerificationQueue` 在取得与修复共享的闸门后再次检查代际，再允许启动 SFC。取消不终止已经运行的校验；工作收尾后释放自己的取消来源，旧结果不能改写新代际的缓存或运行标记。
 - 计划任务扫描保留 30 秒缓存；一次全量诊断复用同一持久化扫描结果。关键词匹配只供人工核查，修复流程不会删除命中的任务或自启项。普通读取不会启动文件完整性校验，显式重检才请求后台校验；过期、读取失败和未验证结果不能作为正常证据。
 - 目标程序启动的任务计划程序 COM 调用放到后台。启动排队受会话 token 取消，下发前复查会话身份；请求直接传递路径、参数和目录，不强制冲刷无关的 DesktopTwin 设置文件。
 - `PerformanceTrace` 使用单调时钟记录阶段耗时；App 创建至首帧不包含此前的单文件解压、运行时加载或 UAC 等待。自带运行时单文件不启用程序集压缩，避免每次加载时的解压工作；它仍可能释放本机库，不等于完全无解包。

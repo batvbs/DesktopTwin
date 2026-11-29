@@ -34,17 +34,11 @@ public static partial class EnvironmentFixer
             case "rdp-wrapper":
                 return FixRdpWrapper(cancellationToken);
 
-            case "hello-only":
-                return FixHelloOnly();
-
             case "termservice-dll-type":
                 return FixServiceDllType(cancellationToken);
 
             case "termservice-key-broken":
                 return FixServiceKey(cancellationToken);
-
-            case "rdp-security-downgraded":
-                return FixRdpSecurity();
 
             case "termsrv-dll-tampered":
                 return FixTermsrvDll(cancellationToken);
@@ -154,31 +148,6 @@ public static partial class EnvironmentFixer
         message += Locale.Get("Fix.ConcurrentGone");
 
         return new Result(true, message);
-    }
-
-    private static Result FixHelloOnly()
-    {
-        if (!TryWriteDword(
-                ChildSessionEnvironmentCheck.PasswordLessRegistryPath,
-                "DevicePasswordLessBuildVersion",
-                0,
-                out var error))
-        {
-            return new Result(false, error);
-        }
-
-        var after = ChildSessionEnvironmentCheck.ReadInt(
-            RegistryHive.LocalMachine,
-            ChildSessionEnvironmentCheck.PasswordLessRegistryPath,
-            "DevicePasswordLessBuildVersion");
-        if (after == ChildSessionEnvironmentCheck.PasswordLessHelloOnlyValue)
-        {
-            return new Result(false, Locale.Get("Fix.RegistryStillTwo"));
-        }
-
-        return new Result(
-            true,
-            Locale.Get("Fix.HelloOnlyOff"));
     }
 
     private static Result RestartTermService(CancellationToken cancellationToken)

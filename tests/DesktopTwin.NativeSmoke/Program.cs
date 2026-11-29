@@ -88,6 +88,14 @@ internal static class Program
             window.Hide();
             window.ExitFullscreen();
             rig.View.Client.ConnectError = new ArgumentException("synthetic configuration error");
+            rig.Settings.Update(settings => settings with { ChildSessionNoticeAccepted = true });
+            var command = viewModel.StartCommand.ExecuteAsync(null);
+            application.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            if (!command.IsCompletedSuccessfully || !viewModel.IsNotificationActive)
+                throw new InvalidOperationException("Start command did not report the connection failure.");
+            if (application.Windows.OfType<DiagnosticsWindow>().Any())
+                throw new InvalidOperationException("Connection failure opened diagnostics without a user request.");
+
             if (!rig.Service.StartAsync().IsCompletedSuccessfully)
                 throw new InvalidOperationException("Synchronous configuration failure was not completed.");
             viewModel.Dispose();
@@ -96,7 +104,7 @@ internal static class Program
                 throw new InvalidOperationException("Disposed presentation received a queued failure.");
             if (window.RdpHost.ConnectedState != 0)
                 throw new InvalidOperationException("Probe unexpectedly established a connection.");
-            Console.WriteLine("PASS: disconnected fullscreen and disposed notifications; Connected=0.");
+            Console.WriteLine("PASS: disconnected fullscreen, explicit diagnostics and disposed notifications; Connected=0.");
             return 0;
         }
         finally

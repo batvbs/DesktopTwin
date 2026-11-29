@@ -7,7 +7,7 @@ namespace DesktopTwin.Tests;
 public sealed class DiagnosticIssueHistoryTests
 {
     private static Issue Problem(string id, Severity severity = Severity.Warning, string title = "problem") =>
-        new(id, title, "summary", "detail", severity, true, false);
+        new(id, title, "summary", "detail", severity, false);
 
     [Fact]
     public void ResolvedProblemKeepsTitleAndReappearanceRevokesResolution()

@@ -22,7 +22,7 @@ public sealed class EnvironmentCheckTests
         var persistence = Assert.Single(issues, issue => issue.Id == "rdp-tool-persistence");
         Assert.False(persistence.CanAutoFix);
         Assert.Contains("扫描不完整", persistence.Summary);
-        Assert.Contains(issues, issue => issue.Id == "rdp-tool-persistence-incomplete");
+        Assert.Single(issues);
         var result = await EnvironmentFixer.FixAsync("rdp-tool-persistence", CancellationToken.None);
         Assert.False(result.Success);
     }
@@ -35,49 +35,6 @@ public sealed class EnvironmentCheckTests
         Assert.False(snapshot.Verified);
         Assert.False(ChildSessionEnvironmentCheck.IsTermsrvVerifying);
         Assert.Equal(System.IO.File.Exists(NativePath), snapshot.Exists);
-    }
-
-    [Fact]
-    public async Task ConnectionPreflightDoesNotWaitForDiagnosticScans()
-    {
-        var type = typeof(ChildSessionEnvironmentCheck);
-        var scanGate = type.GetField("ScanGate", System.Reflection.BindingFlags.NonPublic
-            | System.Reflection.BindingFlags.Static)?.GetValue(null)
-            ?? throw new MissingFieldException("ScanGate");
-        var termsrvGate = type.GetField("TermsrvGate", System.Reflection.BindingFlags.NonPublic
-            | System.Reflection.BindingFlags.Static)?.GetValue(null)
-            ?? throw new MissingFieldException("TermsrvGate");
-        using var release = new ManualResetEventSlim();
-        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holder = new Thread(() =>
-        {
-            lock (scanGate)
-            lock (termsrvGate)
-            {
-                held.SetResult();
-                release.Wait(TimeSpan.FromSeconds(10));
-            }
-        }) { IsBackground = true };
-        holder.Start();
-
-        try
-        {
-            await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var issues = await Task.Run(ChildSessionEnvironmentCheck.CollectForConnection)
-                .WaitAsync(TimeSpan.FromSeconds(3));
-            Assert.DoesNotContain(issues, issue => issue.Id.StartsWith("rdp-tool-persistence",
-                StringComparison.Ordinal) || issue.Id == "termsrv-dll-tampered");
-        }
-        finally { release.Set(); }
-    }
-
-    [Fact]
-    public void ConnectionPreflightRetainsAllBlockingDiagnostics()
-    {
-        var quick = ChildSessionEnvironmentCheck.CollectForConnection();
-        var full = ChildSessionEnvironmentCheck.Collect();
-        foreach (var issue in full.Where(issue => issue.IsBlocking))
-            Assert.Contains(quick, candidate => candidate.Id == issue.Id && candidate.IsBlocking);
     }
 
     private static string NativePath =>
@@ -149,22 +106,7 @@ public sealed class EnvironmentCheckTests
     }
 
     [Fact]
-    public void 家庭版属于提示而不是阻塞()
-    {
-        var issues = ChildSessionEnvironmentCheck.Collect();
-        foreach (var issue in issues)
-        {
-            if (issue.Id == "home-edition")
-            {
-                Assert.Equal(ChildSessionEnvironmentCheck.Severity.Notice, issue.IssueSeverity);
-                Assert.False(issue.IsBlocking);
-                Assert.False(issue.CanAutoFix);
-            }
-        }
-    }
-
-    [Fact]
-    public void 全部检查项包含每一个已知结论()
+    public void DiagnosticScopeMatchesBetterGiBaseline()
     {
         var active = ChildSessionEnvironmentCheck.Collect();
         var all = ChildSessionEnvironmentCheck.CollectAll();
@@ -182,8 +124,11 @@ public sealed class EnvironmentCheckTests
             Assert.True(ids.Add(issue.Id), $"全量检查项里出现重复 id：{issue.Id}");
         }
 
-        Assert.Equal(13, all.Count);
-        Assert.Contains(all, x => x.Id == "rdp-tool-persistence-incomplete");
+        Assert.Equal(new[] {
+            "child-session-api-missing", "hello-only", "rdp-disabled", "rdp-tool-persistence",
+            "rdp-wrapper", "termservice-disabled", "termservice-dll-type", "termservice-key-broken",
+            "termservice-stopped", "termsrv-dll-tampered"
+        }, all.Select(issue => issue.Id).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -204,21 +149,36 @@ public sealed class EnvironmentCheckTests
     }
 
     [Fact]
-    public void 未触发项不参与阻塞判定()
+    public void WindowsHelloIsReferenceOnly()
     {
         var all = ChildSessionEnvironmentCheck.CollectAll();
-        var inactive = new System.Collections.Generic.List<ChildSessionEnvironmentCheck.Issue>();
-        foreach (var issue in all)
-        {
-            if (issue.IssueSeverity != ChildSessionEnvironmentCheck.Severity.Inactive)
-            {
-                continue;
-            }
+        var hello = Assert.Single(all, issue => issue.Id == "hello-only");
+        Assert.Equal(ChildSessionEnvironmentCheck.Severity.Inactive, hello.IssueSeverity);
+        Assert.False(hello.CanAutoFix);
+        Assert.DoesNotContain(ChildSessionEnvironmentCheck.Collect(), issue => issue.Id == "hello-only");
+    }
 
-            Assert.False(issue.IsBlocking);
-            inactive.Add(issue);
-        }
+    [Theory]
+    [InlineData("hello-only")]
+    [InlineData("home-edition")]
+    [InlineData("rdp-security-downgraded")]
+    [InlineData("credential-rejected")]
+    public async Task RemovedDiagnosticsDoNotOfferSystemRepairs(string issueId)
+    {
+        var result = await EnvironmentFixer.FixAsync(issueId, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.NotEmpty(result.Message);
+    }
 
-        Assert.False(ChildSessionEnvironmentCheck.HasBlockingIssue(inactive));
+    [Fact]
+    public void IncompletePersistenceScanWithNoHitsRemainsVisible()
+    {
+        var issues = new List<ChildSessionEnvironmentCheck.Issue>();
+        ChildSessionEnvironmentCheck.CollectToolPersistenceIssue(issues, [], true);
+        var issue = Assert.Single(issues);
+        Assert.Equal("rdp-tool-persistence", issue.Id);
+        Assert.Equal(ChildSessionEnvironmentCheck.Severity.Notice, issue.IssueSeverity);
+        Assert.False(issue.CanAutoFix);
+        Assert.NotEmpty(issue.Summary);
     }
 }

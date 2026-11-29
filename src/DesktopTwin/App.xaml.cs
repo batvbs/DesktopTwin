@@ -146,7 +146,7 @@ public partial class App : Application
         {
             _mainWindow = new MainWindow(service, settings, new MainWindowViewModel(service, settings));
             return new WpfDesktopSessionView(_mainWindow);
-        }, new WindowsChildSessionPlatform(TimeProvider.System),
+        }, new WindowsChildSessionPlatform(),
             new WpfSessionDispatcher(Dispatcher), TimeProvider.System);
     }
 

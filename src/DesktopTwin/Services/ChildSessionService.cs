@@ -29,11 +29,7 @@ public sealed class ChildSessionService : IDisposable
 
     private int _startOperationGeneration = -1;
 
-    private int _environmentGeneration;
-
-    private int _environmentPublishedGeneration;
-
-    private readonly object _environmentGate = new();
+    private readonly object _sessionGate = new();
     private readonly CancellationTokenSource _disposeCancellationTokenSource = new();
     private CancellationTokenSource _sessionCancellation = new();
     private bool _sessionClosing;
@@ -41,7 +37,6 @@ public sealed class ChildSessionService : IDisposable
     private Task<uint?>? _logoffRequest;
     private bool _exitRequested;
     private SessionViewState? _publishedState;
-    private long? _environmentCheckedTick;
 
     private readonly record struct SessionViewState(string Text, uint? SessionId, int Connection,
         bool Visible, bool Topmost, bool SmartSizing, bool Shortcuts,
@@ -58,7 +53,6 @@ public sealed class ChildSessionService : IDisposable
 
     private bool _disposed;
     private string? _lastOperationMessage;
-    private SessionEnvironment _environment = SessionEnvironment.Empty;
 
     private int _startGeneration;
 
@@ -130,12 +124,6 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
-    public bool HasEnvironmentIssue => _environment.HasIssues;
-
-    public bool HasBlockingEnvironmentIssue => _environment.HasBlockingIssues;
-
-    public string EnvironmentIssueSummary => _environment.Summary;
-
     internal ChildSessionService(SettingsService settings,
         Func<ChildSessionService, IDesktopSessionView> createView,
         IChildSessionPlatform platform, ISessionDispatcher dispatcher, TimeProvider timeProvider)
@@ -180,7 +168,7 @@ public sealed class ChildSessionService : IDisposable
     {
         get
         {
-            lock (_environmentGate)
+            lock (_sessionGate)
             {
                 return _startGeneration;
             }
@@ -189,13 +177,13 @@ public sealed class ChildSessionService : IDisposable
 
     internal CancellationToken SessionCancellationToken
     {
-        get { lock (_environmentGate) return _sessionCancellation.Token; }
+        get { lock (_sessionGate) return _sessionCancellation.Token; }
     }
 
     private void InvalidateSessionOperations()
     {
         CancellationTokenSource previous;
-        lock (_environmentGate)
+        lock (_sessionGate)
         {
             _startGeneration++;
             previous = _sessionCancellation;
@@ -219,7 +207,7 @@ public sealed class ChildSessionService : IDisposable
     private async Task StartCoreAsync(int? expectedGeneration)
     {
         ThrowIfDisposed();
-        using var timing = new PerformanceTrace("启动分身（预检至登录结果，含重试/取消）");
+        using var timing = new PerformanceTrace("启动分身（连接至登录结果，含重试/取消）");
 
         if (expectedGeneration is { } expected && expected != StartGeneration)
         {
@@ -227,30 +215,6 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        var startGeneration = _startGeneration;
-
-        RefreshState();
-        if (ConnectedState == 1 && ChildSessionId is { } connectedId
-            && _platform.IsSessionActive(connectedId)) return;
-
-        int environmentGeneration;
-        lock (_environmentGate)
-        {
-            environmentGeneration = ++_environmentGeneration;
-        }
-
-        var issues = ChildSessionId is null
-            && (_environmentCheckedTick is not { } checkedAt || _timeProvider.GetElapsedTime(checkedAt) > TimeSpan.FromSeconds(30))
-            ? await _platform.CollectConnectionIssuesAsync().ConfigureAwait(true)
-            : _environment;
-
-        if (_disposed || _sessionClosing || startGeneration != _startGeneration)
-        {
-            AppLog.Info("环境预检期间启动已被注销或释放取代，放弃后续步骤。");
-            return;
-        }
-
-        _ = PublishEnvironmentIssuesIfCurrent(issues, environmentGeneration);
         EnsureChildSessionsEnabled();
         RefreshState();
 
@@ -569,44 +533,6 @@ public sealed class ChildSessionService : IDisposable
         return state is "Stopped" or "StopPending" ? Locale.Get("Svc.Status.TermStopped") : string.Empty;
     }
 
-    public Task<bool> TryStartTermServiceIfStoppedAsync() =>
-        _platform.TryStartTermServiceIfStoppedAsync(_disposeCancellationTokenSource.Token);
-
-    public async Task RefreshEnvironmentCheckAsync()
-    {
-        ThrowIfDisposed();
-
-        int generation;
-        lock (_environmentGate)
-        {
-            generation = ++_environmentGeneration;
-        }
-
-        using var timing = new PerformanceTrace("连接必要预检");
-        var issues = await _platform.CollectConnectionIssuesAsync().ConfigureAwait(false);
-        await PublishEnvironmentIssuesIfCurrent(issues, generation).ConfigureAwait(false);
-    }
-
-    private Task PublishEnvironmentIssuesIfCurrent(
-        SessionEnvironment issues, int generation) =>
-        _dispatcher.InvokeAsync(() =>
-        {
-            if (_disposed) return;
-            lock (_environmentGate)
-            {
-                if (generation < _environmentPublishedGeneration) return;
-                _environmentPublishedGeneration = generation;
-            }
-            PublishEnvironmentIssues(issues);
-        });
-
-    private void PublishEnvironmentIssues(SessionEnvironment issues)
-    {
-        _environment = issues;
-        _environmentCheckedTick = _timeProvider.GetTimestamp();
-        if (issues.HasIssues) AppLog.Warn($"环境预检：{issues.Summary}");
-    }
-
     public void Dispose()
     {
         if (_disposed)
@@ -915,12 +841,6 @@ public sealed class ChildSessionService : IDisposable
             builder.AppendLine().AppendLine();
             builder.Append(
                 Locale.Get("Svc.Diag.NoSession"));
-        }
-
-        if (_environment.HasIssues)
-        {
-            builder.AppendLine().AppendLine();
-            builder.Append(_environment.Summary);
         }
 
         return builder.ToString();
