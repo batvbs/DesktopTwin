@@ -15,6 +15,7 @@ namespace DesktopTwinInputReceiver
         private readonly NamedPipeClientStream _pipe;
         private readonly IntPtr _handle;
         private readonly ManualResetEvent _completion = new ManualResetEvent(false);
+        private readonly IntPtr _completionHandle;
         internal readonly byte[] RequestBytes = new byte[RelativeInputProtocol.PacketBytes];
         internal readonly byte[] StatusBytes = new byte[RelativeInputProtocol.StatusBytes];
         private GCHandle _requestPin, _statusPin;
@@ -34,6 +35,7 @@ namespace DesktopTwinInputReceiver
 #endif
             _pipe = pipe;
             _handle = pipe.SafePipeHandle.DangerousGetHandle();
+            _completionHandle = _completion.SafeWaitHandle.DangerousGetHandle();
             try
             {
                 _requestPin = GCHandle.Alloc(RequestBytes, GCHandleType.Pinned);
@@ -43,7 +45,7 @@ namespace DesktopTwinInputReceiver
                 _overlapped = Marshal.AllocHGlobal(Marshal.SizeOf<OverlappedData>());
                 // The low bit suppresses IOCP callbacks on the Framework-bound pipe handle.
                 // Only this event reports completion; no per-operation APM object is created.
-                var data = new OverlappedData { Event = new IntPtr(_completion.SafeWaitHandle.DangerousGetHandle().ToInt64() | 1) };
+                var data = new OverlappedData { Event = new IntPtr(_completionHandle.ToInt64() | 1) };
                 Marshal.StructureToPtr(data, _overlapped, false);
             }
             catch { FreeStorage(); _completion.Dispose(); throw; }
@@ -112,7 +114,13 @@ namespace DesktopTwinInputReceiver
             }
             try
             {
-                if (error == 997) _completion.WaitOne();
+                if (error == 997)
+                {
+                    // This dedicated IO owner has no UI/COM work to dispatch. The private event
+                    // stays open until this operation drains, including cancellation and disposal.
+                    if (WaitForSingleObject(_completionHandle, uint.MaxValue) != 0)
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Receiver pipe completion wait failed.");
+                }
                 else if (error != 0) return Failure(write, error);
                 lock (_gate)
                 {
@@ -202,6 +210,8 @@ namespace DesktopTwinInputReceiver
             internal IntPtr Event;
         }
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool ReadFile(IntPtr file, IntPtr buffer, int count, IntPtr bytes, IntPtr overlapped);
         [DllImport("kernel32.dll", SetLastError = true)]
