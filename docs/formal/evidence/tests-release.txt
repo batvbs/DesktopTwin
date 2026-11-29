@@ -1,0 +1,12 @@
+  DesktopTwin -> <repo>\src\DesktopTwin\bin\Release\net10.0-windows\DesktopTwin.dll
+  DesktopTwin.NativeSmoke -> <repo>\tests\DesktopTwin.NativeSmoke\bin\Release\net10.0-windows\DesktopTwin.NativeSmoke.dll
+  DesktopTwin.Tests -> <repo>\tests\DesktopTwin.Tests\bin\Release\net10.0-windows\DesktopTwin.Tests.dll
+<repo>\tests\DesktopTwin.Tests\bin\Release\net10.0-windows\DesktopTwin.Tests.dll 的測試回合 (.NETCoreApp,Version=v10.0)
+總共有 1 個測試檔案與指定的模式相符。
+資料收集器 'Blame' 的訊息: 所有測試皆已執行完成，將不會產生 Sequence 檔案。
+結果檔案: <repo>\artifacts\revocation-release\tests.trx
+
+已通過! - 失敗:     0，通過:   354，略過:     0，總計:   354，持續時間: 38 s - DesktopTwin.Tests.dll (net10.0)
+
+附件:
+  <repo>\artifacts\revocation-release\f2394682-50d8-45b3-8a41-f44f09e64792\coverage.cobertura.xml

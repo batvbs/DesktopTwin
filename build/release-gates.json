@@ -361,6 +361,18 @@
       "DesktopTwin.Tests.ReceiverPipeStreamTests.EveryTerminationReleasesHeldKeysAndButtonsOnce(termination: \"disconnect\")"
     ]
   },
+  "INPUT013": {
+    "description": "Revocations survive immediate renewal and expired-lease renewal; a captured reset version must be acknowledged before fresh input, including revocation during reset IO and after dequeue, while ordinary renewal preserves held input.",
+    "tests": [
+      "DesktopTwin.Tests.RelativeInputRevocationTests.RevocationAndRenewalReleaseHeldInputBeforeFreshInput(button: False)",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.RevocationAndRenewalReleaseHeldInputBeforeFreshInput(button: True)",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.RevocationDuringResetReplyRequiresAnotherResetBeforeRegrant",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.ExpiredLeaseRenewalReleasesHeldInputBeforeFreshInput",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.ActiveLeaseRenewalPreservesHeldInputWithoutReset",
+      "DesktopTwin.Tests.RelativeInputPumpTests.RevocationAfterDequeueDropsOldPacketAndPreservesFreshInput",
+      "DesktopTwin.Tests.InputHotPathTests.RevocationKeepsItsBarrierOutsideClearedInputAndGuardsFreshPackets"
+    ]
+  },
   "INPUT010": {
     "description": "Dedicated receiver IO waits directly on its private native completion event without managed synchronization-context waits; STA blocked reads/writes, lease expiry, truncated frames, EOF, cancellation/disposal draining and exactly-once held-input release remain enforced.",
     "tests": [
