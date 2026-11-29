@@ -37,6 +37,7 @@ internal sealed class InputExchangeDeadline : IDisposable
             Token.ThrowIfCancellationRequested();
             _expiresAt = Stopwatch.GetTimestamp() + _milliseconds * Stopwatch.Frequency / 1000;
             var due = -_milliseconds * 10000L;
+            _timer.RetainPendingOwner(this);
             SetThreadpoolTimer(_timer, ref due, 0, 0);
         }
     }
@@ -48,6 +49,7 @@ internal sealed class InputExchangeDeadline : IDisposable
             if (_disposed) return;
             _expiresAt = 0;
             StopTimer(_timer, IntPtr.Zero, 0, 0);
+            _timer.ReleasePendingOwner();
         }
     }
 
@@ -67,6 +69,7 @@ internal sealed class InputExchangeDeadline : IDisposable
             }
             _expiresAt = 0;
             _expired = true; // Expiration permanently ends this transport, even before Cancel runs.
+            _timer.ReleasePendingOwner();
         }
         try { _source.Cancel(); }
         catch (ObjectDisposedException) { } // IO completion can dispose the owner inline during cancellation.
@@ -79,6 +82,7 @@ internal sealed class InputExchangeDeadline : IDisposable
             if (_disposed) return;
             _disposed = true;
             _expiresAt = 0;
+            _timer.ReleasePendingOwner();
         }
         _timer.Dispose();
         _source.Dispose();
@@ -91,21 +95,27 @@ internal sealed class InputExchangeDeadline : IDisposable
     {
         private static readonly NativeCallback Callback = Invoke;
         private GCHandle _context;
+        private GCHandle _pendingOwner;
         internal NativeTimer(InputExchangeDeadline owner, Func<IntPtr, IntPtr, IntPtr> create) : base(IntPtr.Zero, true)
         {
-            // The safe handle can finalize an abandoned owner; native context never roots the owner.
+            // Idle owners can finalize, but armed timers must root the async cancellation chain.
             _context = GCHandle.Alloc(owner, GCHandleType.Weak);
             try
             {
+                _pendingOwner = GCHandle.Alloc(null);
                 SetHandle(create(Marshal.GetFunctionPointerForDelegate(Callback), GCHandle.ToIntPtr(_context)));
                 if (IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             catch
             {
+                if (_pendingOwner.IsAllocated) _pendingOwner.Free();
                 _context.Free();
                 throw;
             }
         }
+        // Called under the owner's gate; the handle is reused without per-exchange allocations.
+        internal void RetainPendingOwner(InputExchangeDeadline owner) => _pendingOwner.Target = owner;
+        internal void ReleasePendingOwner() => _pendingOwner.Target = null;
         public override bool IsInvalid => handle == IntPtr.Zero;
         private static void Invoke(IntPtr instance, IntPtr context, IntPtr timer)
         {
@@ -121,6 +131,7 @@ internal sealed class InputExchangeDeadline : IDisposable
             WaitForThreadpoolTimerCallbacks(handle, true);
             CloseThreadpoolTimer(handle);
             _context.Free();
+            _pendingOwner.Free();
             return true;
         }
     }

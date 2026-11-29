@@ -39,15 +39,65 @@ public sealed class InputExchangeDeadlineTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (WeakReference Owner, SafeHandle Handle) AbandonOwner()
+    private static (WeakReference Owner, SafeHandle Handle) AbandonOwner(bool completedExchange = false)
     {
         var deadline = new InputExchangeDeadline(default);
+        if (completedExchange) { deadline.Begin(); deadline.End(); }
         var timer = Assert.IsAssignableFrom<SafeHandle>(Field(typeof(InputExchangeDeadline), "_timer").GetValue(deadline));
         return (new WeakReference(deadline), timer);
     }
 
     private static FieldInfo Field(Type type, string name, bool isStatic = false)
         => Assert.IsAssignableFrom<FieldInfo>(type.GetField(name, BindingFlags.NonPublic | (isStatic ? BindingFlags.Static : BindingFlags.Instance)));
+
+    [Fact]
+    public async Task ArmedDeadlineSurvivesCollectionUntilItCancelsThePendingOperation()
+    {
+        var pending = ArmWithoutCallerRoot();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.True(pending.Owner.IsAlive, "An armed deadline must keep its cancellation callback reachable.");
+        ExpireWithoutCallerRoot(pending.Owner);
+        await pending.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
+        for (var attempt = 0; attempt < 100 && pending.Owner.IsAlive; attempt++)
+        {
+            await Task.Delay(10);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.False(pending.Owner.IsAlive, "Expiration must release the callback root.");
+    }
+
+    [Fact]
+    public void CompletedExchangeReleasesItsOwnerWithoutRequiringDisposal()
+    {
+        var abandoned = AbandonOwner(completedExchange: true);
+        using var handle = abandoned.Handle;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(abandoned.Owner.IsAlive);
+        GC.KeepAlive(handle);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Owner, Task Cancelled) ArmWithoutCallerRoot()
+    {
+        var deadline = new InputExchangeDeadline(default, 60000);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        deadline.Token.Register(() => cancelled.TrySetResult());
+        deadline.Begin();
+        return (new WeakReference(deadline), cancelled.Task);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ExpireWithoutCallerRoot(WeakReference owner)
+    {
+        var deadline = Assert.IsType<InputExchangeDeadline>(owner.Target);
+        Field(typeof(InputExchangeDeadline), "_expiresAt").SetValue(deadline, 1L);
+        deadline.Observe();
+    }
 
     [Fact]
     public async Task CompletedExchangesDisarmTheDeadlineAndLeaveIdleUncancelled()
@@ -64,17 +114,21 @@ public sealed class InputExchangeDeadlineTests
     }
 
     [Fact]
-    public async Task RenewalSurvivesTheOldDeadlineButStillExpires()
+    public void RenewalSurvivesTheOldDeadlineButStillExpires()
     {
-        using var deadline = new InputExchangeDeadline(default, 1000);
+        using var deadline = new InputExchangeDeadline(default, 60000);
+        var expiresAt = Field(typeof(InputExchangeDeadline), "_expiresAt");
         deadline.Begin();
-        await Task.Delay(600);
+        expiresAt.SetValue(deadline, 1L);
         deadline.End();
         deadline.Begin();
-        await Task.Delay(600);
+        // Deliver the old callback after renewal without depending on two scheduled delays.
+        deadline.Observe();
         Assert.False(deadline.Token.IsCancellationRequested);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            Task.Delay(Timeout.Infinite, deadline.Token).WaitAsync(TimeSpan.FromSeconds(5)));
+        expiresAt.SetValue(deadline, 1L);
+        deadline.Observe();
+        Assert.True(deadline.Token.IsCancellationRequested);
+        Assert.ThrowsAny<OperationCanceledException>(deadline.Begin);
     }
 
     [Fact]
