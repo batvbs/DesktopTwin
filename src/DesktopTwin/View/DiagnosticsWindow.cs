@@ -33,8 +33,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private readonly bool _showAll;
 
-    private bool _credentialHint;
-
     private IReadOnlyList<ChildSessionEnvironmentCheck.Issue> _lastIssues = [];
 
     private readonly StackPanel _startupBanner;
@@ -56,10 +54,9 @@ internal sealed class DiagnosticsWindow : FluentWindow
     {
     }
 
-    public DiagnosticsWindow(bool showAll, bool startupFailure = false, bool credentialHint = false)
+    public DiagnosticsWindow(bool showAll, bool startupFailure = false)
     {
         _showAll = showAll;
-        _credentialHint = credentialHint;
 
         Title = Locale.Get("Diag.Title");
         Width = 760;
@@ -132,19 +129,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         _startupBanner.Visibility = Visibility.Visible;
         Activate();
     }
-
-    internal void SetCredentialHint(bool value)
-    {
-        if (_credentialHint == value)
-        {
-            return;
-        }
-
-        _credentialHint = value;
-        Refresh();
-    }
-
-    internal event EventHandler? PasswordSetupRequested;
 
     private Grid BuildLayout()
     {
@@ -286,7 +270,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private Task<DiagnosticSnapshot> CollectSnapshotAsync()
     {
-        var credentialHint = _credentialHint;
         var invalidate = _invalidateScan;
         _invalidateScan = false;
         return Task.Run(() =>
@@ -297,8 +280,8 @@ internal sealed class DiagnosticsWindow : FluentWindow
                 ChildSessionEnvironmentCheck.RequestTermsrvVerification();
             }
             var issues = _showAll
-                ? ChildSessionEnvironmentCheck.CollectAll(credentialHint)
-                : ChildSessionEnvironmentCheck.Collect(credentialHint);
+                ? ChildSessionEnvironmentCheck.CollectAll()
+                : ChildSessionEnvironmentCheck.Collect();
             var state = ChildSessionEnvironmentCheck.GetTermsrvState();
             return new DiagnosticSnapshot(issues,
                 ChildSessionEnvironmentCheck.IsTermsrvVerifying,
@@ -503,9 +486,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
         {
             var fixButton = new Wpf.Ui.Controls.Button
             {
-                Content = issue.Id == "credential-rejected"
-                    ? Locale.Get("Diag.Button.SetPassword")
-                    : Locale.Get("Diag.Button.Fix"),
+                Content = Locale.Get("Diag.Button.Fix"),
                 Appearance = ControlAppearance.Primary,
                 MinWidth = 72,
                 VerticalAlignment = VerticalAlignment.Top,
@@ -578,13 +559,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
     {
         if (_fixInProgress)
         {
-            return;
-        }
-
-        if (issue.Id == "credential-rejected")
-        {
-            _statusText.Text = Locale.Get("Diag.Status.PasswordSetup");
-            PasswordSetupRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
 

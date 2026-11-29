@@ -58,11 +58,9 @@ public static partial class ChildSessionEnvironmentCheck
         bool IsBlocking,
         bool CanAutoFix);
 
-    public static IReadOnlyList<Issue> Collect(bool includeCredentialHint = false) =>
-        Collect(includeCredentialHint, out _, out _);
+    public static IReadOnlyList<Issue> Collect() => Collect(out _, out _);
 
-    private static List<Issue> Collect(bool includeCredentialHint,
-        out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
+    private static List<Issue> Collect(out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
     {
         var issues = new List<Issue>();
 
@@ -70,8 +68,6 @@ public static partial class ChildSessionEnvironmentCheck
         persistence = GetToolPersistenceHits(out scanIncomplete);
         CollectToolPersistenceIssue(issues, persistence, scanIncomplete);
         CollectTermsrvIssue(issues);
-
-        CollectCredentialIssue(issues, includeCredentialHint);
 
         return issues;
     }
@@ -98,27 +94,10 @@ public static partial class ChildSessionEnvironmentCheck
         CollectRdpSecurityIssue(issues);
     }
 
-    private static void CollectCredentialIssue(List<Issue> issues, bool include)
-    {
-        if (!include || HasBlockingIssue(issues))
-        {
-            return;
-        }
-
-        issues.Add(new Issue(
-            "credential-rejected",
-            Locale.Get("Check.Credential.Title"),
-            Locale.Get("Check.Credential.Summary"),
-            Locale.Get("Check.Credential.Detail"),
-            Severity.Notice,
-            IsBlocking: false,
-            CanAutoFix: true));
-    }
-
-    public static IReadOnlyList<Issue> CollectAll(bool includeCredentialHint = false)
+    public static IReadOnlyList<Issue> CollectAll()
     {
         var active = new Dictionary<string, Issue>(StringComparer.Ordinal);
-        var issues = Collect(includeCredentialHint, out var persistence, out var scanIncomplete);
+        var issues = Collect(out var persistence, out var scanIncomplete);
         foreach (var issue in issues)
         {
             active[issue.Id] = issue;
@@ -232,15 +211,6 @@ public static partial class ChildSessionEnvironmentCheck
             CanAutoFix: true);
 
         AppendAdvancedSpecs(all, active, persistence, scanIncomplete);
-
-        Add(
-            "credential-rejected",
-            "Check.Credential.Title",
-            "Check.Credential.Summary",
-            "Check.Credential.InactiveDetail",
-            null,
-            null,
-            CanAutoFix: true);
 
         return all;
     }

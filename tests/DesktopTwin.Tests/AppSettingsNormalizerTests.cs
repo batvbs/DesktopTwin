@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+using System.Text.Json;
 using DesktopTwin.Models;
 
 namespace DesktopTwin.Tests;
@@ -6,25 +6,21 @@ namespace DesktopTwin.Tests;
 public sealed class AppSettingsNormalizerTests
 {
     [Fact]
-    public void MigrationIsIdempotentAndPreservesNewerPassword()
+    public void MigrationIsIdempotentAndPreservesLegacyAutomation()
     {
+        using var legacy = JsonDocument.Parse("""{"AutoLoginPassword":"old","AutoLoginPasswords":{"USER":"new"}}""");
         var settings = new AppSettings
         {
             Session = new() { SmartSizing = true },
-            Automation = new()
-            {
-                AutoLoginUserName = "USER", LegacyAutoLoginPassword = "old",
-                AutoLoginPasswords = ImmutableDictionary.Create<string, string>(StringComparer.OrdinalIgnoreCase).Add("user", "new")
-            }
+            LegacyAutomation = legacy.RootElement.Clone()
         };
 
-        Assert.True(AppSettingsNormalizer.NormalizeAndMigrate(ref settings, "fallback"));
+        Assert.True(AppSettingsNormalizer.NormalizeAndMigrate(ref settings));
         Assert.True(settings.Session.SmartSizing);
         Assert.True(settings.Session.AutomaticDesktopSize);
-        Assert.Equal("new", settings.Automation.AutoLoginPasswords["USER"]);
-        Assert.Null(settings.Automation.LegacyAutoLoginPassword);
+        Assert.True(JsonElement.DeepEquals(legacy.RootElement, settings.LegacyAutomation!.Value));
         Assert.Equal(AppSettings.CurrentVersion, settings.SettingsVersion);
-        Assert.False(AppSettingsNormalizer.NormalizeAndMigrate(ref settings, "fallback"));
+        Assert.False(AppSettingsNormalizer.NormalizeAndMigrate(ref settings));
     }
 
     [Fact]
@@ -35,28 +31,8 @@ public sealed class AppSettingsNormalizerTests
             SettingsVersion = AppSettings.CurrentVersion + 10,
             Session = new() { SmartSizing = true }
         };
-        Assert.False(AppSettingsNormalizer.NormalizeAndMigrate(ref settings, "fallback"));
+        Assert.False(AppSettingsNormalizer.NormalizeAndMigrate(ref settings));
         Assert.True(settings.Session.SmartSizing);
         Assert.Equal(AppSettings.CurrentVersion + 10, settings.SettingsVersion);
-    }
-
-    [Fact]
-    public void MalformedPasswordsAreRemovedAndCaseCollisionsAreDeterministic()
-    {
-        var settings = new AppSettings
-        {
-            SettingsVersion = AppSettings.CurrentVersion,
-            Automation = new()
-            {
-                AutoLoginPasswords = new Dictionary<string, string>
-                {
-                    [" "] = "blank", ["invalid"] = null!, ["user"] = "first", ["USER"] = "last"
-                }.ToImmutableDictionary()
-            }
-        };
-        Assert.True(AppSettingsNormalizer.NormalizeAndMigrate(ref settings, "fallback"));
-        Assert.Single(settings.Automation.AutoLoginPasswords);
-        Assert.Equal("last", settings.Automation.AutoLoginPasswords["User"]);
-        Assert.False(AppSettingsNormalizer.NormalizeAndMigrate(ref settings, "fallback"));
     }
 }

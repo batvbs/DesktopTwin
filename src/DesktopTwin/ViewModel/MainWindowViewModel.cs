@@ -25,7 +25,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
-    private readonly AutoLoginService? _autoLogin;
     private readonly DispatcherTimer _notificationTimer;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
@@ -125,19 +124,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(ToggleAudioMutedCommand))]
     private bool _isAudioReconnectPending;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(AutoLoginMenuHeader))]
-    private bool _autoLoginEnabled;
-
-    [ObservableProperty]
-    private bool _hasAutoLoginPassword;
-
     public MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings)
-        : this(childSessionService, settings, null) { }
-
-    internal MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings, AutoLoginService? autoLogin)
     {
-        _autoLogin = autoLogin;
         using var timing = new PerformanceTrace("界面服务组装（ViewModel）");
         _childSessionService = childSessionService;
         _settings = settings;
@@ -154,9 +142,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _runAsAdministrator = settings.Current.Launch.RunAsAdministrator;
         _targetProgramText = BuildTargetProgramText(settings.Current.Launch.TargetPath);
         _isSmallWindowMode = settings.Current.Window.SmallWindowMode;
-
-        _autoLoginEnabled = settings.Current.Automation.AutoLoginEnabled;
-        _hasAutoLoginPassword = _autoLogin?.HasStoredPassword == true;
 
         _notificationTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -545,10 +530,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         RunAsAdministrator = !RunAsAdministrator;
     }
 
-    public string AutoLoginMenuHeader => AutoLoginEnabled
-        ? Locale.Get("Menu.AutoLogin.Enabled")
-        : Locale.Get("Menu.AutoLogin.Disabled");
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -591,10 +572,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenDiagnostics() => ShowDiagnostics(showAll: false);
 
-    internal void ShowDiagnostics(
-        bool showAll,
-        bool startupFailure = false,
-        bool credentialHint = false)
+    internal void ShowDiagnostics(bool showAll, bool startupFailure = false)
     {
         if (_diagnosticsWindow is { IsLoaded: true } existing)
         {
@@ -603,7 +581,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 existing.MarkStartupFailure();
             }
 
-            existing.SetCredentialHint(credentialHint);
             existing.RefreshNow();
             if (existing.WindowState == WindowState.Minimized)
             {
@@ -614,202 +591,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var window = new DiagnosticsWindow(showAll, startupFailure, credentialHint);
-        window.PasswordSetupRequested += OnPasswordSetupRequested;
+        var window = new DiagnosticsWindow(showAll, startupFailure);
         window.Closed += (_, _) => _diagnosticsWindow = null;
         _diagnosticsWindow = window;
         Dialogs.Show(window);
-    }
-
-    [RelayCommand]
-    private async Task ShowAutoLoginOptionsAsync()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            ShowNotification(Locale.Get("AutoLogin.Unavailable.Title"), Locale.Get("AutoLogin.Unavailable.Message"), InfoBarSeverity.Warning);
-            return;
-        }
-
-        if (AutoLoginEnabled)
-        {
-            await TrySaveAndVerifyPasswordAsync();
-            return;
-        }
-
-        var systemEnabled = AutoLoginService.IsSystemAutoLoginEnabled(out var systemUser);
-        var choice = await AutoLoginDialog.ShowAsync(
-            AutoLoginEnabled,
-            HasAutoLoginPassword,
-            autoLogin.UserName,
-            systemEnabled,
-            systemUser);
-
-        switch (choice)
-        {
-            case AutoLoginDialog.Choice.EnableAppAutoLogin:
-                if (!HasAutoLoginPassword && !await TrySaveAndVerifyPasswordAsync())
-                {
-                    return;
-                }
-
-                EnableAppAutoLogin();
-                break;
-
-            case AutoLoginDialog.Choice.OpenSystemAutoLogin:
-                OpenSystemAutoLoginSettings();
-                break;
-        }
-    }
-
-    [RelayCommand]
-    private void OpenSystemAutoLoginSettings()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            return;
-        }
-
-        if (!AutoLoginService.TryOpenSystemAutoLoginSettings(out var error))
-        {
-            ShowNotification(Locale.Get("AutoLogin.OpenFailed.Title"), error, InfoBarSeverity.Warning, TimeSpan.FromSeconds(7));
-            return;
-        }
-
-        ShowNotification(
-                Locale.Get("AutoLogin.SystemOpened.Title"),
-                Locale.Get("AutoLogin.SystemOpened.Message"),
-            InfoBarSeverity.Informational,
-            TimeSpan.FromSeconds(12));
-    }
-
-    private void EnableAppAutoLogin()
-    {
-        var autoLogin = _autoLogin;
-        AutoLoginEnabled = true;
-        _childSessionService.SetAutoLoginEnabled(true);
-        ShowNotification(
-                Locale.Get("AutoLogin.Enabled.Title"),
-                Locale.Format("AutoLogin.Enabled.Message", autoLogin?.UserName),
-            InfoBarSeverity.Success,
-            TimeSpan.FromSeconds(7));
-    }
-
-    [RelayCommand]
-    private async Task ToggleAutoLoginAsync()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            ShowNotification(Locale.Get("AutoLogin.Unavailable.Title"), Locale.Get("AutoLogin.Unavailable.Message"), InfoBarSeverity.Warning);
-            return;
-        }
-
-        if (AutoLoginEnabled)
-        {
-            AutoLoginEnabled = false;
-            _childSessionService.SetAutoLoginEnabled(false);
-            ShowNotification(
-                Locale.Get("AutoLogin.Disabled.Title"),
-                Locale.Get("AutoLogin.Disabled.Message"),
-                InfoBarSeverity.Informational);
-            return;
-        }
-
-        if (!autoLogin.HasStoredPassword && !await TrySaveAndVerifyPasswordAsync())
-        {
-            return;
-        }
-
-        EnableAppAutoLogin();
-    }
-
-    [RelayCommand]
-    private async Task SetAutoLoginPasswordAsync()
-    {
-        _ = await TrySaveAndVerifyPasswordAsync();
-    }
-
-    [RelayCommand]
-    private void ClearAutoLoginPassword()
-    {
-        AutoLoginEnabled = false;
-        _childSessionService.SetAutoLoginEnabled(false);
-        _autoLogin?.ClearPassword();
-        HasAutoLoginPassword = false;
-        ShowNotification(
-                Locale.Get("AutoLogin.Cleared.Title"),
-                Locale.Get("AutoLogin.Cleared.Message"),
-            InfoBarSeverity.Informational);
-    }
-
-    private async Task<bool> TrySaveAndVerifyPasswordAsync()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            return false;
-        }
-
-        var result = await PasswordDialog.ShowAsync(
-            autoLogin.UserName,
-            confirmText: null,
-            autoLogin.StoredAccountNames,
-            async password =>
-            {
-                var (check, errorCode) = await Task.Run(() =>
-                {
-                    var outcome = autoLogin.VerifyPassword(password, out var code);
-                    return (outcome, code);
-                });
-
-                if (check != AutoLoginService.PasswordCheckResult.Valid)
-                {
-                    return PasswordValidationResult.Fail(BuildVerifyFailureMessage(check, errorCode));
-                }
-
-                return autoLogin.SavePassword(password)
-                    ? PasswordValidationResult.Ok()
-                    : PasswordValidationResult.Fail(Locale.Get("AutoLogin.SaveFailed.Message"));
-            });
-
-        if (result is null)
-        {
-            return false;
-        }
-
-        HasAutoLoginPassword = true;
-
-        ShowNotification(
-            Locale.Get("AutoLogin.VerifyOk.Title"),
-            Locale.Get("AutoLogin.VerifyOk.Message"),
-            InfoBarSeverity.Success,
-            TimeSpan.FromSeconds(7));
-        return true;
-    }
-
-    private static string BuildVerifyFailureMessage(
-        AutoLoginService.PasswordCheckResult result,
-        int errorCode)
-    {
-        return result switch
-        {
-            AutoLoginService.PasswordCheckResult.AccountDisabled =>
-                        Locale.Get("AutoLogin.Verify.AccountDisabled"),
-            AutoLoginService.PasswordCheckResult.AccountLocked =>
-                        Locale.Get("AutoLogin.Verify.AccountLocked"),
-            AutoLoginService.PasswordCheckResult.PasswordMustChange =>
-                        Locale.Get("AutoLogin.Verify.MustChangePassword"),
-            AutoLoginService.PasswordCheckResult.PasswordExpired =>
-                        Locale.Get("AutoLogin.Verify.PasswordExpired"),
-            AutoLoginService.PasswordCheckResult.AccountRestricted =>
-                        Locale.Get("AutoLogin.Verify.AccountRestricted"),
-            AutoLoginService.PasswordCheckResult.InvalidPassword =>
-                        Locale.Get("AutoLogin.Verify.BadPassword"),
-            _ =>
-                        Locale.Format("AutoLogin.Verify.Unknown", errorCode)
-        };
     }
 
     [RelayCommand]
@@ -1174,27 +959,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     InfoBarSeverity.Error,
                     TimeSpan.FromSeconds(10));
 
-                ShowDiagnostics(
-                    showAll: false,
-                    startupFailure: true,
-                    credentialHint: _childSessionService.CredentialFailureSuspected);
+                ShowDiagnostics(showAll: false, startupFailure: true);
             }));
-    }
-
-    private async void OnPasswordSetupRequested(object? sender, EventArgs e)
-    {
-        if (!await TrySaveAndVerifyPasswordAsync())
-        {
-            return;
-        }
-
-        if (!AutoLoginEnabled)
-        {
-            EnableAppAutoLogin();
-        }
-
-        _childSessionService.ClearCredentialFailureSuspected();
-        _diagnosticsWindow?.SetCredentialHint(false);
     }
 
     private void OnSystemShortcutsReconnectCompleted(object? sender, EventArgs e)
@@ -1310,12 +1076,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
         IsRdpConnected = connectedState == 1;
         IsConnectionPromptVisible = IsSessionClosing || (connectedState == 0 && !_startRequested);
-
-        if (IsRdpConnected && _childSessionService.CredentialFailureSuspected)
-        {
-            _childSessionService.ClearCredentialFailureSuspected();
-            _diagnosticsWindow?.SetCredentialHint(false);
-        }
 
         if (IsSessionClosing)
         {

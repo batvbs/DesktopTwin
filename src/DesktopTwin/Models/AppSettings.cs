@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DesktopTwin.Models;
 
@@ -15,7 +17,9 @@ public sealed record AppSettings
 
     public WindowSettings Window { get; init; } = new();
 
-    public AutomationSettings Automation { get; init; } = new();
+    [JsonPropertyName("Automation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? LegacyAutomation { get; init; }
 
     public bool ChildSessionNoticeAccepted { get; init; }
 
@@ -81,19 +85,6 @@ public sealed record WindowSettings
     public bool SmallWindowMode { get; init; }
 
     public bool FullscreenBarPinned { get; init; }
-}
-
-public sealed record AutomationSettings
-{
-    public bool AutoLoginEnabled { get; init; } = true;
-
-    public string? AutoLoginUserName { get; init; }
-
-    public ImmutableDictionary<string, string> AutoLoginPasswords { get; init; } =
-        ImmutableDictionary.Create<string, string>(StringComparer.OrdinalIgnoreCase);
-
-    [System.Text.Json.Serialization.JsonPropertyName("AutoLoginPassword")]
-    public string? LegacyAutoLoginPassword { get; init; }
 }
 
 public sealed record WindowPosition

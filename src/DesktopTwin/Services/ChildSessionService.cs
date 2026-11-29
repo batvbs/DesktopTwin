@@ -54,8 +54,6 @@ public sealed class ChildSessionService : IDisposable
 
     private ChildSessionConnectionFailedEventArgs? _lastConnectionFailure;
 
-    private bool _credentialFailureSuspected;
-
     private RdpSettingChange _pendingRdpSettingChanges;
 
     private bool _disposed;
@@ -136,23 +134,17 @@ public sealed class ChildSessionService : IDisposable
 
     public bool HasBlockingEnvironmentIssue => _environment.HasBlockingIssues;
 
-    public bool CredentialFailureSuspected => _credentialFailureSuspected;
-
-    public void ClearCredentialFailureSuspected() => _credentialFailureSuspected = false;
-
     public string EnvironmentIssueSummary => _environment.Summary;
 
     internal ChildSessionService(SettingsService settings,
         Func<ChildSessionService, IDesktopSessionView> createView,
-        IChildSessionPlatform platform, ISessionDispatcher dispatcher, TimeProvider timeProvider,
-        Func<(string UserName, string Domain, string Password)?> credentialProvider)
+        IChildSessionPlatform platform, ISessionDispatcher dispatcher, TimeProvider timeProvider)
     {
         _settings = settings;
         _platform = platform;
         _dispatcher = dispatcher;
         _timeProvider = timeProvider;
-        _desktopHost = new DesktopSessionHost(() => createView(this), () => settings.Current.Session,
-            credentialProvider);
+        _desktopHost = new DesktopSessionHost(() => createView(this), () => settings.Current.Session);
         _desktopHost.VisibilityChanged += OnDesktopWindowVisibilityChanged;
         _desktopHost.ConnectionFailed += OnRdpConnectionFailed;
         _desktopHost.LoginCompleted += OnRdpLoginCompleted;
@@ -269,7 +261,6 @@ public sealed class ChildSessionService : IDisposable
         }
 
         _lastConnectionFailure = null;
-        _credentialFailureSuspected = false;
         await ConnectCoreAsync(Locale.Get("Svc.Status.Starting"));
     }
 
@@ -327,12 +318,6 @@ public sealed class ChildSessionService : IDisposable
         ThrowIfDisposed();
         _settings.Update(s => s with { Session = s.Session with { Topmost = enabled } });
         RefreshState(enabled ? Locale.Get("Svc.Status.Topmost") : Locale.Get("Svc.Status.NotTopmost"));
-    }
-
-    public void SetAutoLoginEnabled(bool enabled)
-    {
-        ThrowIfDisposed();
-        _settings.Update(settings => settings with { Automation = settings.Automation with { AutoLoginEnabled = enabled } });
     }
 
     public bool SetSendSystemShortcutsToRemote(bool enabled)
@@ -785,7 +770,6 @@ public sealed class ChildSessionService : IDisposable
         if (_disposed || _sessionClosing || !_connection.CompleteLogin()) return;
         var generation = StartGeneration;
         _lastConnectionFailure = null;
-        _credentialFailureSuspected = false;
         _platform.ClearConnectionFailure();
 
         _desktopHost.Current?.RdpHost.SetInputBlocked(WatchModeEnabled);
@@ -884,7 +868,6 @@ public sealed class ChildSessionService : IDisposable
             e.ExtendedErrorCode);
         _lastConnectionFailure = diagnosed;
         _autoLaunchPending = false;
-        _credentialFailureSuspected = IsLikelyCredentialFailure(diagnosed);
 
         _platform.RecordConnectionFailure(
             e.ErrorCode,
@@ -896,21 +879,6 @@ public sealed class ChildSessionService : IDisposable
             + $"扩展错误代码：{diagnosed.ExtendedErrorCode}");
         RefreshState(diagnosed.Message);
         ConnectionFailed?.Invoke(this, diagnosed);
-    }
-
-    private static bool IsLikelyCredentialFailure(ChildSessionConnectionFailedEventArgs e)
-    {
-        if (e.ErrorCode is 2 or 3 or 5 or 6 or 7 or 100 or ErrorTimeout)
-        {
-            return false;
-        }
-
-        if (e.ErrorCode <= -3)
-        {
-            return false;
-        }
-
-        return true;
     }
 
     private ChildSessionConnectionFailedEventArgs CreateConnectionTimeoutFailure(SessionConnectionPhase phase, TimeSpan budget)

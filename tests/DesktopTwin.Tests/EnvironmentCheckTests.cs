@@ -182,8 +182,7 @@ public sealed class EnvironmentCheckTests
             Assert.True(ids.Add(issue.Id), $"全量检查项里出现重复 id：{issue.Id}");
         }
 
-        Assert.Equal(14, all.Count);
-        Assert.Contains(all, x => x.Id == "credential-rejected");
+        Assert.Equal(13, all.Count);
         Assert.Contains(all, x => x.Id == "rdp-tool-persistence-incomplete");
     }
 

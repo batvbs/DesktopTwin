@@ -42,7 +42,6 @@ internal sealed class RdpActiveXHost : AxHost
     internal event EventHandler? DesktopSizeChanged;
     private readonly RdpSmartSizingController _smartSizing;
     private bool _inputBlocked;
-    private Func<(string UserName, string Domain, string Password)?>? _credentialProvider;
 
     internal event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
 
@@ -76,12 +75,6 @@ internal sealed class RdpActiveXHost : AxHost
                 GetComProperty(GetRequiredOcx(), "Connected"),
                 CultureInfo.InvariantCulture);
         }
-    }
-
-    internal void SetCredentialProvider(
-        Func<(string UserName, string Domain, string Password)?>? provider)
-    {
-        _credentialProvider = provider;
     }
 
     internal void ConnectToChildSession(DrawingSize desktopSize)
@@ -163,8 +156,6 @@ internal sealed class RdpActiveXHost : AxHost
                 + $"硬件解码属性接受={accepted.HardwareDecoding}。属性接受不代表运行时已经启用。");
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
-
-        ApplyCredentials(client);
 
         _disconnectRequested = false;
         _connectionAttemptInProgress = true;
@@ -710,63 +701,6 @@ internal sealed class RdpActiveXHost : AxHost
         {
         }
     }
-
-    private void ApplyCredentials(object client)
-    {
-        var credential = _credentialProvider?.Invoke();
-        if (credential is not { } value || string.IsNullOrWhiteSpace(value.UserName))
-        {
-            AppLog.Info("自动登录：本次连接没有可用凭据，将走交互式输入。");
-            return;
-        }
-
-        AppLog.Info(
-            $"自动登录：已提供凭据（用户 {value.UserName}，"
-            + $"域 {(string.IsNullOrEmpty(value.Domain) ? "空" : value.Domain)}，"
-            + $"密码长度 {value.Password?.Length ?? 0}）。");
-
-        try
-        {
-            SetComProperty(client, "UserName", value.UserName);
-        }
-        catch (Exception exception) when (IsCredentialStepException(exception))
-        {
-            AppLog.Warn("设置 RDP 登录用户名失败，将退回手动输入。", exception);
-        }
-
-        if (!string.IsNullOrWhiteSpace(value.Domain))
-        {
-            try
-            {
-                SetComProperty(client, "Domain", value.Domain);
-            }
-            catch (Exception exception) when (IsCredentialStepException(exception))
-            {
-                AppLog.Warn("设置 RDP 登录域失败，将退回手动输入。", exception);
-            }
-        }
-
-        if (string.IsNullOrEmpty(value.Password))
-        {
-            return;
-        }
-
-        try
-        {
-            ((IMsRdpClientNonScriptable)client).put_ClearTextPassword(value.Password);
-        }
-        catch (Exception exception) when (IsCredentialStepException(exception))
-        {
-            AppLog.Warn("设置 RDP 登录密码失败，将退回手动输入。", exception);
-        }
-    }
-
-    private static bool IsCredentialStepException(Exception exception) =>
-        exception.GetBaseException() is COMException
-            or InvalidCastException
-            or TargetInvocationException
-            or MissingMemberException
-            or InvalidOperationException;
 
     private static object? InvokeComMethod(object target, string methodName, params object[]? args)
     {

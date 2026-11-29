@@ -244,28 +244,6 @@
                                              IsCheckable="True"
                                              IsChecked="{Binding IsRelativeMouseModeEnabled, Mode=OneWay}"
                                              ToolTip="{loc:Loc Menu.RelativeMouseMode.ToolTip}" />
-                                <ui:MenuItem Header="{Binding AutoLoginMenuHeader}">
-                                    <ui:MenuItem Command="{Binding ShowAutoLoginOptionsCommand}"
-                                                 Header="{loc:Loc Menu.AutoLogin.Settings}"
-                                                 Icon="{ui:SymbolIcon Settings24}"
-                                                 ToolTip="{loc:Loc Menu.AutoLogin.Settings.ToolTip}" />
-                                    <Separator />
-                                    <ui:MenuItem Command="{Binding ToggleAutoLoginCommand}"
-                                                 Header="{loc:Loc Menu.AutoLogin.Enable}"
-                                                 IsCheckable="True"
-                                                 IsChecked="{Binding AutoLoginEnabled, Mode=OneWay}"
-                                                 ToolTip="{loc:Loc Menu.AutoLogin.Enable.ToolTip}" />
-                                    <ui:MenuItem Command="{Binding SetAutoLoginPasswordCommand}"
-                                                 Header="{loc:Loc Menu.AutoLogin.SetPassword}" />
-                                    <ui:MenuItem Command="{Binding ClearAutoLoginPasswordCommand}"
-                                                 Header="{loc:Loc Menu.AutoLogin.ClearPassword}"
-                                                 IsEnabled="{Binding HasAutoLoginPassword}" />
-                                    <Separator />
-                                    <ui:MenuItem Command="{Binding OpenSystemAutoLoginSettingsCommand}"
-                                                 Header="{loc:Loc Menu.AutoLogin.System}"
-                                                 ToolTip="{loc:Loc Menu.AutoLogin.System.ToolTip}" />
-                                </ui:MenuItem>
-                                <Separator />
                                 <ui:MenuItem Header="{loc:Loc Menu.Diagnostics}">
                                     <ui:MenuItem Header="{loc:Loc Menu.Diagnostics.Open}"
                                                  ToolTip="{loc:Loc Menu.Diagnostics.Open.ToolTip}"

@@ -22,7 +22,7 @@
 
 正常的 Child Session 连接会复用父会话身份，不能把“首次必定弹登录框”当成固定流程。若实际出现凭据提示，按提示使用账户凭据；不要从 `C:\Users` 文件夹名称推断登录名。详见 [排查手册](docs/troubleshooting.md)。
 
-自动登录在发起连接时将已保存凭据交给 RDP 客户端；若系统仍显示凭据框，请手动输入。设置更改在下次连接时使用，不会撤回已经交给 RDP 的凭据。
+程序不保存、验证或向 RDP 提供账户密码；若 Windows 显示凭据框，请自行输入。旧版设置中的 Automation 数据会保留，但不会解密或用于连接。
 
 | 操作 | 实际效果 |
 | --- | --- |
@@ -65,7 +65,7 @@ Framework 接收端复用连接级缓冲、原生完成事件与 OVERLAPPED；�
 
 ## 升级说明
 
-已移除 UU 视角切换、热键、视角锁定和串流修复。旧设置中的对应字段会被忽略，保存时移除；自动登录等其他设置保留。
+已移除 UU 视角切换、热键、视角锁定、串流修复和程序内自动登录。旧版 Automation 数据保留以避免丢失已有加密数据，但不再参与运行。
 
 主窗口显示后会在后台删除旧版热键代理的自启项，停止当前用户数据目录内的旧代理并删除其程序、请求和心跳文件。清理失败会记入日志，下次启动重试；不会卸载或操作 UU 软件及其服务。分身内启动目标程序仍使用一次性启动代理，不安装自启项或常驻监听。
 
@@ -107,7 +107,7 @@ dotnet publish src/DesktopTwin/DesktopTwin.csproj -c Release -r win-x64 --self-c
 
 ## 设置、日志与文档
 
-设置位于 `%AppData%\DesktopTwin\settings.json`，日志位于 `%AppData%\DesktopTwin\logs\`。保存的自动登录密码用 Windows DPAPI 的当前用户作用域保护；启用此功能前无需打开 Windows 系统自动登录。
+设置位于 `%AppData%\DesktopTwin\settings.json`，日志位于 `%AppData%\DesktopTwin\logs\`。旧版可能在设置的 Automation 字段中留下 DPAPI 加密数据；本版本保留该字段，但不会解密或使用其中的凭据。
 
 界面内置简体中文，可放置同目录、同基础文件名的 `.lng` 文件替换译文，详见 [本地化说明](Localization/README.md)。
 

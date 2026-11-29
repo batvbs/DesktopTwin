@@ -32,7 +32,7 @@ public sealed class ArchitectureTests
                 Assert.True(setter is null || setter.ReturnParameter.GetRequiredCustomModifiers().Contains(typeof(IsExternalInit)),
                     $"Published settings property must be init-only: {type}.{property.Name}");
                 var valueType = property.PropertyType;
-                if (valueType.IsPrimitive || valueType == typeof(string)) continue;
+                if (valueType.IsPrimitive || valueType == typeof(string) || valueType == typeof(System.Text.Json.JsonElement?)) continue;
                 if (valueType.IsGenericType)
                 {
                     var generic = valueType.GetGenericTypeDefinition();
@@ -111,13 +111,15 @@ public sealed class ArchitectureTests
     }
 
     [Fact]
-    public void CredentialPolicyDoesNotDependOnUiStorageOrNativePlatform()
+    public void RdpSessionContractDoesNotAcceptApplicationCredentials()
     {
-        var result = Types.InAssembly(typeof(AppSettings).Assembly).That()
-            .ResideInNamespace("DesktopTwin.Credentials").ShouldNot()
-            .HaveDependencyOnAny("DesktopTwin.Services", "DesktopTwin.View", "DesktopTwin.ViewModel",
-                "DesktopTwin.Interop", "System.Windows", "Microsoft.Win32", "System.IO",
-                "System.Runtime.InteropServices").GetResult();
-        Assert.True(result.IsSuccessful, string.Join(", ", result.FailingTypeNames ?? []));
+        var assembly = typeof(AppSettings).Assembly;
+        Assert.Null(assembly.GetType("DesktopTwin.Services.AutoLoginService"));
+        Assert.Null(assembly.GetType("DesktopTwin.View.PasswordDialog"));
+        Assert.DoesNotContain(typeof(IRdpSessionClient).GetMethods().Where(method => !method.IsSpecialName), method =>
+            method.Name.Contains("Credential", StringComparison.OrdinalIgnoreCase)
+            || method.GetParameters().Any(parameter =>
+                parameter.ParameterType == typeof(string)
+                || typeof(Delegate).IsAssignableFrom(parameter.ParameterType)));
     }
 }

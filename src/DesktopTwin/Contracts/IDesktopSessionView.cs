@@ -24,7 +24,6 @@ internal interface IRdpSessionClient
     event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
     event EventHandler? ConnectionStateChanged;
     event EventHandler? LoginCompleted;
-    void SetCredentialProvider(Func<(string UserName, string Domain, string Password)?>? provider);
     void SetSmartSizing(bool enabled);
     void SetSendSystemShortcutsToRemote(bool enabled);
     void SetAudioMuted(bool muted);

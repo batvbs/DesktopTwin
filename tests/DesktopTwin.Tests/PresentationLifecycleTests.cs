@@ -31,28 +31,6 @@ public sealed class PresentationLifecycleTests
     }
 
     [Fact]
-    public void AutoLoginCommandsUpdateCredentialProvider() => RunOnSta(() =>
-    {
-        using var rig = new SessionTestRig();
-        rig.Settings.Update(settings => settings with { Automation = settings.Automation with { AutoLoginEnabled = false } });
-        var credentials = new AutoLoginService(rig.Settings);
-        Assert.True(credentials.SavePassword("synthetic-test-password"));
-        using var viewModel = new MainWindowViewModel(rig.Service, rig.Settings, credentials);
-        Assert.False(credentials.TryGetCredential(out _));
-        Assert.True(viewModel.ToggleAutoLoginCommand.ExecuteAsync(null).IsCompletedSuccessfully);
-        Assert.True(credentials.TryGetCredential(out var supplied));
-        Assert.Equal("synthetic-test-password", supplied.Password);
-        Assert.Equal("synthetic-test-password", credentials.GetCredential()?.Password);
-        Assert.True(viewModel.ToggleAutoLoginCommand.ExecuteAsync(null).IsCompletedSuccessfully);
-        Assert.False(credentials.TryGetCredential(out _));
-        Assert.Null(credentials.GetCredential());
-        Assert.True(viewModel.ToggleAutoLoginCommand.ExecuteAsync(null).IsCompletedSuccessfully);
-        viewModel.ClearAutoLoginPasswordCommand.Execute(null);
-        Assert.False(credentials.TryGetCredential(out _));
-        Assert.False(credentials.HasStoredPassword);
-    });
-
-    [Fact]
     public async Task DisconnectedFullscreenDoesNotForceTopmost()
     {
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name
