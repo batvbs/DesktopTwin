@@ -148,7 +148,9 @@ internal sealed class RelativeInputSession : IDisposable
     {
         var now = _signal.Milliseconds;
         var previous = Interlocked.Exchange(ref _armedUntil, allowed ? now + 250 : 0);
-        if (!allowed && previous != 0) _queue.Clear();
+        // Notifications coalesce and the deadline can return to "allowed" before IO
+        // observes it. Retain the reset separately, including renewal after expiry.
+        if (previous != 0 && (!allowed || previous <= now)) _queue.Revoke();
         // Repeated UI samples renew a lease, not another reset/heartbeat round trip.
         if (allowed ? previous <= now : previous != 0) Signal();
     }
