@@ -58,6 +58,7 @@ public sealed class InputExchangeDeadlineTests
         GC.WaitForPendingFinalizers();
         GC.Collect();
         Assert.True(pending.Owner.IsAlive, "An armed deadline must keep its cancellation callback reachable.");
+        ExpireWithoutCallerRoot(pending.Owner);
         await pending.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
         for (var attempt = 0; attempt < 100 && pending.Owner.IsAlive; attempt++)
         {
@@ -83,11 +84,19 @@ public sealed class InputExchangeDeadlineTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (WeakReference Owner, Task Cancelled) ArmWithoutCallerRoot()
     {
-        var deadline = new InputExchangeDeadline(default, 1000);
+        var deadline = new InputExchangeDeadline(default, 60000);
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         deadline.Token.Register(() => cancelled.TrySetResult());
         deadline.Begin();
         return (new WeakReference(deadline), cancelled.Task);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ExpireWithoutCallerRoot(WeakReference owner)
+    {
+        var deadline = Assert.IsType<InputExchangeDeadline>(owner.Target);
+        Field(typeof(InputExchangeDeadline), "_expiresAt").SetValue(deadline, 1L);
+        deadline.Observe();
     }
 
     [Fact]
@@ -105,17 +114,21 @@ public sealed class InputExchangeDeadlineTests
     }
 
     [Fact]
-    public async Task RenewalSurvivesTheOldDeadlineButStillExpires()
+    public void RenewalSurvivesTheOldDeadlineButStillExpires()
     {
-        using var deadline = new InputExchangeDeadline(default, 1000);
+        using var deadline = new InputExchangeDeadline(default, 60000);
+        var expiresAt = Field(typeof(InputExchangeDeadline), "_expiresAt");
         deadline.Begin();
-        await Task.Delay(600);
+        expiresAt.SetValue(deadline, 1L);
         deadline.End();
         deadline.Begin();
-        await Task.Delay(600);
+        // Deliver the old callback after renewal without depending on two scheduled delays.
+        deadline.Observe();
         Assert.False(deadline.Token.IsCancellationRequested);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            Task.Delay(Timeout.Infinite, deadline.Token).WaitAsync(TimeSpan.FromSeconds(5)));
+        expiresAt.SetValue(deadline, 1L);
+        deadline.Observe();
+        Assert.True(deadline.Token.IsCancellationRequested);
+        Assert.ThrowsAny<OperationCanceledException>(deadline.Begin);
     }
 
     [Fact]
