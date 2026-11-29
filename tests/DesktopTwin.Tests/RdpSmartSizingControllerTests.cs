@@ -102,7 +102,7 @@ public sealed class RdpSmartSizingControllerTests
         callbacks.Dequeue()();
         Assert.Equal(0, refreshes);
         controller.ScheduleRefresh();
-        Assert.Single(callbacks); // The old callback must not clear the new pending refresh.
+        Assert.Single(callbacks);
         callbacks.Dequeue()();
         Assert.Equal(1, refreshes);
     }

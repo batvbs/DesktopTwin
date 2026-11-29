@@ -11,11 +11,9 @@ using DesktopTwin.ViewModel;
 
 namespace DesktopTwin.View;
 
-/// <summary>将测试请求限制在一个分身视窗内，保持测试协议独立于主窗口实现。</summary>
 internal sealed class DesktopControlTarget(MainWindow window, SettingsService settings)
 {
     private RdpActiveXHost RdpHost => window.RdpHost;
-    /// <summary>测试桥接仅调度现有命令及受控输入，所有窗口/控件访问保留在 UI 线程。</summary>
     internal async Task<object> HandleControlRequestAsync(DesktopControlRequest request, CancellationToken cancellationToken)
     {
         if (!window.Dispatcher.CheckAccess())
@@ -111,7 +109,6 @@ internal sealed class DesktopControlTarget(MainWindow window, SettingsService se
         CancellationToken cancellationToken)
     {
         DiagnosticInput.MoveTo(rect.Left + request.X, rect.Top + request.Y);
-        // Let the native RDP message loop forward the new position before button transitions and Alt-up.
         await Task.Delay(150, cancellationToken);
         RequireControlInput();
         try
@@ -120,16 +117,13 @@ internal sealed class DesktopControlTarget(MainWindow window, SettingsService se
             await Task.Delay(request.Milliseconds, cancellationToken);
         }
         finally { DiagnosticInput.Button(true); }
-        // RDP/game input is asynchronous: process button-up while its modifier is still held.
         await Task.Delay(250, cancellationToken);
     }
 
     private async Task HoldAltForMenuAsync(bool sessionInput, CancellationToken cancellationToken)
     {
-        // Coordinate mouse packets go through RDP, so its client must observe the same Alt state.
         DiagnosticInput.Key(0x38, false);
         if (!sessionInput) { await Task.Delay(200, cancellationToken); return; }
-        // Game cursor transitions can take longer than a fixed 200 ms. Never turn a menu click into an attack.
         var deadline = Environment.TickCount64 + 1200;
         while (window.RelativeInput.Ready && (window.RelativeInput.Captured
             || window.RelativeInput.Status?.CursorVisible != true) && Environment.TickCount64 < deadline)
@@ -144,7 +138,6 @@ internal sealed class DesktopControlTarget(MainWindow window, SettingsService se
         if (!sessionInput) { DiagnosticInput.Key(scan, up); return; }
         if (!window.RelativeInput.SendKey(scan, up) && !up)
             throw new InvalidOperationException("The session input channel disconnected before the key was sent.");
-        // A disconnected receiver releases its own held keys; never fall back into another foreground app.
     }
 
     private static async Task ReleaseMouseAsync(int milliseconds, CancellationToken cancellationToken)

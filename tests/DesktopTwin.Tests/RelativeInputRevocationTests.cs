@@ -5,7 +5,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Controls real pipe replies while the production publisher changes authorization.</summary>
 public sealed class RelativeInputRevocationTests
 {
     [Theory]
@@ -70,7 +69,7 @@ public sealed class RelativeInputRevocationTests
         await rig.ExchangeAsync(InputOperation.Heartbeat, 0);
         await rig.ExchangeAsync(InputOperation.Heartbeat, 1);
         await rig.ReceiveAsync(InputOperation.Button, 1, 1);
-        rig.Clock.Advance(250); // Renewal wins before the pump observes the expired lease.
+        rig.Clock.Advance(250);
         rig.Session.SetForegroundLease(true);
         rig.Send(new(InputOperation.Move, 3, 4));
         await rig.ReplyAsync();
@@ -112,7 +111,7 @@ public sealed class RelativeInputRevocationTests
         private PipeRig()
         {
             Session = new RelativeInputSession(Clock);
-            Lease = new InputLease(Injected.Add); // Record transitions; never call SendInput.
+            Lease = new InputLease(Injected.Add);
             _peer = new NamedPipeClientStream(".", Session.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         }
 
@@ -123,7 +122,6 @@ public sealed class RelativeInputRevocationTests
             {
                 var pipe = (NamedPipeServerStream)Field("_pipe").GetValue(rig.Session)!;
                 await Task.WhenAll(pipe.WaitForConnectionAsync(rig._timeout.Token), rig._peer.ConnectAsync(rig._timeout.Token));
-                // Only bootstrap is bypassed; all authorization and IO code is production code.
                 Field("_ready").SetValue(rig.Session, 1);
                 return rig;
             }

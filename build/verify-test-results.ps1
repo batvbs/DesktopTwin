@@ -21,7 +21,6 @@ if ($total -le 0 -or [int]$counters.executed -ne $total -or [int]$counters.passe
 
 $reports = @(Get-ChildItem -LiteralPath $ResultsDirectory -Filter coverage.cobertura.xml -Recurse -File)
 if ($reports.Count -eq 0) { throw 'Missing coverage report.' }
-# VSTest can copy the same attachment into its TRX In/ directory.
 $hashes = @($reports | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } | Select-Object -Unique)
 if ($hashes.Count -ne 1) { throw 'Found multiple distinct coverage reports; use a fresh results directory.' }
 [xml]$coverage = Get-Content -LiteralPath $reports[0].FullName -Raw
@@ -32,7 +31,6 @@ $entries = @($policy.PSObject.Properties)
 if ($entries.Count -eq 0) { throw 'Coverage policy must contain at least one class.' }
 $failures = @()
 foreach ($entry in $entries) {
-    # Include async state machines; otherwise a fully untested async body could pass.
     $matches = @($classes | Where-Object {
         $_.name -ceq $entry.Name -or $_.name.StartsWith($entry.Name + '/', [StringComparison]::Ordinal)
     })

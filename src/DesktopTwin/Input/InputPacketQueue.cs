@@ -2,7 +2,6 @@ using System;
 
 namespace DesktopTwin.Input;
 
-/// <summary>Coalesces adjacent movement only; button/key ordering is never changed or silently dropped.</summary>
 internal sealed class InputPacketQueue
 {
     private readonly object _gate = new();
@@ -14,7 +13,6 @@ internal sealed class InputPacketQueue
     internal long RevocationVersion { get { lock (_gate) return _revocationVersion; } }
     internal bool TryAdd(InputPacket packet) => TryAdd(packet, out _);
 
-    /// <summary>Only the empty-to-nonempty transition needs to wake the serialized reader.</summary>
     internal bool TryAdd(InputPacket packet, out bool requiresWake)
     {
         lock (_gate)
@@ -40,7 +38,6 @@ internal sealed class InputPacketQueue
     {
         lock (_gate) return TakeCore(out packet);
     }
-    /// <summary>A pending reset must be acknowledged before taking input from its new authorization.</summary>
     internal bool TryTake(long expectedRevocation, out InputPacket packet)
     {
         lock (_gate)
@@ -57,10 +54,8 @@ internal sealed class InputPacketQueue
         _count--;
         return true;
     }
-    // Packets contain no references; clearing indices is sufficient even when the ring wrapped.
     internal void Clear() { lock (_gate) { _head = 0; _count = 0; } }
 
-    /// <summary>Atomically invalidate queued input and retain a reset obligation outside the queue.</summary>
     internal void Revoke() { lock (_gate) { _head = 0; _count = 0; _revocationVersion++; } }
 
     internal void Clear(long expectedRevocation)

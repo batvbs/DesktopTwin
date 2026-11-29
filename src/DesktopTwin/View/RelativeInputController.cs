@@ -13,7 +13,6 @@ using DesktopTwin.ViewModel;
 
 namespace DesktopTwin.View;
 
-/// <summary>Coordinates foreground capture with a session receiver; never captures a desktop/menu with a visible cursor.</summary>
 internal sealed class RelativeInputController : IDisposable
 {
     private readonly MainWindow _window;
@@ -65,7 +64,6 @@ internal sealed class RelativeInputController : IDisposable
         if (!up) { _injectedKeys.Add(scan); Synchronize(); }
         var sent = _activity.Authorized && Send(new InputPacket(InputOperation.Key, scan, up ? 0 : 1));
         if (up || !sent) _injectedKeys.Remove(scan);
-        // The active timer handles revocation after the queued key-up; focus loss still revokes immediately.
         return sent;
     }
     internal bool Move(int x, int y) => Captured && Send(new InputPacket(InputOperation.Move, x, y));
@@ -90,8 +88,6 @@ internal sealed class RelativeInputController : IDisposable
     {
         var enabled = _settings.Current.Session.RelativeMouseMode;
         if (!enabled) { _failed = false; Failure = null; StopSession(); return; }
-        // The service already samples Windows session identity. Capture polling must not
-        // repeat WTS queries, and is needed only while the foreground receiver is ready.
         var id = _service.ChildSessionId;
         if (!_window.RdpHost.LoginComplete || _service.ConnectedState != 1 || id is null)
         { StopSession(); return; }

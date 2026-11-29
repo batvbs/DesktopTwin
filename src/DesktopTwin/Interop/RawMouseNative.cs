@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 
 namespace DesktopTwin.Interop;
 
-/// <summary>Raw mouse registration is process-wide; preserve and conditionally restore its previous owner.</summary>
 internal static class RawMouseNative
 {
     [StructLayout(LayoutKind.Sequential)]

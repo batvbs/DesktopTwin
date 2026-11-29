@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 
 namespace DesktopTwin.Interop;
 
-/// <summary>本地测试桥接的有界输入；调用者必须先核对前台、登录状态及 RDP 区域。</summary>
 internal static class DiagnosticInput
 {
     internal static void MoveTo(int x, int y)

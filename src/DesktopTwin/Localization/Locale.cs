@@ -7,55 +7,19 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Localization;
 
-/// <summary>
-/// 界面文字的本地化。
-///
-/// 机制刻意做得很小：程序**只认识一种外部文件**——与可执行文件同目录、同名的
-/// 纯文本 <c>.lng</c>（例如 <c>DesktopTwin.exe</c> 对应 <c>DesktopTwin.lng</c>）。
-/// 文件存在就按里面的键值覆盖内置的简体中文；不存在就全用内置中文。
-/// 程序本身不带任何其它语言，也没有语言切换入口——想换语言就放一个文件。
-///
-/// 文件格式（UTF-8，带不带 BOM 都行）：
-/// <code>
-/// # 以 # 或 ; 开头的行是注释，空行忽略
-/// Main.Title=桌面分身
-/// Menu.LaunchTarget=立即在分身中启动
-/// </code>
-/// 值里可以用 <c>\n</c>、<c>\t</c>、<c>\\</c> 转义；键不区分大小写；
-/// 同一个键写多次以最后一次为准；某个键没翻译就回退到内置中文。
-/// </summary>
 internal static class Locale
 {
-    /// <summary>
-    /// 外部语言文件的扩展名。
-    /// </summary>
     public const string FileExtension = ".lng";
 
     private static readonly Dictionary<string, string> Entries =
         new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// 是否成功加载了外部语言文件。
-    /// </summary>
     public static bool IsLoaded { get; private set; }
 
-    /// <summary>
-    /// 已加载的文件路径；没加载时为 null。
-    /// </summary>
     public static string? LoadedPath { get; private set; }
 
-    /// <summary>
-    /// 已加载的条目数。
-    /// </summary>
     public static int LoadedCount => Entries.Count;
 
-    /// <summary>
-    /// 取一段界面文字。
-    ///
-    /// 找不到键时先回退到内置中文，再不行就返回键本身——界面上出现一个英文键名
-    /// 比空白更容易定位是哪个键漏了。
-    /// </summary>
-    /// <param name="key">键，例如 <c>Main.Title</c>。</param>
     public static string Get(string key)
     {
         if (Entries.TryGetValue(key, out var value) && !string.IsNullOrEmpty(value))
@@ -66,11 +30,6 @@ internal static class Locale
         return Strings.TryGet(key, out var fallback) ? fallback : key;
     }
 
-    /// <summary>
-    /// 取一段带占位符的界面文字，并按 <see cref="string.Format(string, object[])"/> 填充。
-    /// </summary>
-    /// <param name="key">键。</param>
-    /// <param name="args">占位符参数。</param>
     public static string Format(string key, params object?[] args)
     {
         var template = Get(key);
@@ -80,15 +39,11 @@ internal static class Locale
         }
         catch (FormatException)
         {
-            // 译者把占位符写坏了不能让界面崩，原样返回并留日志。
             AppLog.Warn($"本地化字符串的占位符不合法：{key}");
             return template;
         }
     }
 
-    /// <summary>
-    /// 程序启动时调用：找同目录同名的 .lng 并加载。
-    /// </summary>
     public static void Initialize()
     {
         try
@@ -115,9 +70,6 @@ internal static class Locale
         }
     }
 
-    /// <summary>
-    /// 语言文件应该放的位置：与可执行文件同目录、同文件名，扩展名换成 <c>.lng</c>。
-    /// </summary>
     public static string? ResolvePath()
     {
         var (directory, baseName) = GetProgramIdentity();
@@ -130,13 +82,6 @@ internal static class Locale
         return File.Exists(candidate) ? candidate : null;
     }
 
-    /// <summary>
-    /// 程序的「身份」：所在目录与文件名（不含扩展名）。
-    ///
-    /// 优先用进程自己的路径——这样用户把 exe 改名成 <c>我的分身.exe</c> 时，
-    /// 语言文件跟着改名就能用。用 <c>dotnet DesktopTwin.dll</c> 这种宿主方式启动时，
-    /// 进程路径是 dotnet.exe，要退回程序集名，否则会去找 dotnet.lng。
-    /// </summary>
     public static (string Directory, string BaseName) GetProgramIdentity()
     {
         var executable = Environment.ProcessPath;
@@ -152,11 +97,6 @@ internal static class Locale
         return (AppContext.BaseDirectory, assemblyName ?? "DesktopTwin");
     }
 
-    /// <summary>
-    /// 解析并合并一段语言文件内容。
-    /// </summary>
-    /// <param name="content">文件内容。</param>
-    /// <returns>成功读到的条目数。</returns>
     public static int Load(string content)
     {
         Entries.Clear();
@@ -183,19 +123,9 @@ internal static class Locale
                 continue;
             }
 
-            // 什么都不裁——空白属于内容本身：
-            //
-            // - 值末尾：英文的列表分隔符是「, 」，裁掉就成了「,」；
-            // - 值开头：有的文案紧跟在别的文字后面，靠开头的空格分开
-            //   （Notify.RdpFailed.Suffix 就是「 已打开诊断面板…」）；
-            //   界面上用全角空格（U+3000）做的缩进同理，而且 string.Trim 会
-            //   把它按 Unicode 空白一并吃掉。
-            //
-            // 行尾的 '\r' 已在上面的 TrimEnd('\r') 去掉，这里不裁任何东西。
             var value = Unescape(line.Substring(separator + 1));
             if (value.Length == 0)
             {
-                // 空值当作「没翻译」：直接删掉，回退到内置中文。
                 Entries.Remove(key);
                 continue;
             }
@@ -207,9 +137,6 @@ internal static class Locale
         return count;
     }
 
-    /// <summary>
-    /// 生成一份可直接交给译者编辑的模板（简体中文原文）。
-    /// </summary>
     public static string BuildTemplate()
     {
         var builder = new StringBuilder();
@@ -236,10 +163,6 @@ internal static class Locale
         return builder.ToString();
     }
 
-
-    /// <summary>
-    /// 把一段文字写成单行形式（反转义规则）。
-    /// </summary>
     public static string Escape(string value)
     {
         return value
@@ -250,9 +173,6 @@ internal static class Locale
             .Replace("\t", "\\t");
     }
 
-    /// <summary>
-    /// 把单行形式还原成多行文字。
-    /// </summary>
     public static string Unescape(string value)
     {
         var builder = new StringBuilder(value.Length);
@@ -281,7 +201,6 @@ internal static class Locale
                     builder.Append('\\');
                     break;
                 default:
-                    // 不认识的转义原样保留，避免把路径里的反斜杠吃掉。
                     builder.Append('\\').Append(value[index]);
                     break;
             }
@@ -290,10 +209,6 @@ internal static class Locale
         return builder.ToString();
     }
 
-    /// <summary>
-    /// 语言文件里的内容如果和内置中文完全一样，说明这是「中文原文」而不是别的语言，
-    /// 不需要看系统的语言设置也知道界面是中文——这里只是留个日志方便排查。
-    /// </summary>
     private static void MarkForeignLanguageIfNeeded()
     {
         if (LoadedCount >= Strings.Count)

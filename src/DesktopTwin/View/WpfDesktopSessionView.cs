@@ -7,7 +7,6 @@ using DesktopTwin.Models;
 
 namespace DesktopTwin.View;
 
-/// <summary>Adapts WPF presentation to the session port and owns the view's native control.</summary>
 internal sealed class WpfDesktopSessionView : IDesktopSessionView
 {
     private readonly MainWindow _window;
@@ -47,7 +46,6 @@ internal sealed class WpfDesktopSessionView : IDesktopSessionView
     }
 }
 
-/// <summary>Keeps the native ActiveX implementation behind the orchestration contract.</summary>
 internal sealed class RdpSessionClient(RdpActiveXHost host) : IRdpSessionClient
 {
     public int ConnectedState => host.ConnectedState;

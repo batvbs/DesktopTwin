@@ -9,32 +9,10 @@ using DesktopTwin.Localization;
 
 namespace DesktopTwin.Services;
 
-/// <summary>
-/// 环境问题的一键修复。
-///
-/// 与检测（<see cref="ChildSessionEnvironmentCheck"/>）分开实现，是为了让「看」和「改」
-/// 各自可以被独立审查——这里的每个方法都会真实改动系统设置。
-///
-/// 几条硬约束（改这里之前请先读一遍）：
-/// 1. 只改注册表 / 服务，不替用户重启或注销机器；
-/// 2. 按具体动作尝试备份及复核；备份失败不一定阻止动作，不能统一承诺完全可逆；
-/// 3. 重启服务之前检查有没有活动会话，有就先拒绝，避免把用户正在用的分身打断；
-/// 4. 需要重启才生效的修复，必须在返回消息里说清楚。
-/// </summary>
 public static partial class EnvironmentFixer
 {
-    /// <summary>
-    /// 修复结果。
-    /// </summary>
-    /// <param name="Success">是否成功。</param>
-    /// <param name="Message">给用户看的一句话说明。</param>
     public sealed record Result(bool Success, string Message);
 
-    /// <summary>
-    /// 对指定问题执行一键修复。不支持自动修复的问题返回失败并说明原因。
-    /// </summary>
-    /// <param name="issueId">问题标识，见 <see cref="ChildSessionEnvironmentCheck.Collect"/>。</param>
-    /// <param name="cancellationToken">取消标记。</param>
     public static Task<Result> FixAsync(string issueId, CancellationToken cancellationToken)
     {
         return Task.Run(() => Fix(issueId, cancellationToken), cancellationToken);
@@ -76,9 +54,6 @@ public static partial class EnvironmentFixer
         }
     }
 
-    /// <summary>
-    /// 启动停止的 TermService。
-    /// </summary>
     private static Result FixTermServiceStopped()
     {
         if (!ServiceNativeMethods.TryStart("TermService", out var error))
@@ -89,9 +64,6 @@ public static partial class EnvironmentFixer
         return new Result(true, Locale.Get("Fix.ServiceStarted"));
     }
 
-    /// <summary>
-    /// 把被禁用的 TermService 改回「手动」并启动。
-    /// </summary>
     private static Result FixTermServiceDisabled()
     {
         if (!ServiceNativeMethods.TrySetStartTypeToManual("TermService", out var configError))
@@ -107,12 +79,8 @@ public static partial class EnvironmentFixer
         return new Result(true, Locale.Get("Fix.StartTypeChanged"));
     }
 
-    /// <summary>
-    /// 打开远程桌面主机：fDenyTSConnections 改 0，然后重启 TermService 让监听器生效。
-    /// </summary>
     private static Result FixRdpDisabled(CancellationToken cancellationToken)
     {
-        // 组策略下发时改本机值没有意义，直接拒绝，避免造成「改过了但没用」的错觉。
         var policyValue = ChildSessionEnvironmentCheck.ReadInt(
             RegistryHive.LocalMachine,
             ChildSessionEnvironmentCheck.TerminalServerPolicyRegistryPath,
@@ -131,7 +99,6 @@ public static partial class EnvironmentFixer
             return new Result(false, writeError);
         }
 
-        // 回读确认：写入成功不等于生效。
         var after = ChildSessionEnvironmentCheck.ReadInt(
             RegistryHive.LocalMachine,
             ChildSessionEnvironmentCheck.TerminalServerRegistryPath,
@@ -189,9 +156,6 @@ public static partial class EnvironmentFixer
         return new Result(true, message);
     }
 
-    /// <summary>
-    /// 关闭「仅允许 Windows Hello 登录」。改完需要用户自己注销或重启才生效。
-    /// </summary>
     private static Result FixHelloOnly()
     {
         if (!TryWriteDword(
@@ -217,9 +181,6 @@ public static partial class EnvironmentFixer
             Locale.Get("Fix.HelloOnlyOff"));
     }
 
-    /// <summary>
-    /// 重启 TermService。先确认没有活动会话，避免打断正在用的分身。
-    /// </summary>
     private static Result RestartTermService(CancellationToken cancellationToken)
     {
         if (HasActiveNonConsoleSession())
@@ -244,9 +205,6 @@ public static partial class EnvironmentFixer
         return new Result(true, Locale.Get("Fix.ServiceRestarted"));
     }
 
-    /// <summary>
-    /// 是否存在除 Console 之外的活动会话。
-    /// </summary>
     private static bool HasActiveNonConsoleSession()
     {
         var console = ChildSessionNativeMethods.TryGetConsoleSessionId();
@@ -272,10 +230,6 @@ public static partial class EnvironmentFixer
         return false;
     }
 
-
-    /// <summary>
-    /// 把当前的 ServiceDll 备份到设置目录。返回备份文件路径，失败返回 null。
-    /// </summary>
     private static string? WriteBackup(string? serviceDll)
     {
         if (string.IsNullOrWhiteSpace(serviceDll))

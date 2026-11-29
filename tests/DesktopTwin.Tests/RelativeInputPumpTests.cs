@@ -4,7 +4,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Runs the production pump with a scripted wire peer and a virtual millisecond clock.</summary>
 public sealed class RelativeInputPumpTests
 {
     [Fact]
@@ -155,11 +154,11 @@ public sealed class RelativeInputPumpTests
         _ = rig.Run();
         Assert.True(rig.Stream.HasPendingReply);
         rig.Until = 0;
-        rig.Queue.Revoke(); // SetForegroundLease(false) retains a reset as well as clearing input.
+        rig.Queue.Revoke();
         rig.Signal.Set();
         rig.Until = 500;
         rig.Signal.Set();
-        rig.Enqueue(new(InputOperation.ReleasePointer)); // New input after renewal remains valid.
+        rig.Enqueue(new(InputOperation.ReleasePointer));
         rig.Request();
         rig.Stream.SuspendGrant = false;
         rig.Stream.CompleteReply();
@@ -178,7 +177,7 @@ public sealed class RelativeInputPumpTests
         var inspections = 0;
         rig.BeforeTakeRequest = () =>
         {
-            if (++inspections != 2) return; // Second inspection follows dequeue and precedes write.
+            if (++inspections != 2) return;
             rig.BeforeTakeRequest = null;
             rig.Until = 0;
             rig.Queue.Revoke();

@@ -45,7 +45,7 @@ public sealed class RelativeInputTests
         {
             var gesture = new CaptureReleaseGesture();
             gesture.ObserveMessage(0x104, alt, true);
-            gesture.ObserveModifiers(false, false); // Current hardware state must not erase queued key transitions.
+            gesture.ObserveModifiers(false, false);
             gesture.ObserveMessage(0x100, control, false);
             Assert.True(gesture.Released);
             gesture.ClearModifiers();
@@ -102,7 +102,7 @@ public sealed class RelativeInputTests
         Assert.Empty(output);
         lease.Apply(new(InputOperation.Heartbeat, 1));
         lease.Apply(new(InputOperation.Key, 0x11, 1));
-        lease.Apply(new(InputOperation.Key, 0x11, 1)); // Autorepeat must not introduce a second held transition.
+        lease.Apply(new(InputOperation.Key, 0x11, 1));
         lease.Apply(new(InputOperation.Button, 1, 1));
         lease.Apply(new(InputOperation.Move, 15, 0));
         lease.Apply(new(InputOperation.Heartbeat, 0));

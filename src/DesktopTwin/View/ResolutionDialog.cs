@@ -7,26 +7,13 @@ using System.Windows.Media;
 using DesktopTwin.Models;
 using Wpf.Ui.Controls;
 
-// WPF-UI 也有一个 TextBlock，同时引入两个命名空间会歧义。这里明确用 WPF 原生的。
 using TextBlock = System.Windows.Controls.TextBlock;
 using DesktopTwin.Localization;
 
 namespace DesktopTwin.View;
 
-/// <summary>
-/// 自定义分辨率输入框。
-///
-/// 非模态：用 <c>Show()</c> 而不是 <c>ShowDialog()</c>，这样打开输入框时
-/// 分身画面仍然可以操作（见 <see cref="Dialogs"/> 的说明）。
-/// </summary>
 internal static class ResolutionDialog
 {
-    /// <summary>
-    /// 弹出自定义分辨率对话框。
-    /// </summary>
-    /// <param name="width">初始宽度。</param>
-    /// <param name="height">初始高度。</param>
-    /// <returns>用户确认且校验通过时返回新尺寸，取消或关闭返回 null。</returns>
     internal static Task<(int Width, int Height)?> ShowAsync(int width, int height)
     {
         var completion = new TaskCompletionSource<(int Width, int Height)?>(
@@ -141,7 +128,6 @@ internal static class ResolutionDialog
 
         dialog.Closed += (_, _) => completion.TrySetResult(null);
 
-        // 打开后直接选中宽度，用户敲数字就能改，不用先点一下输入框。
         dialog.Loaded += (_, _) =>
         {
             widthBox.Focus();

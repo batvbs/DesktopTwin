@@ -13,7 +13,6 @@ namespace DesktopTwin.Interop;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2201", Justification = "COM adapters surface HRESULT failures as COMException for optional capability probes.")]
 internal sealed class RdpActiveXHost : AxHost
 {
-    // Windows 10+ 自带的非脚本化 RDP ActiveX 控件（MsRdpClient10）。
     private const string RdpClientClsid = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
     private const short VariantFalse = 0;
     private const short VariantTrue = -1;
@@ -31,7 +30,6 @@ internal sealed class RdpActiveXHost : AxHost
     private bool _disconnectRequested;
     private bool _sendSystemShortcutsToRemote = true;
     private bool _audioMuted;
-    /// <summary>Both optional absolute-input resets were accepted; independent of receiver readiness.</summary>
     internal bool AbsoluteMouseModeResetAccepted { get; private set; }
     internal bool LoginComplete => _displayReady;
 
@@ -94,8 +92,6 @@ internal sealed class RdpActiveXHost : AxHost
         var width = Math.Clamp(desktopSize.Width, 200, 8192);
         var height = Math.Clamp(desktopSize.Height, 200, 8192);
 
-        // 显式使用回环 IP 而不是 "localhost"：目标地址不参与任何名称解析，
-        // 避免 hosts 文件或 DNS 配置把连接引到别处。
         SetComProperty(client, "Server", "127.0.0.1");
         SetComProperty(client, "DesktopWidth", width);
         SetComProperty(client, "DesktopHeight", height);
@@ -110,7 +106,6 @@ internal sealed class RdpActiveXHost : AxHost
             var hookMode = _sendSystemShortcutsToRemote ? 1 : 0;
             SetComProperty(securedSettings, "KeyboardHookMode", hookMode);
 
-            // 读回来确认系统组合键的目标，便于排查主机与分身间的键盘转发。
             try
             {
                 var actual = GetComProperty(securedSettings, "KeyboardHookMode");
@@ -142,7 +137,6 @@ internal sealed class RdpActiveXHost : AxHost
             SetComProperty(advancedSettings, "EnableCredSspSupport", true));
         RunComStep(Locale.Get("Rdp.Step.RemoteWindowsKey"), () =>
             SetComProperty(advancedSettings, "EnableWindowsKey", 1));
-        // 每次连接重新确认设置，同时作废上一连接遗留的异步重排。
         _smartSizing.Reset();
         _smartSizing.Apply(_smartSizingEnabled);
 
@@ -217,9 +211,6 @@ internal sealed class RdpActiveXHost : AxHost
             return;
         }
 
-        // 这个属性允许联机修改，但控件是在「尺寸变化」时按它重算缩放比例的：
-        // 只改属性不会重绘，画面上看不出任何变化（全屏自适应/1:1 切换失灵的原因）。
-        // 把尺寸推一像素再复位，逼它按新设置重新排版。
         if (ConnectedState != 1 || !IsHandleCreated)
         {
             return;
@@ -238,7 +229,6 @@ internal sealed class RdpActiveXHost : AxHost
     private object GetAdvancedSettings() => GetComProperty(GetRequiredOcx(), "AdvancedSettings7")
         ?? throw new COMException(Locale.Get("Rdp.Error.AdvancedSettings"));
 
-    /// <summary>联机更新分辨率，不断开会话；返回成功只代表请求被接受。</summary>
     internal bool UpdateDesktopDisplay(RdpDisplaySettings settings)
     {
         if (!_displayReady || ConnectedState != 1) return true;
@@ -264,7 +254,6 @@ internal sealed class RdpActiveXHost : AxHost
 
     private void RefreshSmartSizing()
     {
-        // 全屏先定缩放、再改窗口尺寸，必须在回调里取最新大小；断开后不再重排。
         if (IsDisposed || Disposing || !IsHandleCreated || ConnectedState != 1
             || Width <= 1 || Height <= 1)
         {
@@ -286,15 +275,12 @@ internal sealed class RdpActiveXHost : AxHost
         _audioMuted = muted;
     }
 
-    /// <summary>The session lifecycle owns every retry; the native control must not start its own.</summary>
     private static void ApplyReconnectPolicy(object advancedSettings) =>
         SetComProperty(advancedSettings, "EnableAutoReconnect", false);
 
     private void ApplyAbsoluteMouseMode(object client, object advancedSettings)
     {
         var extendedSettings = (IMsRdpExtendedSettings)client;
-        // The session input channel owns game-relative movement. Keep native RDP input
-        // absolute so desktop/Alt menus retain their normal coordinate mapping.
         AbsoluteMouseModeResetAccepted = RdpAbsoluteMouseOptions.Reset(
             enabled =>
             {
@@ -305,10 +291,6 @@ internal sealed class RdpActiveXHost : AxHost
         AppLog.Info($"原生 RDP 保持绝对模式，复位属性接受={AbsoluteMouseModeResetAccepted}。");
     }
 
-    /// <summary>
-    /// 屏蔽或恢复本机进入桌面分身的鼠标键盘输入。期望状态会被记住，
-    /// 每次连接登录后由 ChildSessionService 重新施加。
-    /// </summary>
     internal void SetInputBlocked(bool blocked)
     {
         _inputBlocked = blocked;
@@ -320,9 +302,6 @@ internal sealed class RdpActiveXHost : AxHost
 
         ChildSessionNativeMethods.SetRdpInputWindowEnabled(Handle, !blocked);
 
-        // 解除阻止后把焦点交还给输入窗口：被禁用期间 Windows 已把焦点移走，
-        // 仅重新启用输入窗口不会让 RDP 自动恢复输入转发，必须让它重新持有焦点，
-        // 否则表现为「按钮已切回控制模式，画面却始终像观看模式一样没反应」。
         if (!blocked && ConnectedState == 1)
         {
             var focused = ChildSessionNativeMethods.TryFocusRdpInputWindow(Handle);
@@ -336,7 +315,6 @@ internal sealed class RdpActiveXHost : AxHost
         }
     }
 
-    /// <summary>Executes a disconnect; reconnect intent belongs exclusively to the session lifecycle.</summary>
     internal void DisconnectSession() => _ = DisconnectCore();
 
     private bool DisconnectCore()
@@ -417,7 +395,6 @@ internal sealed class RdpActiveXHost : AxHost
                 Locale.Format("Rdp.Error.CannotSend", displayName));
         }
 
-        // 组合键由调用方显式发起，发送期间短暂恢复输入窗口，发完立刻回到屏蔽状态。
         if (_inputBlocked)
         {
             ChildSessionNativeMethods.SetRdpInputWindowEnabled(Handle, true);
@@ -625,8 +602,6 @@ internal sealed class RdpActiveXHost : AxHost
         int disconnectReason,
         int extendedDisconnectReason)
     {
-        // 1～3 分别表示本地主动断开、远端用户断开和服务器主动断开，并非连接错误。
-        // 扩展原因 1、2 分别表示 API 主动断开和 API 主动注销。
         return disconnectReason is 1 or 2 or 3
                && extendedDisconnectReason is 0 or 1 or 2;
     }
@@ -676,7 +651,6 @@ internal sealed class RdpActiveXHost : AxHost
 
     private static bool IsNonTerminalLogonEvent(int errorCode)
     {
-        // 这些代码表示登录仍在继续或 ActiveX 正在显示可交互选项，不应提前判定连接失败。
         return errorCode is -5 or -4 or -2 or 3;
     }
 
@@ -684,8 +658,6 @@ internal sealed class RdpActiveXHost : AxHost
     {
         if (!IsHandleCreated)
         {
-            // WindowsFormsHost 在未连接空白态会被折叠，普通 CreateControl() 会因不可见而跳过创建。
-            // 读取 Handle 会忽略可见性并强制 AxHost 创建底层窗口及 ActiveX 实例。
             _ = Handle;
         }
 
@@ -727,7 +699,6 @@ internal sealed class RdpActiveXHost : AxHost
         }
         catch (COMException)
         {
-            // 旧版 MsTscAx 可能不支持该扩展属性，继续使用原有显示行为。
         }
     }
 
@@ -951,7 +922,6 @@ internal sealed class RdpActiveXHost : AxHost
             owner.ReportedDesktopSize = size;
             AppLog.Info($"RDP 确认桌面尺寸 {width}×{height}。");
             owner.DesktopSizeChanged?.Invoke(owner, EventArgs.Empty);
-            // 分辨率变化不一定改变控件尺寸；相同比例下也要重算原生显示映射。
             if (owner._displayReady) owner._smartSizing.ScheduleRefresh();
         }
 

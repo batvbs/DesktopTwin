@@ -8,7 +8,6 @@ using DesktopTwin.Input;
 
 namespace DesktopTwinInputReceiver
 {
-    /// <summary>One serialized IO owner reuses pinned buffers, an event and OVERLAPPED; cancellation may run elsewhere.</summary>
     internal sealed class ReceiverPipeStream : Stream
     {
         private readonly object _gate = new object();
@@ -29,7 +28,6 @@ namespace DesktopTwinInputReceiver
             ArgumentNullException.ThrowIfNull(pipe);
             if (!pipe.IsConnected || !pipe.IsAsync) throw new ArgumentException("A connected overlapped pipe is required.", nameof(pipe));
 #else
-            // Framework and the C# 5 companion compiler have no modern ThrowIf/nameof helpers.
             if (pipe == null) throw new ArgumentNullException("pipe");
             if (!pipe.IsConnected || !pipe.IsAsync) throw new ArgumentException("A connected overlapped pipe is required.", "pipe");
 #endif
@@ -43,8 +41,6 @@ namespace DesktopTwinInputReceiver
                 _requestAddress = _requestPin.AddrOfPinnedObject();
                 _statusAddress = _statusPin.AddrOfPinnedObject();
                 _overlapped = Marshal.AllocHGlobal(Marshal.SizeOf<OverlappedData>());
-                // The low bit suppresses IOCP callbacks on the Framework-bound pipe handle.
-                // Only this event reports completion; no per-operation APM object is created.
                 var data = new OverlappedData { Event = new IntPtr(_completionHandle.ToInt64() | 1) };
                 Marshal.StructureToPtr(data, _overlapped, false);
             }
@@ -56,7 +52,6 @@ namespace DesktopTwinInputReceiver
         internal bool IsIoPending { get { lock (_gate) return _inOperation; } }
         internal bool IsWritePending { get { lock (_gate) return _inOperation && _writing; } }
 
-        /// <summary>Stops new IO and aborts pending IO; the owner drains completion before storage is released.</summary>
         internal void Cancel()
         {
             lock (_gate)
@@ -66,7 +61,7 @@ namespace DesktopTwinInputReceiver
                 if (!CancelIoEx(_handle, _overlapped))
                 {
                     var error = Marshal.GetLastWin32Error();
-                    if (error != 1168) _cancelError = error; // Already completed is an expected race.
+                    if (error != 1168) _cancelError = error;
                 }
                 _pipe.Dispose();
             }
@@ -103,7 +98,6 @@ namespace DesktopTwinInputReceiver
                 _writing = write;
                 try
                 {
-                    // ReadFile/WriteFile reset this OVERLAPPED event before starting the operation.
                     Marshal.WriteIntPtr(_overlapped, 0, IntPtr.Zero);
                     Marshal.WriteIntPtr(_overlapped, IntPtr.Size, IntPtr.Zero);
                     var success = write ? WriteFile(_handle, address, count, IntPtr.Zero, _overlapped)
@@ -116,8 +110,6 @@ namespace DesktopTwinInputReceiver
             {
                 if (error == 997)
                 {
-                    // This dedicated IO owner has no UI/COM work to dispatch. The private event
-                    // stays open until this operation drains, including cancellation and disposal.
                     if (WaitForSingleObject(_completionHandle, uint.MaxValue) != 0)
                         throw new Win32Exception(Marshal.GetLastWin32Error(), "Receiver pipe completion wait failed.");
                 }

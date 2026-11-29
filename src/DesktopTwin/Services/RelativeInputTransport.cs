@@ -8,7 +8,6 @@ using DesktopTwin.Input;
 
 namespace DesktopTwin.Services;
 
-/// <summary>One serialized exchange owner; owns codec buffers, while its caller owns the stream.</summary>
 internal sealed class RelativeInputTransport : IDisposable
 {
     private readonly Stream _stream;
@@ -25,7 +24,6 @@ internal sealed class RelativeInputTransport : IDisposable
         _deadline = new InputExchangeDeadline(stop);
     }
 
-    /// <summary>The serialized owner awaits each result once; a timeout permanently ends the transport.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     internal async ValueTask<RelativeInputStatus> ExchangeAsync(InputPacket packet, uint sessionId)
     {

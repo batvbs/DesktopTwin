@@ -12,17 +12,8 @@ using Microsoft.Win32;
 
 namespace DesktopTwin.Services;
 
-/// <summary>
-/// 把目标程序启动到指定的分身会话中。
-///
-/// 用临时任务进入指定会话；连接独立代理后先删除并查验任务，再授权启动目标。
-/// 成功以目标窗口的实际回执确认，不从 RunEx 返回值推断。
-/// </summary>
 public static class ChildSessionProcessLauncher
 {
-    /// <summary>
-    /// 临时计划任务的前缀。启动后会被删除，异常退出时可能在系统里残留。
-    /// </summary>
     private const string TaskNamePrefix = "DesktopTwin-SessionLaunch-";
 
     private static readonly object LaunchGate = new();
@@ -31,52 +22,20 @@ public static class ChildSessionProcessLauncher
     private static readonly CancellationTokenSource ShutdownCancellation = new();
     private static bool _stopping;
 
-    /// <summary>
-    /// 用户级 COM 注册所在的根路径。
-    ///
-    /// 与 <see cref="TaskSchedulerClsid"/> 同理，只写一次。守卫要拼它去查 HKCU，
-    /// 测试要拼它去验证「这个位置真的存在」——如果测试用自己的字面量拼路径，
-    /// 生产把 <c>Classes</c> 写成 <c>Class</c> 时测试照样绿，守卫永远不触发，
-    /// 那种测试比没有测试更糟：它给出虚假的安全感。
-    /// </summary>
     internal const string UserClassesPrefix = @"Software\Classes";
 
-    /// <summary>
-    /// <c>Schedule.Service</c> 的 COM 类标识。
-    ///
-    /// 只在这里写一次：守卫要拿它去查 HKCU 覆盖，报错要拿它告诉用户查哪个键，
-    /// HKLM 校验要拿它比对 ProgID 指向。三处各写一份字面量的话，
-    /// 改漏一处就会出现「检查的是 A、报给用户的是 B」，而两边都不报错。
-    /// </summary>
     internal const string TaskSchedulerClsid = "{0f87369f-a4e5-4cfc-bd3e-73e6154572dd}";
 
     private const int TaskActionExecute = 0;
     private const int TaskCreate = 2;
     private const int TaskLogonInteractiveToken = 3;
 
-    /// <summary>
-    /// 以最高权限运行（管理员）。
-    /// </summary>
     private const int TaskRunLevelHighest = 1;
 
-    /// <summary>
-    /// 以当前用户的普通（未提权）权限运行。
-    /// </summary>
     private const int TaskRunLevelLimited = 0;
 
-    /// <summary>
-    /// 使用指定的会话号运行任务。
-    /// </summary>
     private const int TaskRunUseSessionId = 0x4;
 
-    /// <summary>
-    /// 在指定会话中启动目标程序。
-    /// </summary>
-    /// <param name="childSessionId">目标分身会话号。</param>
-    /// <param name="executablePath">目标程序完整路径。</param>
-    /// <param name="arguments">命令行参数。</param>
-    /// <param name="runAsAdministrator">是否以管理员权限运行。</param>
-    /// <param name="cancellationToken">注销时取消尚未下发的启动；不承诺中止在途 COM 调用。</param>
     public static Task LaunchAsync(
         uint childSessionId,
         string executablePath,
@@ -100,7 +59,7 @@ public static class ChildSessionProcessLauncher
             var task = Task.Run(async () =>
             {
                 using (linked) await launch(linked.Token).ConfigureAwait(false);
-            }, CancellationToken.None); // Enter the delegate even after cancellation to dispose and clean up.
+            }, CancellationToken.None);
             ActiveLaunches.Add(task);
             _ = task.ContinueWith(completed =>
             {
@@ -110,7 +69,6 @@ public static class ChildSessionProcessLauncher
         }
     }
 
-    /// <summary>Starts only the bundled input receiver; readiness is confirmed separately by its input channel.</summary>
     internal static Task LaunchInputReceiverAsync(uint sessionId, string path, string arguments, CancellationToken token)
     {
         var fullPath = ValidateExecutablePath(path);
@@ -119,7 +77,6 @@ public static class ChildSessionProcessLauncher
             ChildSessionNativeMethods.TryGetChildSessionId, cancel, requireWindow: false), token);
     }
 
-    /// <summary>正常退出先停止接收启动、取消等待并等待清理；不把清理遗留到下次启动。</summary>
     internal static async Task StopAsync()
     {
         Task[] active;
@@ -133,18 +90,10 @@ public static class ChildSessionProcessLauncher
         catch (Exception error) { AppLog.Warn("退出时收尾启动操作。", error); }
         string[] pending;
         lock (LaunchGate) pending = PendingTasks.ToArray();
-        // A failed earlier cleanup is retried now, even when the launch has already returned an error.
         foreach (var name in pending)
             await Task.Run(() => DeleteTemporaryTask(name)).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// 校验目标程序路径：必须是本地驱动器上的绝对路径，存在且为 .exe。
-    ///
-    /// 这里刻意拒绝 UNC 路径与设备路径（<c>\\?\</c>、<c>\\.\</c>）：
-    /// 本程序以管理员权限运行，允许它拉起网络共享上的可执行文件，
-    /// 等于把提权能力交给共享目录的所有者。
-    /// </summary>
     public static string ValidateExecutablePath(string executablePath)
     {
         if (string.IsNullOrWhiteSpace(executablePath))
@@ -175,21 +124,12 @@ public static class ChildSessionProcessLauncher
         return fullPath;
     }
 
-    /// <summary>
-    /// 清扫上一次异常退出遗留的临时计划任务。
-    ///
-    /// 仅清扫旧版留下的任务；新版每次操作内同步清理，并配置系统到期回收。
-    /// 这些残留任务带的是本程序的身份与目标程序路径，必须在下次启动时清掉。
-    /// </summary>
     public static void SweepOrphanTasks()
     {
         object? schedulerObject = null;
         object? rootFolderObject = null;
         try
         {
-            // 清扫同样会 CoCreateInstance("Schedule.Service")，而且是在启动时立刻执行，
-            // 不校验就等于给了一条不经过 LaunchWithTemporaryTask 的劫持通道。
-            // 这里只查 HKCU（fail-closed）；HKLM 那层是兜底，读不到也没必要阻止清扫。
             EnsureNoUserClassOverride();
 
             var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
@@ -230,8 +170,6 @@ public static class ChildSessionProcessLauncher
         }
         catch (InvalidOperationException exception)
         {
-            // 守卫判定不可信（或注册表读不到）。清扫只是清理垃圾，没必要因此让程序起不来，
-            // 但要留下记录：真正启动程序时同一个守卫会再次拦下。
             AppLog.Warn("跳过残留计划任务清扫：COM 注册未通过校验。", exception);
         }
         catch (Exception exception) when (exception is COMException
@@ -276,7 +214,6 @@ public static class ChildSessionProcessLauncher
                 }
                 finally
                 {
-                    // 每个 task 都是独立的 RCW，不清掉会一直堆到 GC 才回收。
                     ReleaseComObject(taskObject);
                 }
             }
@@ -287,7 +224,6 @@ public static class ChildSessionProcessLauncher
                                               or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
                                               or InvalidCastException)
         {
-            // 枚举失败时返回已经拿到的部分，调用方只关心名字前缀匹配。
             return [.. names];
         }
         finally
@@ -296,31 +232,12 @@ public static class ChildSessionProcessLauncher
         }
     }
 
-    /// <summary>
-    /// 在创建 <c>Schedule.Service</c> 的 COM 对象之前校验注册表，避免被本地提权。
-    ///
-    /// 本程序以管理员权限运行，一旦 <c>CoCreateInstance</c> 被引到攻击者的 DLL，
-    /// 那个 DLL 就会在管理员上下文里加载。检查分两层，两层的失败策略刻意不同：
-    /// 1. HKCU 覆盖检查 fail-closed。CoCreateInstance 解析 CLSID 时 HKCU 优先于 HKLM，
-    ///    而 HKCU 是普通权限进程就能写的——这是唯一现实的劫持入口，读不到也必须拒绝。
-    /// 2. HKLM 注册检查 fail-open。改 HKLM 已经需要管理员权限，这一层只做兜底；
-    ///    读不到时放行并记日志，避免策略收紧的机器上功能整体不可用。
-    /// </summary>
     private static void EnsureTaskSchedulerIsTrusted()
     {
         EnsureNoUserClassOverride();
         EnsureMachineRegistrationIsSystemOwned();
     }
 
-    /// <summary>
-    /// 拒绝 HKCU 下对 <c>Schedule.Service</c> 的 COM 注册覆盖。
-    ///
-    /// 读不到注册表时同样拒绝：既然无法确认是否被覆盖，就不该以管理员权限创建该 COM 对象。
-    /// 攻击者也可以用拒绝读取权限的方式让本检查抛异常，fail-open 会正好被这一手绕过。
-    ///
-    /// 可见性为 internal 而非 private，是为了让测试能直接调这个真实入口做烟囱验证。
-    /// 判定本身在 <see cref="ThrowIfOverridePresent"/> 里，那个方法是纯函数、不碰注册表。
-    /// </summary>
     internal static void EnsureNoUserClassOverride()
     {
         bool clsidOverride;
@@ -349,13 +266,6 @@ public static class ChildSessionProcessLauncher
         ThrowIfOverridePresent(clsidOverride, progIdOverride);
     }
 
-    /// <summary>
-    /// 根据 HKCU 覆盖情况抛出结论。
-    ///
-    /// 纯函数：只依赖两个布尔值，不读注册表也不写任何东西，所以可以直接单测四种组合。
-    /// 判定逻辑放在这里而不是散在上面的读取代码里，是为了让「读到了什么」和「该不该拒绝」
-    /// 两件事分开——前者依赖环境，后者必须可复现。
-    /// </summary>
     internal static void ThrowIfOverridePresent(bool clsidOverride, bool progIdOverride)
     {
         if (clsidOverride)
@@ -373,12 +283,6 @@ public static class ChildSessionProcessLauncher
         }
     }
 
-    /// <summary>
-    /// 校验 HKLM 下 <c>Schedule.Service</c> 的 ProgID/CLSID 指向系统目录里的模块。
-    ///
-    /// 这一层挡不住普通用户（改 HKLM 已需管理员），只用于发现被管理员级工具改写过的注册。
-    /// 注册表读不到时放行，但留日志，便于排查「功能在策略收紧的机器上不可用」这类问题。
-    /// </summary>
     private static void EnsureMachineRegistrationIsSystemOwned()
     {
         const string progIdPath = $@"{UserClassesPrefix}\Schedule.Service\CLSID";
@@ -394,7 +298,6 @@ public static class ChildSessionProcessLauncher
             var clsid = progIdKey?.GetValue(null) as string;
             if (string.IsNullOrWhiteSpace(clsid))
             {
-                // 读不到就交给后续 COM 调用报错，不在这里拦死。
                 return;
             }
 
@@ -428,8 +331,6 @@ public static class ChildSessionProcessLauncher
                                                   or NotSupportedException
                                                   or PathTooLongException)
             {
-                // 注册表里的路径本身畸形（含非法字符、过长等）。这不是「读不到」，是「读到了垃圾」，
-                // 不能按 fail-open 放行；同时也不能让 .NET 的英文原始消息直接弹给用户。
                 AppLog.Warn($"任务计划程序的 COM 注册路径无法解析：{expanded}", exception);
                 throw new InvalidOperationException(
                     "任务计划程序的 COM 注册指向了无法解析的路径（" + expanded + "），已中止在分身中启动程序。",
@@ -501,8 +402,6 @@ public static class ChildSessionProcessLauncher
                     definition.Settings.DisallowStartIfOnBatteries = false;
                     definition.Settings.StopIfGoingOnBatteries = false;
                     definition.Settings.ExecutionTimeLimit = "PT0S";
-                    // Independent of the host's finally/exit handlers, including abrupt termination.
-                    // The disabled trigger supplies an expiry boundary, never another target launch.
                     triggerObject = ConfigureTaskExpiry(taskDefinitionObject, DateTime.UtcNow, TimeSpan.FromMinutes(2));
                     definition.Principal.UserId = accountName;
                     definition.Principal.LogonType = TaskLogonInteractiveToken;
@@ -532,7 +431,6 @@ public static class ChildSessionProcessLauncher
                 },
                 launchAndConfirm: () =>
                 {
-                    // Last authorization point: the temporary task is already verified absent.
                     ValidateSession();
                     return channel.LaunchAndConfirmAsync(executablePath, arguments, workingDirectory,
                         cancellationToken, requireWindow: requireWindow);

@@ -14,22 +14,15 @@ using DesktopTwin.Services;
 using DesktopTwin.View;
 using DesktopTwin.ViewModel;
 
-// 命名空间和类都叫 Localization，直接写 Localization.X 会被解析成命名空间，这里起个别名。
 using AppLocale = DesktopTwin.Localization.Locale;
 
 namespace DesktopTwin;
 
-/// <summary>
-/// 应用入口。负责组装服务与主窗口，并统一处理未捕获异常。
-/// </summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "WPF owns the application lifetime; OnExit disposes all owned resources.")]
 public partial class App : Application
 {
     private const string SingleInstanceMutexName = @"Global\DesktopTwin.SingleInstance";
 
-    /// <summary>
-    /// 第二个实例用它通知已运行的实例「把窗口叫到前台」。
-    /// </summary>
     private const string ActivateEventName = @"Global\DesktopTwin.Activate";
 
     private SettingsService? _settings;
@@ -43,35 +36,25 @@ public partial class App : Application
     private RegisteredWaitHandle? _activateRegistration;
     private readonly long _startupTick = Stopwatch.GetTimestamp();
 
-    /// <inheritdoc />
     protected override void OnStartup(StartupEventArgs e)
     {
         using var timing = new PerformanceTrace("应用初始化（OnStartup）");
         base.OnStartup(e);
 
-        // 命令行入口要先处理：它只生成语言模板，不该走到单实例检查（否则已有实例在跑时
-        // 会变成「把旧窗口叫到前台」，什么都不生成），也不该创建任何窗口。
         if (LocalizationCommandLine.TryHandle(e.Args))
         {
             Shutdown();
             return;
         }
 
-        // 界面语言：只认程序同目录同名的 .lng，没有就用内置简体中文。
         AppLocale.Initialize();
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
 
-        // 面包屑：正常退出（含 Environment.Exit）会走 ProcessExit 并留下这一行；
-        // 进程被外部强杀则不会。排查「程序突然消失」时，看日志有没有这一行就能分清是
-        // 「自己退了」还是「被别人杀了」——这一条是拿这次实测的教训换来的。
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             AppLog.Info("进程退出（ProcessExit 回调触发：正常退出路径）");
 
-        // 只允许一个实例：两个实例同时操作子会话会互相把对方的会话注销掉。
-        // 创建失败（例如另一个用户已用 Global\ 建过同名互斥体）时按「已在运行」处理，
-        // 不要让启动过程直接抛异常。
         var createdNew = false;
         try
         {
@@ -87,8 +70,6 @@ public partial class App : Application
 
         if (!createdNew)
         {
-            // 已有实例在跑。正常情况下它只是被隐藏了，通知它把窗口显示出来即可——
-            // 这才是「再次双击图标」应有的行为，而不是弹一句「已经在运行了」让用户自己去找。
             if (TrySignalExistingInstance())
             {
                 Shutdown();
@@ -104,7 +85,6 @@ public partial class App : Application
             return;
         }
 
-        // 只有真正持有互斥体时才记录，OnExit 里据此决定是否 ReleaseMutex。
         _ownsSingleInstanceMutex = true;
 
         var assembly = typeof(App).Assembly;
@@ -115,7 +95,6 @@ public partial class App : Application
 
         _settings = new SettingsService();
 
-        // 深扫义务跨重启保持：上次没跑完一次干净的完整深扫时，这次启动接着深扫。
         ChildSessionEnvironmentCheck.RestoreDeepScanObligation(
             _settings.Current.PersistenceDeepScanPending);
 
@@ -126,15 +105,12 @@ public partial class App : Application
 
             if (pending)
             {
-                // 置位要立刻落盘：这条义务的全部意义就是「程序异常退出也不丢」，
-                // 延迟写盘有 800 毫秒窗口，正好覆盖不了崩溃窗口。
                 settingsForDeepScan.Flush();
             }
         };
 
         _childSessionService = ComposeSession(_settings);
 
-        // 应用入口拥有具体视窗；会话服务按需请求工厂，不引用 WPF 视窗实现。
         using (new PerformanceTrace("主窗口构造与显示"))
             _childSessionService.ShowWindow();
         MainWindow = _mainWindow;
@@ -142,7 +118,6 @@ public partial class App : Application
         if (_mainWindow is not null)
             _mainWindow.ContentRendered += OnFirstContentRendered;
 
-        // 托盘图标常驻：窗口被隐藏后，这是唯一能把它叫回来的入口。
         _trayIcon = new TrayIconController(_childSessionService, () => _mainWindow);
     }
 
@@ -158,7 +133,6 @@ public partial class App : Application
     {
         if (sender is Window window) window.ContentRendered -= OnFirstContentRendered;
         AppLog.Info($"性能计时：App 创建至首帧 = {Stopwatch.GetElapsedTime(_startupTick).TotalMilliseconds:F0} ms");
-        // 首帧之后再启动后台 COM 清扫，避免冷启动时与界面争用磁盘及运行时初始化。
         _ = Task.Run(() =>
         {
             LegacyUuAgentCleanup.Run();
@@ -176,16 +150,13 @@ public partial class App : Application
             new WpfSessionDispatcher(Dispatcher), TimeProvider.System);
     }
 
-    /// <inheritdoc />
     protected override void OnExit(ExitEventArgs e)
     {
         using var timing = new PerformanceTrace("退出资源清理（OnExit）");
-        // Fallback for shutdown paths other than the window/tray's awaited close.
         try { ChildSessionProcessLauncher.StopAsync().GetAwaiter().GetResult(); }
         catch (Exception error) { AppLog.Error("退出时未能确认临时启动任务已全部清理。", error); }
         AppLog.Info("DesktopTwin 退出");
 
-        // 托盘先释放：它会订阅服务的状态事件，服务释放后回调会打到已失效的对象上。
         _trayIcon?.Dispose();
         _trayIcon = null;
         _controlBridge?.Dispose();
@@ -194,7 +165,6 @@ public partial class App : Application
         _childSessionService?.Dispose();
         _settings?.Dispose();
 
-        // ReleaseMutex 只能由持有者线程调用，未持有（第二个实例）时调用会抛 ApplicationException。
         if (_ownsSingleInstanceMutex)
         {
             _singleInstanceMutex?.ReleaseMutex();
@@ -204,7 +174,6 @@ public partial class App : Application
         _singleInstanceMutex?.Dispose();
         _singleInstanceMutex = null;
 
-        // 先注销等待再释放句柄，否则回调可能在已释放的句柄上触发。
         _activateRegistration?.Unregister(waitObject: null);
         _activateRegistration = null;
         _activateEvent?.Dispose();
@@ -213,9 +182,6 @@ public partial class App : Application
         base.OnExit(e);
     }
 
-    /// <summary>
-    /// 创建「显示窗口」通知事件，并在后台等待它被第二个实例触发。
-    /// </summary>
     private void StartActivationListener()
     {
         try
@@ -242,17 +208,12 @@ public partial class App : Application
                                               or IOException
                                               or NotSupportedException)
         {
-            // 通知不到也不影响主流程，最坏情况是第二个实例退化成弹提示框。
             AppLog.Warn("无法创建单实例通知事件，再次启动时将只提示而不唤起窗口。", exception);
             _activateEvent?.Dispose();
             _activateEvent = null;
         }
     }
 
-    /// <summary>
-    /// 通知已运行的实例把窗口叫到前台。
-    /// </summary>
-    /// <returns>成功通知到返回 true。</returns>
     private static bool TrySignalExistingInstance()
     {
         try
@@ -270,9 +231,6 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// 把主窗口从隐藏/最小化状态恢复到前台。
-    /// </summary>
     private void BringToForeground()
     {
         if (Dispatcher.HasShutdownStarted)
@@ -287,7 +245,6 @@ public partial class App : Application
                 return;
             }
 
-            // 窗口可能已被隐藏（「隐藏」按钮），ShowWindow 会重新显示它。
             _childSessionService.ShowWindow();
 
             var window = _mainWindow;
@@ -306,13 +263,6 @@ public partial class App : Application
         }));
     }
 
-    /// <summary>
-    /// 把窗口顶到最前面。
-    ///
-    /// 系统有前台锁，<see cref="Window.Activate"/> 在窗口被别的程序挡住时经常无效，
-    /// 「临时置顶再还原」是常用解法。这里必须用 <c>SetCurrentValue</c>：
-    /// 直接给 <c>Topmost</c> 赋值会清掉 XAML 里的 OneWay 绑定，置顶按钮从此失效（这个坑踩过一次）。
-    /// </summary>
     private static void ForceForeground(Window window)
     {
         var original = window.Topmost;
@@ -324,9 +274,6 @@ public partial class App : Application
         object sender,
         DispatcherUnhandledExceptionEventArgs e)
     {
-        // WPF 的 PopupControlService 在窗口句柄刚销毁时仍会处理一次鼠标移动，
-        // 内部 ScreenToClient 返回 1400（无效的窗口句柄），WPF 没有兜住这个返回值。
-        // 属于 WPF 自身的竞态：只影响那一次鼠标消息，功能完全正常，弹窗只会吓到用户。
         if (IsWpfPopupHandleRace(e.Exception))
         {
             AppLog.Warn("忽略 WPF 弹层句柄竞态：窗口已销毁但仍有一次鼠标移动消息。", e.Exception);
@@ -336,8 +283,6 @@ public partial class App : Application
 
         AppLog.Error("界面线程未处理异常。", e.Exception);
 
-        // 界面线程异常直接终止进程体验很差，这里提示后继续运行；
-        // 真正的状态问题会由后续操作再次暴露并写入日志。
         MessageBox.Show(
             Locale.Format("App.UnhandledError", e.Exception.GetBaseException().Message),
             "DesktopTwin",
@@ -346,13 +291,6 @@ public partial class App : Application
         e.Handled = true;
     }
 
-    /// <summary>
-    /// 是否是 WPF 弹层服务在窗口句柄已销毁时的竞态异常（Win32 1400）。
-    ///
-    /// 典型栈：<c>PopupControlService.OnMouseMove → ConvexHull.ContainsMousePoint →
-    /// PointUtil.ScreenToClient</c>。窗口关闭/隐藏后系统还会派发一次鼠标移动，
-    /// 这时代码区转算拿不到有效句柄。异常本身不影响任何功能，不值得打扰用户。
-    /// </summary>
     private static bool IsWpfPopupHandleRace(Exception? exception)
     {
         var root = exception?.GetBaseException() ?? exception;

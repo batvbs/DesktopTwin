@@ -1,15 +1,3 @@
-# 本地打包脚本
-#
-# 用法：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File build/build.ps1
-#
-# 产出三个文件（不压缩）：
-#   桌面分身-<版本>.exe        自带 .NET 运行时，开箱即用
-#   桌面分身-<版本>-NET10.exe  框架依赖，需先装 .NET 10 桌面运行时
-#   使用说明.txt               两个版本的说明与各自的 SHA256
-#
-# 输出目录：artifacts/dist/
-
 [CmdletBinding()]
 param(
     [string]$Configuration = "Release"
@@ -30,10 +18,6 @@ if (-not $version) {
     $version = "0.0.0"
 }
 
-# 文件名用英文：GitHub Release 在保存附件名时会把中文截断
-# （桌面分身-0.2.2.exe 变成 -0.2.2.exe），英文名没有这个问题。
-# 程序内部不依赖自身文件名，改名不影响单实例互斥体、设置路径和图标
-# （都按程序集名走），中文文件名照样能跑。
 $standaloneName = "DesktopTwin-$version.exe"
 $frameworkName = "DesktopTwin-$version-NET10.exe"
 
@@ -43,8 +27,6 @@ foreach ($dir in @($publishRoot, $distDir)) {
     }
 }
 
-# ── 发布 ────────────────────────────────────────────────
-# 单文件发布：WPF 的 XAML 资源需要 IncludeNativeLibrariesForSelfExtract 才能打进单文件
 function Publish-Variant {
     param(
         [Parameter(Mandatory = $true)][string]$OutputDir,
@@ -64,7 +46,6 @@ function Publish-Variant {
 
     if ($SelfContained) {
         $publishArgs += @("--self-contained", "true")
-        # 优先启动速度：压缩单文件会增加启动时的程序集解压工作。
         $publishArgs += @("-p:EnableCompressionInSingleFile=false")
     }
     else {
@@ -76,7 +57,6 @@ function Publish-Variant {
         throw "dotnet publish 失败（SelfContained=$SelfContained），退出码 $LASTEXITCODE"
     }
 
-    # 调试符号对最终用户没用，还会暴露源码路径和符号名。
     Get-ChildItem $OutputDir -Filter *.pdb -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
 }
 
@@ -88,7 +68,6 @@ Write-Host ""
 Write-Host "=== 2/3 发布：框架依赖 ==="
 Publish-Variant -OutputDir (Join-Path $publishRoot "framework") -SelfContained $false
 
-# ── 组装 ────────────────────────────────────────────────
 Write-Host ""
 Write-Host "=== 3/3 输出到 artifacts/dist ==="
 
@@ -105,19 +84,14 @@ if (-not (Test-Path $readmeTemplate)) {
     throw "缺少说明文件模板：$readmeTemplate"
 }
 
-# 两个 exe 名字相近，只给压缩包的哈希没法分别校验，
-# 所以把每个文件的 SHA256 直接写进说明里。
 $standaloneHash = (Get-FileHash $standaloneExe -Algorithm SHA256).Hash
 $frameworkHash = (Get-FileHash $frameworkExe -Algorithm SHA256).Hash
 
-# 说明文件与 CI 共用同一份模板，避免两边写的版本号/文件名对不上。
 $readme = (Get-Content $readmeTemplate -Raw -Encoding UTF8).
     Replace("{{VERSION}}", $version).
     Replace("{{SHA256_STANDALONE}}", $standaloneHash).
     Replace("{{SHA256_FRAMEWORK}}", $frameworkHash)
 
-# 用 UTF-8 带 BOM 写：记事本在旧版本 Windows 上靠 BOM 判断编码，
-# 没有 BOM 时中文会显示成乱码。
 $readmePath = Join-Path $distDir "README.txt"
 [System.IO.File]::WriteAllText($readmePath, $readme, (New-Object System.Text.UTF8Encoding($true)))
 

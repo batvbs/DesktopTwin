@@ -4,7 +4,6 @@ using DesktopTwin.Models;
 
 namespace DesktopTwin.Services;
 
-/// <summary>Owns one lazily created session view, configuration and event subscriptions.</summary>
 internal sealed class DesktopSessionHost(
     Func<IDesktopSessionView> createView,
     Func<SessionSettings> readSettings) : IDisposable

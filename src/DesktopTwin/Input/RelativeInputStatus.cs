@@ -2,11 +2,9 @@ using System.IO;
 
 namespace DesktopTwin.Input;
 
-/// <summary>Evidence reported inside the destination session, rather than inferred from host cursor state.</summary>
 internal readonly record struct RelativeInputStatus(int SessionId, uint ForegroundProcess, bool? CursorVisible,
     int CursorX, int CursorY, long InjectedMoves, int HeldCount)
 {
-    /// <summary>Local arrival sequence, independent of the wire fields, distinguishes identical replies.</summary>
     public long Sequence { get; init; }
 
     internal static RelativeInputStatus Read(byte[] bytes)

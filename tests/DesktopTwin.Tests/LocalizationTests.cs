@@ -4,12 +4,6 @@ using DesktopTwin.Localization;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>
-/// 界面语言文件的解析与回退。
-///
-/// 这些测试保护的是「文件写坏了界面不能崩、缺条目要能回退」这条底线——
-/// 语言文件是用户自己编辑的，出错是常态。
-/// </summary>
 public sealed class LocalizationTests
 {
     [Fact]
@@ -50,7 +44,6 @@ public sealed class LocalizationTests
     {
         Locale.Load("Main.Title=Desktop Twin");
 
-        // 文件里没写这一条 → 用内置中文
         Assert.Equal("立即在分身中启动", Locale.Get("Menu.LaunchTarget"));
     }
 
@@ -73,7 +66,6 @@ public sealed class LocalizationTests
     [Fact]
     public void 导出的模板能原样解析回来()
     {
-        // 模板是给译者的起点：它自己必须能被完整读回去，否则译者一保存界面就少东西。
         var template = Locale.BuildTemplate();
         var count = Locale.Load(template);
 
@@ -110,9 +102,6 @@ public sealed class LocalizationTests
     [Fact]
     public void 值的空白一律保留()
     {
-        // 行首空白：Notify.RdpFailed.Suffix 以空格开头，拼在错误信息后面用；
-        // 全角空格：界面用它做缩进（「　　1. 点下面的…」），string.Trim 会一并吃掉；
-        // 行尾空格：英文的列表分隔符是 ", "，裁掉就变成 ","。
         Locale.Load(
             """
             Test.Suffix= tail

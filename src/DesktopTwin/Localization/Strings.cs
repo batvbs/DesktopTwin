@@ -2,24 +2,10 @@ using System.Collections.Generic;
 
 namespace DesktopTwin.Localization;
 
-/// <summary>
-/// 界面文字的简体中文原文（同时也是回退值）。
-///
-/// 这里是**唯一来源**：程序里所有可本地化的文字都从这里取，
-/// 导出的 <c>.lng</c> 模板也由它生成。新增界面文字时只需要在这里加一条，
-/// 再在界面里用 <c>{loc:Loc 键名}</c> 或 <see cref="Localization.Get"/> 取用。
-///
-/// 键名约定：<c>区域.用途</c>，例如 <c>Main.Start</c>、<c>Menu.Diagnostics.Open</c>。
-/// 键名一旦发布就不要改——改了会让已有的语言文件失效。
-/// </summary>
 internal static class Strings
 {
-    /// <summary>
-    /// 全部内置文字，按界面上出现的顺序排列（导出模板的顺序就是这个顺序）。
-    /// </summary>
     public static readonly IReadOnlyList<KeyValuePair<string, string>> All =
     [
-        // ---- 主窗口 ----
         Pair("Main.Title", "桌面分身"),
         Pair("Main.Start", "启动"),
         Pair("Main.Start.ToolTip", "启动并连接桌面分身"),
@@ -30,7 +16,6 @@ internal static class Strings
         Pair("Main.ControlCenter", "控制中心"),
         Pair("Main.Status.NotStarted", "桌面分身尚未启动"),
 
-        // ---- 欢迎/连接引导 ----
         Pair("Startup.Connect", "启动并连接"),
         Pair("Startup.CopyDiagnostics", "复制环境信息"),
         Pair("Startup.Closing", "请稍候，关闭完成后窗口会自动隐藏。"),
@@ -38,7 +23,6 @@ internal static class Strings
         Pair("Startup.Hint.FirstLogin", "若出现 Windows 凭据提示，请核对当前账户与提示中的登录方式。连接完成后显示分身桌面。"),
         Pair("Startup.Hint.Close", "关闭窗口会注销分身会话，其中的程序都会被关闭。"),
 
-        // ---- 控制中心菜单 ----
         Pair("Menu.Start", "启动"),
         Pair("Menu.Hide", "隐藏"),
         Pair("Menu.SwitchWindow", "切换窗口"),
@@ -67,8 +51,6 @@ internal static class Strings
 
         Pair("Menu.TargetProgram.None", "未选择"),
 
-
-        // ---- 诊断 ----
         Pair("Menu.Diagnostics", "诊断"),
         Pair("Menu.Diagnostics.Open", "诊断与修复…"),
         Pair("Menu.Diagnostics.Open.ToolTip", "列出所有可能影响启动的环境问题，可自动修复的直接在面板里修。按住 Shift 点这里，会连没触发的检查项一起列出来（用于核对文案）。"),
@@ -77,14 +59,12 @@ internal static class Strings
         Pair("Menu.Diagnostics.Settings", "打开设置目录"),
         Pair("Menu.Diagnostics.DisableChildSessions", "关闭 Child Sessions（恢复系统原状）"),
 
-        // ---- 全屏顶栏 ----
         Pair("Fullscreen.Minimize", "最小化"),
         Pair("Fullscreen.Restore", "还原"),
         Pair("Fullscreen.Restore.ToolTip", "退出全屏，回到窗口模式"),
         Pair("Fullscreen.Pin", "固定显示这条工具栏（会记住）"),
         Pair("Fullscreen.Unpin", "取消固定（会记住）"),
 
-        // ---- 托盘 ----
         Pair("Tray.Show", "显示主窗口"),
         Pair("Tray.Hide", "隐藏窗口"),
         Pair("Tray.Fullscreen", "全屏显示"),
@@ -92,7 +72,6 @@ internal static class Strings
         Pair("Tray.ToolTip.Visible", "桌面分身（窗口已显示）"),
         Pair("Tray.ToolTip.Hidden", "桌面分身（窗口已隐藏）"),
 
-        // ---- 通用按钮 ----
         Pair("Common.Apply", "应用"),
         Pair("Common.Continue", "继续"),
         Pair("Common.GotIt", "知道了"),
@@ -100,18 +79,12 @@ internal static class Strings
         Pair("Common.Close", "关闭"),
         Pair("Common.ListSeparator", "、"),
 
-
-        // ---- 分辨率对话框 ----
         Pair("Resolution.Title", "自定义分辨率"),
         Pair("Resolution.Intro", "输入桌面分身的宽度和高度（像素）。"),
         Pair("Resolution.Range", "允许范围：{0}×{1} ~ {2}×{3}"),
         Pair("Resolution.Error.NotInteger", "宽度和高度都必须是整数。"),
         Pair("Resolution.Error.OutOfRange", "分辨率必须在 {0}×{1} 到 {2}×{3} 之间。"),
 
-        // ---- 快捷键设置对话框 ----
-
-        // ---- 视角切换的提示与结果 ----
-        // ---- 诊断与修复面板 ----
         Pair("Diag.Title", "诊断与修复"),
         Pair("Diag.StartupFailed.Title", "启动失败"),
         Pair("Diag.Checking", "正在检查…"),
@@ -151,7 +124,6 @@ internal static class Strings
         Pair("Diag.FixHint.HelloOnly", "这会关闭「仅允许 Windows Hello 登录」。改完需要你自己注销或重启才会生效。"),
         Pair("Diag.FixHint.Default", "这会修改系统设置。"),
 
-        // ---- 环境检查项 ----
         Pair("Check.SummaryEntry", "【{0}】"),
         Pair("Check.NoIssues", "未发现问题。"),
         Pair("Check.Unknown", "未知"),
@@ -185,7 +157,6 @@ internal static class Strings
         Pair("Check.Wrapper.Summary", "ServiceDll 指向 {0}，与分身互斥"),
         Pair("Check.Wrapper.Detail", "TermService 的 ServiceDll 指向非原生 DLL（当前：{0}）。修复会备份并改回原生 termsrv.dll，然后重启远程桌面服务。相关启动项不会自动删除，可能在重启后再次修改配置，请自行核查。此操作可能影响多用户并发远程桌面。"),
 
-        // ---- 环境快照（复制环境信息） ----
         Pair("Check.Snapshot.AppVersion", "DesktopTwin 版本：{0}（运行时：{1}）"),
         Pair("Check.Snapshot.Elevated", "以管理员身份运行：{0}"),
         Pair("Check.Snapshot.OsVersion", "系统版本：{0}（64 位进程：{1}）"),
@@ -205,7 +176,6 @@ internal static class Strings
         Pair("Check.Snapshot.LogDirectory", "日志目录：{0}"),
         Pair("Check.Snapshot.Header", "环境预检结论："),
 
-        // ---- 一键修复的结果提示 ----
         Pair("Fix.NoAutoFix", "这个问题没有提供自动修复，请按展开后的说明手动处理。"),
         Pair("Fix.ServiceStarted", "远程桌面服务已启动。"),
         Pair("Fix.StartTypeChangedButError", "启动类型已改为手动，但{0}"),
@@ -229,7 +199,6 @@ internal static class Strings
         Pair("Fix.RegistryOpenFailed", "无法打开注册表项 HKLM\\{0}（权限不足或路径不存在）。"),
         Pair("Fix.RegistryWriteFailed", "写入注册表失败：{0}"),
 
-        // ---- 状态栏与操作结果 ----
         Pair("Svc.Status.Starting", "正在启动桌面分身"),
         Pair("Svc.Status.Hidden", "已隐藏桌面分身窗口，RDP 连接保持不变"),
         Pair("Svc.Status.Disconnected", "已断开分身桌面，会话与其中的程序保留"),
@@ -267,7 +236,6 @@ internal static class Strings
         Pair("Svc.Conn.Unknown", "未知连接状态 {0}"),
         Pair("Svc.Status.Bar", "{0} | RDP：{1} | 分身会话：{2} | 子会话：{3}"),
 
-        // 服务异常时追加在状态栏末尾；正常时不显示这一段。
         Pair("Svc.Status.TermStopped", " | TermService：未启动"),
         Pair("Svc.Status.TermDisabled", " | TermService：已禁用"),
         Pair("Svc.Status.On", "开"),
@@ -301,7 +269,6 @@ internal static class Strings
         Pair("Main.ConfirmClose.Title", "关闭桌面分身"),
         Pair("Main.ConfirmClose.Message", "关闭会断开 RDP 并注销桌面分身，其中所有正在运行的程序都会被关闭，未保存的数据会丢失。是否继续？"),
 
-        // ---- 应用级提示 ----
         Pair("App.AlreadyRunning", "DesktopTwin 已经在运行了。\n\n请切换到已打开的窗口（可能在任务栏）。"),
         Pair("App.UnhandledError", "发生未处理的错误：{0}\n\n详细信息已写入日志。"),
 
@@ -401,7 +368,6 @@ internal static class Strings
         Pair("Svc.Status.SettingAppliedNextConnect", "{0}，将在下次 RDP 连接后应用"),
         Pair("Svc.Status.SettingAppliedReconnecting", "{0}，正在自动重新连接 RDP"),
 
-        // ---- 全部检查项（Shift 打开） ----
         Pair("Diag.Section.Inactive", "未触发（全部检查项）"),
         Pair("Diag.ShowAll.Hint", "全部检查项视图：连当前没有触发的条目也列出来，用来核对文案；每项会附带当前读到的值。"),
         Pair("Diag.Empty.Inactive", "所有检查项都已触发。"),
@@ -415,7 +381,6 @@ internal static class Strings
         Pair("Check.HelloOnly.InactiveDetail", "检查项：DevicePasswordLessBuildVersion 是否为 2（仅允许 Windows Hello 登录）。为 2 时微软账户没有可用的密码凭据。\n当前值：{0}"),
         Pair("Check.Wrapper.InactiveDetail", "检查项：TermService 的 ServiceDll 是否被 RDP Wrapper、SuperRDP 这类补丁替换。被替换时原生 Child Session 与它互斥。\n当前指向：{0}"),
 
-        // ---- RDP 控件自身的文字与连接步骤 ----
         Pair("Rdp.ConnectingText", "正在创建 桌面分身..."),
         Pair("Rdp.DisconnectedText", "桌面分身已断开"),
         Pair("Rdp.Error.SecuredSettings", "RDP ActiveX 未返回 SecuredSettings2。"),
@@ -433,7 +398,6 @@ internal static class Strings
         Pair("Rdp.Step.ChildSession", "设置 ConnectToChildSession"),
         Pair("Rdp.Step.Connect", "调用 RDP Connect()"),
 
-        // ---- RDP 破解工具的残渣（第二组检查） ----
         Pair("Check.DllType.Title", "TermService 的加载模块设置不完整"),
         Pair("Check.DllType.Summary.Missing", "ServiceDll 值不存在，服务加载不了实现体"),
         Pair("Check.DllType.Summary.Kind", "ServiceDll 的类型是 {0}，应为 REG_EXPAND_SZ"),
@@ -487,7 +451,6 @@ internal static class Strings
         Pair("Check.Termsrv.InactiveSummary", "termsrv.dll 与系统组件库一致（或暂时无法验证）"),
         Pair("Check.Termsrv.InactiveDetail", "检查项：%SystemRoot%\\System32\\termsrv.dll 是否存在、与系统组件库是否一致（sfc /verifyfile），以及是否存在 .termsrv.dll 之类的备份。\n当前状态：{0}"),
 
-        // ---- 第二组修复结果 ----
         Pair("Fix.DllType.AlreadyOk", "ServiceDll 的值与类型都正常，无需修复。"),
         Pair("Fix.DllType.StillWrong", "写入后回读的类型仍不是 REG_EXPAND_SZ，修复未生效。"),
         Pair("Fix.DllType.NeedRestart", "值已写回，但服务重启失败：{0}。请手动重启远程桌面服务后重试。"),
@@ -516,7 +479,6 @@ internal static class Strings
         Pair("Fix.Termsrv.SfcRepaired", "已修复受损文件"),
         Pair("Fix.Termsrv.SfcCouldNotRepair", "存在无法修复的项"),
 
-        // ---- 第二组修复：termsrv.dll 就地修复（sfc /scanfile）与兜底扫描 ----
         Pair("Fix.Termsrv.ScanfileRepaired", "已就地修复 termsrv.dll（{0}），无需重启。"),
         Pair("Fix.Termsrv.ScanfileDeferred", "{0}，请稍后重新检测（修复可能仍在后台进行）。"),
         Pair("Fix.Termsrv.ScanfileStopFailed", "就地修复时无法停止远程桌面服务（{0}）。"),
@@ -530,7 +492,6 @@ internal static class Strings
         Pair("Fix.Termsrv.ScannowAlreadyRunning", "已经有一个 sfc 正在运行，本次没有再启动。等它结束后重新检测即可。"),
         Pair("Fix.Termsrv.ScannowLaunchFailed", "无法自动启动 sfc /scannow，请以管理员身份打开命令行，手动执行 sfc /scannow。"),
 
-        // ---- 第二组修复的确认提示 ----
         Pair("Diag.FixHint.DllType", "这会把 ServiceDll 按 REG_EXPAND_SZ 写回原生 termsrv.dll，并重启远程桌面服务。重启会断开当前的远程桌面连接（包括正在用的桌面分身）。"),
         Pair("Diag.FixHint.ServiceKey", "这会把 TermService 的 ImagePath、ObjectName 恢复为系统默认，并把缺失的依赖（RPCSS、StateRepository）追加进去，然后重启服务。重启会断开当前的远程桌面连接。"),
         Pair("Diag.FixHint.RdpSecurity", "这只会把低于系统默认的安全参数补回默认值，已经加固成更高值的保持不动。改动在远程桌面服务下次启动时生效，不重启服务。"),
@@ -538,16 +499,8 @@ internal static class Strings
 
     ];
 
-    /// <summary>
-    /// 内置文字条数。
-    /// </summary>
     public static int Count => All.Count;
 
-    /// <summary>
-    /// 查内置中文原文。
-    /// </summary>
-    /// <param name="key">键。</param>
-    /// <param name="text">原文。</param>
     public static bool TryGet(string key, out string text)
     {
         foreach (var entry in All)

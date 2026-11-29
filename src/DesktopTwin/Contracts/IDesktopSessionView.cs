@@ -4,7 +4,6 @@ using DesktopTwin.Models;
 
 namespace DesktopTwin.Contracts;
 
-/// <summary>UI-thread port for the owned desktop view; no WPF or ActiveX types cross this boundary.</summary>
 internal interface IDesktopSessionView
 {
     bool IsVisible { get; }
@@ -18,13 +17,11 @@ internal interface IDesktopSessionView
     void Close();
 }
 
-/// <summary>Commands and evidence used by session orchestration, independent of the native control.</summary>
 internal interface IRdpSessionClient
 {
     int ConnectedState { get; }
     ChildSessionConnectionFailedEventArgs? LastConnectionDiagnostic { get; }
     event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
-    /// <summary>Reports native connection transitions, including normal disconnection, on the UI thread.</summary>
     event EventHandler? ConnectionStateChanged;
     event EventHandler? LoginCompleted;
     void SetSmartSizing(bool enabled);

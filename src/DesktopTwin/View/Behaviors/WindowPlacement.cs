@@ -5,7 +5,6 @@ using System.Linq;
 
 namespace DesktopTwin.View.Behaviors;
 
-/// <summary>在物理像素坐标中恢复窗口，保留完整标题栏和可拖动区域。</summary>
 internal static class WindowPlacement
 {
     internal static Rectangle Constrain(Rectangle bounds, IReadOnlyList<Rectangle> workAreas,
@@ -19,7 +18,6 @@ internal static class WindowPlacement
             Rectangle.Intersect(caption, area) is var visible
             && visible.Height >= captionHeight && visible.Width >= captionWidth)) return bounds;
 
-        // 优先选择窗口实际覆盖最多的屏幕；完全离屏时选择最近的工作区。
         var target = workAreas.OrderByDescending(area =>
                 (long)Rectangle.Intersect(bounds, area).Width * Rectangle.Intersect(bounds, area).Height)
             .ThenBy(area => DistanceSquared(bounds.Location, area)).First();

@@ -4,7 +4,6 @@ using System.Runtime.ExceptionServices;
 
 namespace DesktopTwin.Input
 {
-    /// <summary>Owns only injected transitions; a revoked lease releases them exactly once.</summary>
     internal sealed class InputLease
     {
         private readonly Action<InputPacket> _inject;
@@ -53,7 +52,6 @@ namespace DesktopTwin.Input
         }
         private void Release(HashSet<int> held, InputOperation operation)
         {
-            // Attempt every release even if one fails. Retain failures for a subsequent cleanup.
             if (held.Count == 0) return;
             var failures = new List<ExceptionDispatchInfo>();
             foreach (var value in new List<int>(held))

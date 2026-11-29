@@ -5,7 +5,6 @@ using DesktopTwin.Input;
 
 namespace DesktopTwin.Services;
 
-/// <summary>One serialized exchange owner prefers queued input replies over redundant status heartbeats.</summary>
 internal sealed class RelativeInputPump(RelativeInputTransport transport, InputPacketQueue queue, InputWakeSignal signal,
     Func<long> leaseUntil, Func<bool> takeStatusRequest, Action<RelativeInputStatus> publish,
     Func<long>? milliseconds = null)
@@ -21,8 +20,6 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
         var exchangedAt = _now();
         while (!stop.IsCancellationRequested)
         {
-            // Every producer publishes durable state before Set. Clear first, then recheck all state;
-            // a racing producer either becomes visible below or leaves a new token for WaitAsync.
             signal.ClearPending();
             var allowed = _now() < leaseUntil();
             var requested = takeStatusRequest();
@@ -32,8 +29,6 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             {
                 publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, 0), sessionId).ConfigureAwait(false));
                 armed = false;
-                // A revocation arriving during this reply remains pending. Never acknowledge
-                // a newer version on behalf of a reset that was already in flight.
                 acknowledgedRevocation = revocation;
                 exchangedAt = _now();
                 continue;
@@ -46,8 +41,6 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
                 exchanged = true;
             }
             if (queue.RevocationVersion != acknowledgedRevocation) continue;
-            // Keep transitions in the queue throughout authorization IO, so a revocation can
-            // invalidate them even if a new grant arrives before the old reply completes.
             if (!armed)
             {
                 if (_now() < leaseUntil()) continue;
@@ -66,10 +59,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
                         exchanged = true;
                         break;
                     }
-                    // A request published before this write is fulfilled by this packet's fresh reply.
-                    // Requests arriving during the exchange remain pending for the next turn.
                     takeStatusRequest();
-                    // A packet already removed before revocation belongs to the old lease.
                     if (queue.RevocationVersion != acknowledgedRevocation) break;
                     publish(await transport.ExchangeAsync(packet, sessionId).ConfigureAwait(false));
                     exchangedAt = _now();
@@ -83,8 +73,6 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
                 exchangedAt = _now();
                 exchanged = true;
             }
-            // Every new request, queue transition, revocation and shutdown leaves a wake token.
-            // Wait directly after IO; a forced empty pass only repeats the same state inspection.
             if (stop.IsCancellationRequested) break;
             var wait = armed ? (int)Math.Clamp(HeartbeatMilliseconds - (_now() - exchangedAt), 0, HeartbeatMilliseconds)
                 : Timeout.Infinite;

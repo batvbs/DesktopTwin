@@ -12,20 +12,11 @@ using System.Windows.Threading;
 using DesktopTwin.Services;
 using Wpf.Ui.Controls;
 
-// WPF-UI 也有一个 TextBlock，同时引入两个命名空间会歧义。这里明确用 WPF 原生的。
 using TextBlock = System.Windows.Controls.TextBlock;
 using DesktopTwin.Localization;
 
 namespace DesktopTwin.View;
 
-/// <summary>
-/// 诊断与修复面板。
-///
-/// 三档：警告（会挡住启动）/ 提示（不影响启动）/ 已解决（曾经出现、现在没了）。
-/// 可自动修复的问题右侧有「修复」按钮；点整行展开完整说明与手动步骤。
-///
-    /// 非模态；打开、重新激活、手动重检与完整性校验完成时后台刷新。
-/// </summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "The Closed handler disposes the refresh operation and removes event subscriptions.")]
 internal sealed class DiagnosticsWindow : FluentWindow
 {
@@ -38,16 +29,12 @@ internal sealed class DiagnosticsWindow : FluentWindow
     private readonly StackPanel _noticeSection;
     private readonly StackPanel _resolvedSection;
 
-    /// <summary>未触发的检查项，只在「全部检查项」视图里有内容。</summary>
     private readonly StackPanel _inactiveSection;
 
-    /// <summary>是否显示未触发的检查项。按 Shift 打开时为 true。</summary>
     private readonly bool _showAll;
 
-    /// <summary>最近一次渲染的结论，供「反馈问题」拼标题用。</summary>
     private IReadOnlyList<ChildSessionEnvironmentCheck.Issue> _lastIssues = [];
 
-    /// <summary>「启动失败」横幅：说明这次是被启动失败带进来的。</summary>
     private readonly StackPanel _startupBanner;
     private readonly TextBlock _statusText;
     private readonly AsyncSnapshotRefresh<DiagnosticSnapshot> _refresh;
@@ -55,33 +42,18 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private readonly DiagnosticIssueHistory _history = new();
 
-    /// <summary>当前处于展开状态的行（按问题标识）。刷新重建时按它恢复。</summary>
     private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
 
-    /// <summary>上一次渲染的内容签名。内容没变就不重建，避免每 2 秒把展开的行折回去。</summary>
     private string? _renderedSignature;
 
     private bool _fixInProgress;
     private bool _closed;
 
-    /// <summary>
-    /// 创建面板。
-    /// </summary>
     public DiagnosticsWindow()
         : this(showAll: false)
     {
     }
 
-    /// <summary>
-    /// 创建面板。
-    /// </summary>
-    /// <param name="showAll">
-    /// true 时额外列出当前没有触发的检查项。用于核对文案（含翻译），
-    /// 由「按住 Shift 打开诊断与修复」触发。
-    /// </param>
-    /// <param name="startupFailure">
-    /// true 时在顶部显示「启动失败」横幅——面板是被启动失败带出来的，而不是用户主动打开的。
-    /// </param>
     public DiagnosticsWindow(bool showAll, bool startupFailure = false)
     {
         _showAll = showAll;
@@ -102,7 +74,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         _resolvedSection = CreateSection();
         _inactiveSection = CreateSection();
 
-        // 「启动失败」时才显示的一行标题：说明这次不是用户主动打开的面板。
         _startupBanner = new StackPanel
         {
             Margin = new Thickness(0, 0, 0, 12),
@@ -134,7 +105,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         Loaded += (_, _) => Refresh();
         Activated += (_, _) => Refresh();
 
-        // Esc 关闭：这是个非模态面板，用户随手按 Esc 走人才符合直觉。
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
@@ -152,15 +122,8 @@ internal sealed class DiagnosticsWindow : FluentWindow
         };
     }
 
-    /// <summary>
-    /// 让面板刷新一次。修复完成后由调用方触发。
-    /// </summary>
     internal void RefreshNow() => Refresh();
 
-    /// <summary>
-    /// 把已打开的面板标成「启动失败」：显示顶部横幅并置前。
-    /// 用户先手动打开过面板、随后点启动被拒时会走到这里。
-    /// </summary>
     internal void MarkStartupFailure()
     {
         _startupBanner.Visibility = Visibility.Visible;
@@ -255,8 +218,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
             MinWidth = 92,
             Margin = new Thickness(0, 0, 8, 0)
         };
-        // 用户主动点「重新检测」：缓存一律作废。否则 termsrv.dll 的 5 分钟结论会让
-        // 用户在别处修好的文件仍显示旧警告，还带一个点了也修不动的「修复」按钮。
         refreshButton.Click += (_, _) =>
         {
             _invalidateScan = true;
@@ -302,9 +263,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private static StackPanel CreateSection() => new();
 
-    /// <summary>
-    /// 重新检测并重建列表。
-    /// </summary>
     private void Refresh()
     {
         if (!_closed && !_fixInProgress) _ = _refresh.RequestAsync();
@@ -353,7 +311,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         var noticeCount = 0;
         var inactiveCount = 0;
 
-        // 先只统计，不急着动界面。
         foreach (var issue in issues)
         {
             switch (issue.IssueSeverity)
@@ -432,9 +389,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         UpdateStatus(warningCount, noticeCount, inactiveCount);
     }
 
-    /// <summary>
-    /// 刷新底部状态栏。计数变了但列表没变时也要更新，所以单独拆出来。
-    /// </summary>
     private void UpdateStatus(int warningCount, int noticeCount, int inactiveCount)
     {
         if (_fixInProgress)
@@ -449,12 +403,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
                 : Locale.Format("Diag.Status.Summary", warningCount, noticeCount);
     }
 
-    /// <summary>
-    /// 当前这一屏的内容签名。用它判断「和上次渲染的一样吗」。
-    ///
-    /// 刻意把文案也纳入签名：换了语言文件、或者某一项的当前值变了（未触发项会显示当前值），
-    /// 都要重建，否则界面会停在旧文字上。
-    /// </summary>
     private string BuildRenderSignature(IReadOnlyList<ChildSessionEnvironmentCheck.Issue> issues)
     {
         var builder = new System.Text.StringBuilder();
@@ -471,7 +419,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
                 .Append(issue.Detail);
         }
 
-        // 已解决区只显示标题，按标识排序保证顺序稳定。
         var resolved = new List<string>(_history.ResolvedIds);
         resolved.Sort(StringComparer.Ordinal);
         foreach (var id in resolved)
@@ -493,9 +440,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         Margin = new Thickness(2, 2, 2, 6)
     };
 
-    /// <summary>
-    /// 一行问题：标题 + 简述，点开显示完整说明，右侧是修复按钮。
-    /// </summary>
     private Border BuildRow(ChildSessionEnvironmentCheck.Issue issue, bool isResolved)
     {
         var accent = issue.IssueSeverity == ChildSessionEnvironmentCheck.Severity.Warning
@@ -511,7 +455,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
             LineHeight = 19,
             Margin = new Thickness(0, 8, 0, 0),
 
-            // 展开状态存在 _expanded 里：列表重建（例如环境真的变了）之后仍然展开。
             Visibility = _expanded.Contains(issue.Id) ? Visibility.Visible : Visibility.Collapsed
         };
 
@@ -612,12 +555,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         };
     }
 
-    /// <summary>
-    /// 执行一键修复。
-    ///
-    /// 改系统设置前必须让用户确认——尤其是「打开远程桌面」和「还原 TermService」这两项，
-    /// 它们会改变安全边界或让另一个功能失效。
-    /// </summary>
     private async Task RunFixAsync(ChildSessionEnvironmentCheck.Issue issue, Wpf.Ui.Controls.Button button)
     {
         if (_fixInProgress)
@@ -713,13 +650,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         }
     }
 
-    /// <summary>
-    /// 打开 GitHub 的新建 Issue 页面，并顺手把环境快照放进剪贴板。
-    ///
-    /// 仓库用的是 issue form（带表单字段的 yml 模板），正文没法用 URL 预填，
-    /// 所以这里只预填标题；用户到了页面把快照粘进「环境信息」一栏即可。
-    /// 先复制再开页面：万一浏览器没起来，剪贴板里至少还有能贴的内容。
-    /// </summary>
     private void OpenFeedbackPage()
     {
         var copied = true;
@@ -730,7 +660,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         catch (Exception exception) when (exception is System.Runtime.InteropServices.ExternalException
                                               or InvalidOperationException)
         {
-            // 剪贴板被别的程序占着不算致命：页面照样打开，用户还能从菜单里再复制一次。
             copied = false;
             AppLog.Warn("复制环境信息失败，继续打开反馈页面。", exception);
         }
@@ -756,9 +685,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         }
     }
 
-    /// <summary>
-    /// 反馈标题里带的问题名：优先取当前触发的警告，没有就用提示，都没有就写启动失败。
-    /// </summary>
     private string BuildFeedbackTitle()
     {
         string? firstNotice = null;

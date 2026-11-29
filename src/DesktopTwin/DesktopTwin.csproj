@@ -4,7 +4,6 @@
 		<OutputType>WinExe</OutputType>
 		<TargetFramework>net10.0-windows</TargetFramework>
 		<RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-		<!-- Keep single-file analyzer dependencies identical during restore and publish. -->
 		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
 		<RootNamespace>DesktopTwin</RootNamespace>
 		<AssemblyName>DesktopTwin</AssemblyName>
@@ -14,9 +13,7 @@
 		<LangVersion>14.0</LangVersion>
 		<ImplicitUsings>disable</ImplicitUsings>
 		<ApplicationManifest>app.manifest</ApplicationManifest>
-		<!-- 图标取自系统远程桌面客户端，由 build/make-icon.ps1 原样重打包（多尺寸、零缩放） -->
 		<ApplicationIcon>Assets\DesktopTwin.ico</ApplicationIcon>
-		<!-- WPF 的 DPI 感知由 app.manifest 声明；WinForms 的 WFO0003 分析器不适用于本项目的混合场景 -->
 		<NoWarn>$(NoWarn);WFO0003</NoWarn>
 		<Version>0.4.1</Version>
 		<Product>DesktopTwin 桌面分身</Product>
@@ -35,12 +32,10 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- 同时作为 WPF 资源嵌入：窗口图标与托盘图标从这里读，避免依赖 exe 的 Win32 图标资源 -->
 		<Resource Include="Assets\DesktopTwin.ico" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- 让测试能直接调用 internal 的安全守卫，而不必把它们提升成公共 API -->
 		<InternalsVisibleTo Include="DesktopTwin.Tests" />
 		<InternalsVisibleTo Include="DesktopTwin.NativeSmoke" />
 		<Compile Include="..\Shared\SessionLaunchProtocol.cs" Link="Launching\SessionLaunchProtocol.cs" />
@@ -49,7 +44,6 @@
 		<Compile Include="..\Shared\InputLease.cs" Link="Input\InputLease.cs" />
 	</ItemGroup>
 
-	<!-- The pinned SDK compiles Framework-compatible companions; unchanged inputs do no work. -->
 	<Target Name="PrepareSessionPrograms">
 		<PropertyGroup>
 			<SessionFrameworkDirectory>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</SessionFrameworkDirectory>

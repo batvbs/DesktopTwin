@@ -4,8 +4,6 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <!-- 关键：启动代理必须以普通权限运行。主程序是 requireAdministrator，
-             在分身里会被 UAC 拦下（错误 740）；启动代理自己的清单必须是 asInvoker。 -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>

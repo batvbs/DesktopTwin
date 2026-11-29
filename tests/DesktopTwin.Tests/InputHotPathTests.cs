@@ -16,7 +16,7 @@ public sealed class InputHotPathTests
         Assert.NotEqual(old, current);
         Assert.True(queue.TryAdd(new(InputOperation.Move, 7, 9)));
         Assert.False(queue.TryTake(old, out _));
-        queue.Clear(old); // An old expiry cannot discard input from the regrant.
+        queue.Clear(old);
         Assert.True(queue.TryTake(current, out var fresh));
         Assert.Equal((InputOperation.Move, 7, 9), (fresh.Operation, fresh.X, fresh.Y));
         Assert.True(queue.TryAdd(new(InputOperation.Key, 1, 1)));
@@ -53,7 +53,7 @@ public sealed class InputHotPathTests
         for (var i = 0; i < 90; i++) { Assert.True(queue.TryTake(out var packet)); Assert.Equal(1 + i, packet.X); }
         for (var i = 0; i < 117; i++) Assert.True(queue.TryAdd(new(InputOperation.Button, 1 + i % 5, i % 2)));
         Assert.True(queue.TryAdd(new(InputOperation.Move, 10, -10)));
-        Assert.True(queue.TryAdd(new(InputOperation.Move, 20, 10))); // Full ring can still merge its final move.
+        Assert.True(queue.TryAdd(new(InputOperation.Move, 20, 10)));
         Assert.False(queue.TryAdd(new(InputOperation.Key, 1, 0)));
         for (var i = 90; i < 100; i++) { Assert.True(queue.TryTake(out var packet)); Assert.Equal(1 + i, packet.X); }
         for (var i = 0; i < 117; i++)

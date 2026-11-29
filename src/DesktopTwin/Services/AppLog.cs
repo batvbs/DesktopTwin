@@ -5,40 +5,24 @@ using System.Text;
 
 namespace DesktopTwin.Services;
 
-/// <summary>
-/// 极简文件日志。桌面分身出问题时，用户几乎只能依赖日志定位原因，
-/// 因此这里保证：线程安全、单文件按天滚动、写失败不影响主流程。
-/// </summary>
 public static class AppLog
 {
     private const int RetainedDays = 14;
     private static readonly object SyncRoot = new();
     private static string? _logDirectory;
 
-    /// <summary>
-    /// 日志目录，默认 <c>%AppData%\DesktopTwin\logs</c>。
-    /// </summary>
     public static string LogDirectory => _logDirectory ??= EnsureDirectory();
 
-    /// <summary>
-    /// 写入一条信息级日志。
-    /// </summary>
     public static void Info(string message)
     {
         Write("INFO ", message, exception: null);
     }
 
-    /// <summary>
-    /// 写入一条警告级日志。
-    /// </summary>
     public static void Warn(string message, Exception? exception = null)
     {
         Write("WARN ", message, exception);
     }
 
-    /// <summary>
-    /// 写入一条错误级日志。
-    /// </summary>
     public static void Error(string message, Exception? exception = null)
     {
         Write("ERROR", message, exception);
@@ -73,7 +57,6 @@ public static class AppLog
         catch (Exception writeException) when (writeException is IOException
                                                    or UnauthorizedAccessException)
         {
-            // 日志写不进去不应影响功能，直接放弃这一条。
         }
     }
 
@@ -111,7 +94,6 @@ public static class AppLog
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                // 清理失败可以忽略。
             }
         }
     }

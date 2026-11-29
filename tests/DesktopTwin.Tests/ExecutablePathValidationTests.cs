@@ -4,12 +4,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>
-/// 目标程序路径校验的测试。
-///
-/// 这一层是唯一不需要管理员权限、也不需要第二会话就能验证的安全边界，
-/// 因此把它覆盖得细一些：放行了不该放行的路径，等于给提权启动开了后门。
-/// </summary>
 public sealed class ExecutablePathValidationTests
 {
     [Fact]

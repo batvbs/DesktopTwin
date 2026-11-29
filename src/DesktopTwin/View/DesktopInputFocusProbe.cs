@@ -8,7 +8,6 @@ using DesktopTwin.Interop;
 
 namespace DesktopTwin.View;
 
-/// <summary>Opt-in diagnostic focus loss using only an owned, temporary window.</summary>
 internal static class DesktopInputFocusProbe
 {
     internal static async Task<object> RunAsync(MainWindow window, Func<object> capture, CancellationToken cancellationToken)

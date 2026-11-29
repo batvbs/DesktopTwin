@@ -13,23 +13,8 @@ using Microsoft.Win32;
 
 namespace DesktopTwin.Services;
 
-/// <summary>
-/// 环境修复的第二组：处理 RDP 破解工具留下的残渣，以及 termsrv.dll 本体被改的情况。
-///
-/// 与主实现一致的三条约束：改前备份、改后回读、重启服务前检查有没有活动会话。
-/// 额外两条针对本组的约束：
-/// 4. 依赖服务只**追加**不覆盖（整键覆盖的还原脚本就是在这里把 Win11 的 StateRepository 冲掉的）；
-/// 5. 安全参数只**补到默认**，绝不下调（已经加固到 3/4 的保持原样）。
-/// </summary>
 public static partial class EnvironmentFixer
 {
-    /// <summary>
-    /// 把 ServiceDll 写回「原生路径 + REG_EXPAND_SZ」。
-    ///
-    /// 与 rdp-wrapper 的区别：那边是**路径被换成第三方 DLL**，这里是**值本身写坏了**
-    /// （缺失，或类型被写成 REG_SZ）。后者的症状更隐蔽——服务起不来，
-    /// 但 DLL 名字看起来完全正常。
-    /// </summary>
     private static Result FixServiceDllType(CancellationToken cancellationToken)
     {
         var entry = ChildSessionEnvironmentCheck.GetServiceDllEntry();
@@ -58,7 +43,6 @@ public static partial class EnvironmentFixer
             return new Result(false, Locale.Get("Fix.DllType.StillWrong"));
         }
 
-        // 模块在服务启动时加载，改完必须重启服务才生效。
         var restart = RestartTermService(cancellationToken);
         if (!restart.Success)
         {
@@ -74,9 +58,6 @@ public static partial class EnvironmentFixer
         return new Result(true, message);
     }
 
-    /// <summary>
-    /// 恢复被整键覆盖的 TermService 服务键字段。
-    /// </summary>
     private static Result FixServiceKey(CancellationToken cancellationToken)
     {
         var deviations = ChildSessionEnvironmentCheck.GetServiceKeyDeviations();
@@ -137,9 +118,6 @@ public static partial class EnvironmentFixer
         return new Result(true, message);
     }
 
-    /// <summary>
-    /// 把被降低的 RDP 安全参数补回系统默认值。只补不降。
-    /// </summary>
     private static Result FixRdpSecurity()
     {
         var downgrades = ChildSessionEnvironmentCheck.GetRdpSecurityDowngrades();
@@ -168,22 +146,9 @@ public static partial class EnvironmentFixer
             return new Result(false, Locale.Format("Fix.RdpSecurity.PartialFailed", string.Join(", ", failures)));
         }
 
-        // 这几项在远程桌面服务下次启动时生效；这里刻意不重启服务，
-        // 免得为了一个安全参数的调整把用户正在用的分身打断。
         return new Result(true, Locale.Get("Fix.RdpSecurity.Restored"));
     }
 
-    /// <summary>
-    /// 修复被直接打过补丁（或丢失）的 termsrv.dll。
-    ///
-    /// 判定用 <c>sfc /verifyfile</c>（见 ChildSessionEnvironmentCheck.Termsrv.cs），
-    /// 所以修复也用同一把尺子验收：**复制完必须复核通过才算成功**，
-    /// 否则回滚原文件再交给 sfc —— 不能因为「看起来复制成功了」就宣布修好。
-    ///
-    /// 顺序：工具备份还原 → sfc /scanfile 就地修复 → sfc /scannow（独立窗口兜底）。
-    /// 前两步都在 TermService 停止的窗口里跑并当场复验：文件没被映射，sfc 能就地替换，
-    /// 修好了当场生效，不用重启。只有单文件都修不好时才退到完整扫描。
-    /// </summary>
     private static Result FixTermsrvDll(CancellationToken cancellationToken)
     {
         Result result;
@@ -193,24 +158,16 @@ public static partial class EnvironmentFixer
         }
         catch (Exception original)
         {
-            // 修复抛异常也要把服务拉回来，否则用户会剩一个停着的远程桌面服务。
             if (EnsureTermServiceRunning(out var recoveryError))
             {
                 throw;
             }
 
-            // 服务没能恢复：这条信息不能丢，否则调用方只看到最初的异常，
-            // 完全不知道远程桌面此刻是不可用的。
             throw new InvalidOperationException(
                 original.Message + Locale.Format("Fix.Termsrv.RestartFailed", recoveryError),
                 original);
         }
 
-        // 不管从哪条路径退出，服务都该在跑。
-        //
-        // 修复链路中途可能停过服务：停止超时后 TryStart 会失败（服务还在 STOP_PENDING，
-        // 启动请求直接被拒），接着退到 sfc 兜底，那边没人再拉它。结果是文件修好了、
-        // 远程桌面却连不上——所以恢复失败不能只写日志，必须反映到结论里。
         if (EnsureTermServiceRunning(out var restartError))
         {
             return result;
@@ -223,9 +180,6 @@ public static partial class EnvironmentFixer
 
     private static Result FixTermsrvDllCore(CancellationToken cancellationToken)
     {
-        // 走到这里就说明确认过文件被改：先把深扫义务记下来。
-        // 修复会把文件还原成「完好」，之后若靠扫描去重新发现，就再也发现不了，
-        // 而没删掉的开机任务会在下次开机把补丁写回去。
         ChildSessionEnvironmentCheck.MarkTamperingObserved();
 
         var state = ChildSessionEnvironmentCheck.GetTermsrvState();
@@ -237,8 +191,6 @@ public static partial class EnvironmentFixer
         var system32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
         var termsrvPath = Path.Combine(system32, "termsrv.dll");
 
-        // 1) 用工具自己的备份还原，但必须复核通过。
-        //    列表实时取：用户可能在上一轮检测之后才放入备份，用缓存里的旧列表会白白跳过它。
         string? stopFailure = null;
         foreach (var backupName in ChildSessionEnvironmentCheck.CollectBackupsNow())
         {
@@ -257,17 +209,12 @@ public static partial class EnvironmentFixer
                 return restore;
             }
 
-            // 服务停不下来时，换下一个备份也是同样的结局：DLL 还被映射着，复制必然失败。
-            // 跳出循环直接走 sfc，别把依赖服务来回停/启好几轮。
             if (restoreStopError is not null)
             {
                 break;
             }
         }
 
-        // 2) 用 sfc /scanfile 就地修：只校验这一个文件，几秒到几十秒。
-        //    关键是它跑在服务停止的窗口里——文件没被映射，修复能当场落地，
-        //    不像 /scannow 那样被占用、只能登记到重启后。
         cancellationToken.ThrowIfCancellationRequested();
 
         var scanfileRepair = TryRepairTermsrvWithSfcScanfile(
@@ -277,11 +224,6 @@ public static partial class EnvironmentFixer
             return scanfileRepair;
         }
 
-        // 3) 兜底：交回完整扫描，但不在本进程里等。
-        //    进度和结论还给 sfc 自己的控制台，我们既不用解析它的输出，
-        //    也不会因为超时去杀它——被杀会把替换登记成「重启后执行」，
-        //    用户下次开机被塞进「更新并重启」，比多等几分钟糟得多。
-        // 用户已经取消（或面板已关闭）就别再起一个几分钟的修复阶段。
         cancellationToken.ThrowIfCancellationRequested();
 
         var launch = LaunchSfcScannowInConsole(cancellationToken);
@@ -295,8 +237,6 @@ public static partial class EnvironmentFixer
 
         if (stopFailure is not null || scanfileStopError is not null)
         {
-            // 根因要跟着结论一起给用户看：只留在日志里，用户只会看到「sfc 跑过了还是不一致」。
-            // 两步分开说——备份停不下服务、就地修复却停下来了，这种情况不能混成一句「都没进行」。
             launchResult = launchResult with
             {
                 Message = (stopFailure is not null
@@ -312,9 +252,6 @@ public static partial class EnvironmentFixer
         return launchResult;
     }
 
-    /// <summary>
-    /// 用备份覆盖 termsrv.dll，覆盖后用 sfc 复核。复核不通过则回滚并返回 null，让调用方继续走 sfc。
-    /// </summary>
     private static Result? TryRestoreTermsrvFromBackup(
         string termsrvPath,
         string backupPath,
@@ -325,7 +262,6 @@ public static partial class EnvironmentFixer
 
         if (HasActiveNonConsoleSession())
         {
-            // 覆盖正在被服务使用的 DLL 要停服务；有活动会话时宁可不动。
             return new Result(false, Locale.Get("Fix.SessionsRunning"));
         }
 
@@ -342,12 +278,8 @@ public static partial class EnvironmentFixer
 
             if (!ServiceNativeMethods.TryStop("TermService", out var stopError))
             {
-                // TryStop 是「等状态收敛」，超时也会返回 false，可服务此刻可能已经停了。
-                // 再等一会儿：停稳了就照常用备份覆盖，不必白白退到耗时的 sfc。
                 if (!WaitForServiceStopped("TermService", TimeSpan.FromSeconds(15)))
                 {
-                    // 真停不下来：尽量把服务拉回来，别让用户剩下一个停着的远程桌面服务；
-                    // 同时把原因带出去——只写日志的话，用户最后只看得到「sfc 跑过了还是不一致」。
                     var restartNote = string.Empty;
                     if (!ServiceNativeMethods.TryStart("TermService", out var startError))
                     {
@@ -373,7 +305,6 @@ public static partial class EnvironmentFixer
                     Locale.Format("Fix.Termsrv.RestoredFromBackup", Path.GetFileName(backupPath), safetyCopy));
             }
 
-            // 这个备份不是原版：回滚，别把系统留在更糟的状态。
             if (File.Exists(safetyCopy))
             {
                 ServiceNativeMethods.TryStop("TermService", out _);
@@ -394,24 +325,11 @@ public static partial class EnvironmentFixer
         }
     }
 
-    /// <summary>
-    /// 等服务停下来。TryStop 是在等状态收敛，超时返回时服务可能还在停，
-    /// 这时候直接 TryStart 必然失败，得先等它真正停下。
-    /// </summary>
-    // SERVICE_STATUS.dwCurrentState
     private const int ServiceStoppedState = 1;
     private const int ServiceStartPendingState = 2;
     private const int ServiceStopPendingState = 3;
     private const int ServiceRunningState = 4;
 
-    /// <summary>
-    /// 确保 TermService 处于运行状态。
-    ///
-    /// 停服务超时后 <see cref="ServiceNativeMethods.TryStart"/> 往往也失败：服务还在
-    /// STOP_PENDING，启动请求会被直接拒绝。所以要先等它真正停下再启动；等不到就
-    /// 如实报告「未恢复」，不能再发一次注定失败的启动请求。
-    /// </summary>
-    /// <param name="error">未能恢复到运行状态时的原因。</param>
     private static bool EnsureTermServiceRunning(out string error)
     {
         error = string.Empty;
@@ -442,7 +360,6 @@ public static partial class EnvironmentFixer
                 return false;
             }
 
-            // START_PENDING / STOP_PENDING：继续等，这一秒里发启动请求一定被拒。
             Thread.Sleep(200);
         }
 
@@ -466,14 +383,6 @@ public static partial class EnvironmentFixer
         return ServiceNativeMethods.TryQueryState(serviceName, out var last) && last == ServiceStoppedState;
     }
 
-    /// <summary>
-    /// 在 TermService 停止的状态下用 <c>sfc /scanfile=</c> 就地修复 termsrv.dll。
-    ///
-    /// 相比 /scannow 的两点好处：
-    /// 1. 只校验一个文件，几秒到几十秒，用户不必等一次完整扫描；
-    /// 2. 服务停着，文件没被映射，sfc 可以当场替换，不必等到重启才生效。
-    /// </summary>
-    /// <returns>修好返回结果；没修好返回 null，由调用方交给兜底。</returns>
     private static Result? TryRepairTermsrvWithSfcScanfile(
         string termsrvPath,
         CancellationToken cancellationToken,
@@ -490,8 +399,6 @@ public static partial class EnvironmentFixer
 
         try
         {
-            // 标志位提前置位：TryStop 是在等状态收敛，等待超时会返回 false，
-            // 但服务此刻可能已经停了。跳过 TryStart 就等于把远程桌面关掉不还。
             termServiceStopped = true;
             if (!ServiceNativeMethods.TryStop("TermService", out var stopError)
                 && !WaitForServiceStopped("TermService", TimeSpan.FromSeconds(15)))
@@ -508,15 +415,11 @@ public static partial class EnvironmentFixer
 
             if (outcome.Deferred)
             {
-                // 已有 sfc 在跑，或者它超时了还在跑。这时候既不能杀，也不能再起一个
-                // /scannow 兜底——两个 sfc 同时改同一个文件，CBS 会互相打架。
                 return new Result(
                     false,
                     Locale.Format("Fix.Termsrv.ScanfileDeferred", outcome.Description));
             }
 
-            // 只认文件本身，不猜退出码：sfc 返回 0 既可能是「本来就一致」，
-            // 也可能是「修好了」，还可能是「登记了重启后修复」，三者分不开。
             var after = ChildSessionEnvironmentCheck.VerifyTermsrvNow();
             if (after.Exists && after.Verified && after.Intact)
             {
@@ -530,9 +433,6 @@ public static partial class EnvironmentFixer
         }
         finally
         {
-            // 修复没成功也要把服务拉回来：不能因为一次失败的修复让用户失去远程桌面。
-            // sfc 用事务性替换，不会留下写到一半的文件，所以这里不需要像回滚备份那样
-            // 担心重启服务会加载坏 DLL。
             if (termServiceStopped
                 && !ServiceNativeMethods.TryStart("TermService", out var startError))
             {
@@ -541,28 +441,12 @@ public static partial class EnvironmentFixer
         }
     }
 
-    /// <summary>
-    /// 单文件扫描的结果。
-    /// </summary>
-    /// <param name="ExitCode">sfc 退出码；没跑起来是 -1。</param>
-    /// <param name="Description">给用户看的一句话。</param>
-    /// <param name="Deferred">本次没有拿到结论：要么已有 sfc 在跑，要么它超时了还在跑。</param>
     private readonly record struct SfcOutcome(int ExitCode, string Description, bool Deferred = false);
 
-    /// <summary>
-    /// 运行 <c>sfc /scanfile=</c> 并等它结束。
-    ///
-    /// 两个「绝不」：
-    /// 1. <b>绝不杀进程</b> —— sfc 的修复被中断只会变成 pending，下次开机强制跑一遍；
-    /// 2. <b>绝不起第二个 sfc</b> —— 两个 sfc 同时改同一个文件，CBS 会互相打架。
-    ///    所以已有 sfc 在跑、或本次超时仍未结束时，返回 Deferred 让调用方收手。
-    /// </summary>
     private static SfcOutcome RunSfcScanfile(string path, CancellationToken cancellationToken)
     {
         var gate = ChildSessionEnvironmentCheck.SfcGate;
 
-        // 和后台校验共用一把闸：后台 verifyfile 只要几秒，等一会儿比撞车划算。
-        // 用带 token 的重载：用户取消时立刻退出，不必等闸、也不必白停一遍服务。
         if (!gate.Wait(TimeSpan.FromSeconds(30), cancellationToken))
         {
             return new SfcOutcome(-1, Locale.Get("Fix.Termsrv.ScanfileBusy"), Deferred: true);
@@ -572,8 +456,6 @@ public static partial class EnvironmentFixer
         Process? process = null;
         try
         {
-            // 闸只管本进程。用户自己开的 /scannow（或上一次留下的窗口）看不到闸，
-            // 这时候再起一个 /scanfile 就是两个 sfc 抢同一个文件——先查进程。
             if (IsSfcRunning())
             {
                 return new SfcOutcome(-1, Locale.Get("Fix.Termsrv.ScanfileBusy"), Deferred: true);
@@ -588,8 +470,6 @@ public static partial class EnvironmentFixer
                 return new SfcOutcome(-1, Locale.Get("Fix.Termsrv.SfcMissing"));
             }
 
-            // 不用 using：超时要把进程的所有权连同闸一起交给后台，
-            // 这里提前 Dispose 会让后台的 WaitForExit 失去句柄。
             process = Process.Start(new ProcessStartInfo
             {
                 FileName = sfc,
@@ -598,7 +478,6 @@ public static partial class EnvironmentFixer
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
 
-                // sfc 输出是 UTF-16LE。不设这一行读到的是夹了一堆 \0 的乱码。
                 StandardOutputEncoding = Encoding.Unicode
             });
 
@@ -607,7 +486,6 @@ public static partial class EnvironmentFixer
                 return new SfcOutcome(-1, Locale.Get("Fix.Termsrv.SfcFailed"));
             }
 
-            // 必须先挂上读再等退出：输出超过管道缓冲区时子进程会卡在写，双方一起等死。
             var outputTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
             var started = process;
 
@@ -616,9 +494,6 @@ public static partial class EnvironmentFixer
             {
                 if (DateTime.UtcNow > deadline)
                 {
-                    // 进程还活着，就让它跑完：这里既不能杀，也不能再起一个。
-                    // 闸也不能就地放——放了等于允许下一个 sfc 进来跟还活着的这个抢同一个文件。
-                    // 所有权交给后台，等它真正退出再放。
                     HandOverGateUntilExit(started, gate);
                     gateHandedOver = true;
                     process = null;
@@ -646,12 +521,6 @@ public static partial class EnvironmentFixer
         }
     }
 
-    /// <summary>
-    /// 把闸的所有权交给 sfc 进程：等它真正退出后才释放。
-    ///
-    /// 超时时进程还活着，就地释放等于允许第二个 sfc 进来改同一个文件 —— CBS 会互相打架，
-    /// 而我们要么拿不到结论、要么把文件改坏。挂在后台等待进程退出是唯一诚实的做法。
-    /// </summary>
     private static void HandOverGateUntilExit(Process process, SemaphoreSlim gate)
     {
         _ = Task.Run(() =>
@@ -673,11 +542,6 @@ public static partial class EnvironmentFixer
         });
     }
 
-    /// <summary>
-    /// 把 sfc 的中文输出压成一句能放进 UI 的话。
-    /// 匹配不到就退回退出码——文案随系统语言变，不能拿它当判定依据，
-    /// 判定一律看 <see cref="ChildSessionEnvironmentCheck.VerifyTermsrvNow"/> 的复验结果。
-    /// </summary>
     private static string DescribeSfcOutput(string output, int exitCode)
     {
         if (output.Contains("未找到任何完整性违规", StringComparison.Ordinal))
@@ -704,9 +568,6 @@ public static partial class EnvironmentFixer
         return Locale.Format("Fix.Termsrv.ScanfileExitCode", exitCode);
     }
 
-    /// <summary>
-    /// 兜底扫描的启动结果。
-    /// </summary>
     private enum SfcLaunch
     {
         Launched,
@@ -714,29 +575,13 @@ public static partial class EnvironmentFixer
         Failed
     }
 
-    /// <summary>
-    /// 弹出独立命令行窗口运行 <c>sfc /scannow</c>，把进度和结论交回给 sfc 自己。
-    ///
-    /// 刻意不等待、不重定向、不杀进程：
-    /// 1. 它是保底手段，跑几分钟很正常，把主程序卡在那儿没有意义；
-    /// 2. sfc 的修复无法真正中断——被杀掉只会把替换动作登记到下次开机，
-    ///    用户会被塞进「更新并关机/重启」，再运行 sfc 还会被要求先重启。
-    ///    与其冒险终止，不如让它自己跑完。
-    ///
-    /// 走到这里时 TermService 已经恢复运行，termsrv.dll 又处在被映射状态，
-    /// 所以这次扫描多半也是登记 pending、重启后才替换——这是预期行为，
-    /// 调用方会把「可能需要重启」写进给用户的话里。
-    /// </summary>
     private static SfcLaunch LaunchSfcScannowInConsole(CancellationToken cancellationToken)
     {
-        // 先确认本进程没有 sfc 在跑（后台 /verifyfile 可能正巧在复核）：
-        // 直接查进程会把「自己的校验」误判成「别人在扫」，从而白白跳过兜底修复。
         var gate = ChildSessionEnvironmentCheck.SfcGate;
 
         bool gateHeld;
         try
         {
-            // 用带 token 的重载：用户取消时不必在这里干等 30 秒再起一个几分钟的扫描。
             gateHeld = gate.Wait(TimeSpan.FromSeconds(30), cancellationToken);
         }
         catch (OperationCanceledException)
@@ -753,7 +598,6 @@ public static partial class EnvironmentFixer
                 return SfcLaunch.AlreadyRunning;
             }
 
-            // 持着闸还能看到 sfc 进程，那就是外部的（用户自己开的 /scannow 或上一次的窗口）。
             if (IsSfcRunning())
             {
                 AppLog.Info("已有 sfc 进程在运行，跳过兜底扫描。");
@@ -770,17 +614,6 @@ public static partial class EnvironmentFixer
                 return SfcLaunch.Failed;
             }
 
-            // 外层 cmd 用 start 显式开一个新控制台，内层 /k 让窗口留着不关，
-            // 用户能看到 sfc 的输出和最后结论。
-            // 不用 CreateNoWindow=false 直接起 cmd：父进程要是本来就有控制台
-            //（比如从终端启动的本程序），子进程会附到同一个窗口里，看起来像卡住了。
-            //
-            // 内层必须用绝对路径：cmd 对不带路径的命令是先查当前目录再查 PATH 的，
-            // 而这个进程从可写目录启动时，那里放一个同名 sfc.exe 就会被以管理员权限执行
-            //（CWE-426）。WorkingDirectory 一起钉到 System32 兜底。
-            //
-            // 两个 cmd 都加 /d：否则它们会执行 HKCU 下 Command Processor\AutoRun 里的命令，
-            // 而同用户权限的进程可以写那个键——提权执行的正是别人的命令（CWE-78）。
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
@@ -795,8 +628,6 @@ public static partial class EnvironmentFixer
                 return SfcLaunch.Failed;
             }
 
-            // 闸要跟着这次完整扫描走到结束再放：外层 cmd 立刻退出，真正的 /scannow
-            // 在另一个窗口里跑几分钟，中途放开会让后台 /verifyfile 撞进来。
             HandOverGateUntilScanCompletes(gate);
             handedOver = true;
 
@@ -819,28 +650,18 @@ public static partial class EnvironmentFixer
         }
     }
 
-    /// <summary>
-    /// 把闸交给后台，等这次完整扫描真正结束再释放。
-    ///
-    /// 外层 <c>cmd /c start</c> 启动后立刻退出，扫描本体在另一个进程里跑几分钟，
-    /// 而且从「cmd 起来」到「sfc.exe 出现在进程表」之间还有一小段间隔。
-    /// 期间放开闸，后台 <c>/verifyfile</c> 就会闯进来和扫描抢同一个文件：
-    /// 两个 sfc 争 CBS 的资源，校验结论也不可信。
-    /// </summary>
     private static void HandOverGateUntilScanCompletes(SemaphoreSlim gate)
     {
         _ = Task.Run(async () =>
         {
             try
             {
-                // 先等扫描进程真正出现，最多 10 秒（sfc 秒退或没起来就没什么可等的）。
                 var appearDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
                 while (DateTime.UtcNow < appearDeadline && !IsSfcRunning())
                 {
                     await Task.Delay(200).ConfigureAwait(false);
                 }
 
-                // 再等它退出。给个上限，避免异常情况下把闸永久占住。
                 var exitDeadline = DateTime.UtcNow + TimeSpan.FromMinutes(30);
                 while (DateTime.UtcNow < exitDeadline && IsSfcRunning())
                 {
@@ -854,19 +675,8 @@ public static partial class EnvironmentFixer
         });
     }
 
-    /// <summary>
-    /// 是否已经有 sfc 在跑（含用户自己开的、上次窗口留下的）。
-    ///
-    /// 按进程名查而不是查我们的闸：闸只管本进程。实现放在检查侧，
-    /// 校验路径也要用它，避免两处各写一份判断。
-    /// </summary>
     private static bool IsSfcRunning() => ChildSessionEnvironmentCheck.IsSfcProcessRunning();
 
-    // ---------------- 辅助 ----------------
-
-    /// <summary>
-    /// 追加缺失的服务依赖（RPCSS / StateRepository），保留本机已有的其它依赖。
-    /// </summary>
     private static bool TryAppendServiceDependencies(out string error)
     {
         error = string.Empty;
@@ -925,9 +735,6 @@ public static partial class EnvironmentFixer
         }
     }
 
-    /// <summary>
-    /// 把当前 ServiceDll 的状态（含类型）写进备份文件。
-    /// </summary>
     private static string? WriteServiceDllState(ChildSessionEnvironmentCheck.ServiceDllEntry entry)
     {
         try
@@ -949,9 +756,6 @@ public static partial class EnvironmentFixer
         }
     }
 
-    /// <summary>
-    /// 把服务键当前值导出成文本，便于手工回滚。
-    /// </summary>
     private static string? WriteServiceKeySnapshot(IReadOnlyList<ChildSessionEnvironmentCheck.ServiceKeyDeviation> deviations)
     {
         try

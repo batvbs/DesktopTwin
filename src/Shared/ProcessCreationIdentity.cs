@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 
 namespace DesktopTwin.Launching
 {
-    // Share the raw Windows FILETIME, without per-runtime/local-time DateTime conversions.
     internal static class ProcessCreationIdentity
     {
         internal static string ReadImagePath(int processId)

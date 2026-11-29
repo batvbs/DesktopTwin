@@ -4,14 +4,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>
-/// 环境检查里那些「纯判断」的测试。
-///
-/// 重点是 <see cref="ChildSessionEnvironmentCheck.IsServiceDllHijacked"/>：
-/// 旧实现只匹配 rdpwrap.dll，导致 superrdp.dll、RDPWrappers.dll 这些同样会劫持
-/// TermService 的补丁完全漏检——用户装的是「另一个版本」的补丁工具时，
-/// 程序会告诉他「环境正常」，然后连接一直失败。
-/// </summary>
 public sealed class EnvironmentCheckTests
 {
     [Fact]
@@ -71,7 +63,6 @@ public sealed class EnvironmentCheckTests
         try
         {
             await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            // 正在进行的完整扫描不能成为连接预检的隐式等待。
             var issues = await Task.Run(ChildSessionEnvironmentCheck.CollectForConnection)
                 .WaitAsync(TimeSpan.FromSeconds(3));
             Assert.DoesNotContain(issues, issue => issue.Id.StartsWith("rdp-tool-persistence",
@@ -125,7 +116,6 @@ public sealed class EnvironmentCheckTests
     [Fact]
     public void 空值表示读不到而不是被劫持()
     {
-        // 读不到 ServiceDll 时不该误报「被劫持」，那会把用户引到完全错误的方向。
         Assert.False(ChildSessionEnvironmentCheck.IsServiceDllHijacked(null));
         Assert.False(ChildSessionEnvironmentCheck.IsServiceDllHijacked(string.Empty));
         Assert.False(ChildSessionEnvironmentCheck.IsServiceDllHijacked("   "));
@@ -161,7 +151,6 @@ public sealed class EnvironmentCheckTests
     [Fact]
     public void 家庭版属于提示而不是阻塞()
     {
-        // 家庭版只是「不受支持」，实测多数仍可用，不能把它做成阻塞项。
         var issues = ChildSessionEnvironmentCheck.Collect();
         foreach (var issue in issues)
         {
@@ -180,7 +169,6 @@ public sealed class EnvironmentCheckTests
         var active = ChildSessionEnvironmentCheck.Collect();
         var all = ChildSessionEnvironmentCheck.CollectAll();
 
-        // 当前触发的条目必须原样出现在全量列表里（同一 id，且不是 Inactive）
         foreach (var issue in active)
         {
             var match = Assert.Single(all, x => x.Id == issue.Id);
@@ -188,7 +176,6 @@ public sealed class EnvironmentCheckTests
             Assert.Equal(issue.Title, match.Title);
         }
 
-        // 全量列表不能有重复 id
         var ids = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         foreach (var issue in all)
         {
@@ -210,7 +197,6 @@ public sealed class EnvironmentCheckTests
                 continue;
             }
 
-            // 没触发就没有可修的东西；给了按钮会被用户当成「这里有毛病」
             Assert.False(issue.CanAutoFix);
             Assert.Contains("未触发", issue.Summary);
             Assert.NotEmpty(issue.Detail);
@@ -220,8 +206,6 @@ public sealed class EnvironmentCheckTests
     [Fact]
     public void 未触发项不参与阻塞判定()
     {
-        // 未触发项一律不是阻塞项：IsBlocking 描述的是「触发时有多严重」，
-        // 没触发就不该让 HasBlockingIssue 变真，否则一切正常时也会拦下启动。
         var all = ChildSessionEnvironmentCheck.CollectAll();
         var inactive = new System.Collections.Generic.List<ChildSessionEnvironmentCheck.Issue>();
         foreach (var issue in all)
@@ -235,7 +219,6 @@ public sealed class EnvironmentCheckTests
             inactive.Add(issue);
         }
 
-        // 未触发项构成的列表（完整列表里去掉已触发项）不应被判为有阻塞
         Assert.False(ChildSessionEnvironmentCheck.HasBlockingIssue(inactive));
     }
 }

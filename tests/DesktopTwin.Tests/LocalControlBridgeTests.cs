@@ -100,7 +100,6 @@ public sealed class LocalControlBridgeTests
             using (var abandoned = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous))
             {
                 await abandoned.ConnectAsync(2000);
-                // End the connection halfway through its length prefix.
                 await abandoned.WriteAsync(new byte[] { 10, 0 });
             }
             using var response = await SendAsync(name, "{\"command\":\"state\"}");

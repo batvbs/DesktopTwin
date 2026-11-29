@@ -5,7 +5,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Protocol tests use an isolated peer and never authenticate, arm or inject into a desktop.</summary>
 public sealed class RelativeInputTransportTests
 {
     [Fact]
@@ -51,9 +50,8 @@ public sealed class RelativeInputTransportTests
             caller.Start();
             Assert.True(caller.Join(TimeSpan.FromSeconds(5)));
             var pending = Assert.IsAssignableFrom<Task<RelativeInputStatus>>(exchange);
-            // The caller exits before its pending reply arrives; no timeout or stop requested cancellation.
             await Task.WhenAny(request, pending);
-            if (pending.IsCompleted) await pending; // Surface an aborted write without waiting for an impossible request.
+            if (pending.IsCompleted) await pending;
             await request;
             var reply = Status(17, moves: round);
             await peer.WriteAsync(reply.AsMemory(0, 7));

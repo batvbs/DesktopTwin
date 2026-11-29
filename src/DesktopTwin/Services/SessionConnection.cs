@@ -7,13 +7,8 @@ using DesktopTwin.Models;
 
 namespace DesktopTwin.Services;
 
-/// <summary>The mutually exclusive phases of one bounded RDP connection operation.</summary>
 internal enum SessionConnectionPhase { Idle, Disconnecting, WaitingForRelease, Connecting, RetryDelay }
 
-/// <summary>
-/// Owns the sole reconnect queue, retry budget and deadline. All transitions run on the session dispatcher;
-/// timer callbacks carry a version so already queued callbacks cannot affect a replacement operation.
-/// </summary>
 internal sealed class SessionConnection(
     ISessionDispatcher dispatcher,
     TimeProvider timeProvider,
@@ -39,7 +34,6 @@ internal sealed class SessionConnection(
     internal event EventHandler<ChildSessionConnectionFailedEventArgs>? Failed;
     internal event Action<int, int, TimeSpan, bool>? Retrying;
 
-    /// <summary>Joins the operation, coalescing settings into the latest size and configuration.</summary>
     internal Task Start(bool reconnect, bool settingsChange = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -49,7 +43,6 @@ internal sealed class SessionConnection(
             {
                 _settingsChange = true;
                 _retry = 0;
-                // Waiting already uses the latest settings. An in-flight Connect used the old ones.
                 if (Phase == SessionConnectionPhase.Connecting) StartAttempt(reconnect: true);
             }
             return _completion?.Task ?? Task.CompletedTask;
@@ -108,12 +101,10 @@ internal sealed class SessionConnection(
     private void Connect()
     {
         Phase = SessionConnectionPhase.Connecting;
-        // Set the timer before entering COM: Connect can synchronously report login or failure.
         Schedule(AttemptTimeout, () => Fail(timeoutFailure(SessionConnectionPhase.Connecting, AttemptTimeout)));
         getClient().ConnectToChildSession(getSize());
     }
 
-    /// <summary>Accepts one failure per attempt; callbacks during teardown or backoff are ignored.</summary>
     internal void ReportFailure(ChildSessionConnectionFailedEventArgs error)
     {
         if (_disposed) return;
@@ -133,7 +124,6 @@ internal sealed class SessionConnection(
         Retrying?.Invoke(_retry, maximum, delay, _settingsChange);
     }
 
-    /// <summary>Only the currently connecting operation can publish login completion.</summary>
     internal bool CompleteLogin()
     {
         if (_disposed || Phase != SessionConnectionPhase.Connecting) return false;
@@ -147,13 +137,11 @@ internal sealed class SessionConnection(
     private void Fail(ChildSessionConnectionFailedEventArgs error)
     {
         Cancel();
-        // Disconnecting is best effort. A lost callback must not leave a live timed-out attempt.
         try { getClient().DisconnectSession(); }
         catch (Exception disconnectError) { AppLog.Warn("连接失败后断开 RDP 失败。", disconnectError); }
         Failed?.Invoke(this, error);
     }
 
-    /// <summary>Cancels intent and completes its waiters without cancelling native Windows cleanup.</summary>
     internal void Cancel()
     {
         CancelTimer();

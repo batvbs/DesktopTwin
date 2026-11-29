@@ -6,7 +6,6 @@ using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Exercises completed and genuinely suspended IO without allocating a task in the test peer.</summary>
 public sealed class RelativeInputAsyncTests
 {
     [Fact]
@@ -33,7 +32,6 @@ public sealed class RelativeInputAsyncTests
         for (var i = 0; i < 10000; i++) checksum += ExchangeOnce(transport, stream).SessionId;
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(170000, checksum);
-        // Debug intentionally emits a class state machine; production Release emits the pooled struct.
 #if !DEBUG
         Assert.Equal(0, allocated);
 #endif
@@ -71,8 +69,6 @@ public sealed class RelativeInputAsyncTests
             Assert.Equal(0, blocked.Reads);
         }
 
-        // Inspect the shared absolute budget directly; a 650 ms write delay leaves too little
-        // scheduling headroom on instrumented CI workers to guarantee that read even starts.
         using var delayed = new DelayedReplyStream(0, Timeout.Infinite);
         using var budgeted = new RelativeInputTransport(delayed, default);
         var deadlineField = Assert.IsAssignableFrom<FieldInfo>(typeof(RelativeInputTransport).GetField("_deadline", BindingFlags.Instance | BindingFlags.NonPublic));

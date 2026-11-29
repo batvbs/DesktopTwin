@@ -9,7 +9,6 @@ using DesktopTwinInputReceiver;
 
 namespace DesktopTwin.Tests;
 
-/// <summary>Real overlapped host IO; all payloads are test bytes and no input is injected.</summary>
 public sealed class InputPipeStreamTests
 {
     [Fact]
@@ -36,7 +35,7 @@ public sealed class InputPipeStreamTests
         var result = await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(36, result.Bytes);
         Assert.True(result.Inline);
-        Assert.True(server.CanRead); // The adapter borrows the caller's pipe.
+        Assert.True(server.CanRead);
     });
 
     [Fact]
@@ -233,7 +232,6 @@ public sealed class InputPipeStreamTests
         using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await Task.WhenAll(server.WaitForConnectionAsync(timeout.Token), client.ConnectAsync(timeout.Token));
-        // Production's transport hands off short-lived callers before issuing event-based native IO.
         await Task.Run(() => body(server, client));
     }
 }
