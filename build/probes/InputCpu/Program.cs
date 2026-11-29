@@ -14,7 +14,7 @@ internal sealed class InputCpuRun
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string[] _scenarios;
     private readonly string _commit, _output;
-    private readonly int _sampleMilliseconds, _roundCount;
+    private readonly int _sampleMilliseconds, _roundCount, _warmMilliseconds;
     private RelativeInputSession? _session;
     private Process? _receiver;
     private string? _receiverPath;
@@ -26,6 +26,7 @@ internal sealed class InputCpuRun
         _commit = args[1]; _output = args[2];
         _sampleMilliseconds = args.Length > 4 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 5000;
         _roundCount = args.Length > 5 ? int.Parse(args[5], CultureInfo.InvariantCulture) : 3;
+        _warmMilliseconds = args.Length > 6 ? int.Parse(args[6], CultureInfo.InvariantCulture) : 2000;
     }
 
     internal async Task RunAsync()
@@ -68,7 +69,7 @@ internal sealed class InputCpuRun
     private void Warm()
     {
         for (var i = 0; i < 1000; i++) RequestAndWait();
-        foreach (var scenario in _scenarios) { _scenario = scenario; Drive(2000); }
+        foreach (var scenario in _scenarios) { _scenario = scenario; Drive(_warmMilliseconds); }
         _session!.SetForegroundLease(false);
         _ = NativeVersion();
         Thread.Sleep(20000);
@@ -104,7 +105,8 @@ internal sealed class InputCpuRun
             logicalProcessors = Environment.ProcessorCount, hostProcessId = host.Id, receiverProcessId = _receiver!.Id,
             tieredCompilation = Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default",
             hostAssemblySha256 = Hash(typeof(RelativeInputSession).Assembly.Location), receiverSha256 = Hash(_receiverPath!),
-            warm = "1000 acknowledged queries, 2s each scenario, revoke, 20s quiet; 1.6s revoked between scenarios",
+            warmScenarioMilliseconds = _warmMilliseconds,
+            warm = "1000 acknowledged queries, timed scenario warm-up, revoke, 20s quiet; 1.6s revoked between scenarios",
             rounds, scope = "Production session and unwrapped Framework receiver. Same sleeping driver; no WPF/RDP/game/SendInput. CPU time/cycles, JIT, managed work and pending native IO are separate counters. JSON after all windows. Counts are not kernel wakes or Joules." };
         await File.WriteAllTextAsync(_output, JsonSerializer.Serialize(result, JsonOptions));
     }

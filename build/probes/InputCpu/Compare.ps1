@@ -29,7 +29,7 @@ try {
     $env:DOTNET_TieredCompilation = $null
     foreach ($taskVariant in @('candidate','baseline')) {
         Copy-Item -LiteralPath $taskAssemblies[$taskVariant] -Destination (Join-Path $taskProbe 'DesktopTwin.dll') -Force
-        dotnet $taskDriver active $taskCommits[$taskVariant] (Join-Path $taskOutput "default-$taskVariant.json") count 5000 3
+        dotnet $taskDriver active $taskCommits[$taskVariant] (Join-Path $taskOutput "default-$taskVariant.json") count 5000 3 10000
         if ($LASTEXITCODE -ne 0) { throw "Default probe failed: $taskVariant" }
     }
 }
