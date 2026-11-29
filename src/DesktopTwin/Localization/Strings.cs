@@ -345,8 +345,6 @@ internal static class Strings
         Pair("Notify.RelativeMouse.Requested", "游戏鼠标已启用。游戏隐藏光标时自动捕获；按住 Alt 操作菜单，Ctrl+Alt 释放鼠标，再点击画面恢复。"),
         Pair("Notify.RelativeMouse.ChannelFailed", "游戏鼠标暂不可用：{0}。普通桌面操作继续，关闭再开启该选项可重试。"),
         Pair("Notify.RelativeMouse.Disabled", "已关闭相对鼠标模式。"),
-        Pair("Notify.ResolutionMismatch.Title", "分辨率与屏幕不一致"),
-        Pair("Notify.ResolutionMismatch.Message", "桌面分身当前是 {0} × {1}，屏幕是 {2} × {3}。全屏下画面会被拉伸，内容可能模糊；建议在「控制中心 → 桌面分辨率」里改为 {2} × {3}。"),
         Pair("Startup.ElevatedLaunch.Message", "即将以管理员权限在桌面分身中启动：{0}{1}\n\n请确认这是你要运行的程序。"),
         Pair("Startup.ElevatedLaunch.Title", "确认以管理员权限启动"),
         Pair("Notify.TargetSelected.Title", "已选择目标程序"),

@@ -1,6 +1,5 @@
 using System;
 using System.ComponentModel;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Data;
@@ -11,7 +10,6 @@ using DesktopTwin.Interop;
 using DesktopTwin.Models;
 using Microsoft.Xaml.Behaviors;
 using DrawingRectangle = System.Drawing.Rectangle;
-using FormsScreen = System.Windows.Forms.Screen;
 
 namespace DesktopTwin.View.Behaviors;
 
@@ -196,7 +194,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
     private void ResizeWindow()
     {
         AttachWindow();
-        if (_window is null || _isApplyingPlacement)
+        if (_window is null || _isApplyingPlacement || _window.ResizeMode == ResizeMode.NoResize)
         {
             return;
         }
@@ -218,8 +216,9 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
 
     private void ResizeWindowCore()
     {
-        if (_window is null)
+        if (_window is null || _window.ResizeMode == ResizeMode.NoResize)
         {
+            _isApplyingPlacement = false;
             return;
         }
 
@@ -271,7 +270,8 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
 
     private void OnWindowLocationChanged(object? sender, EventArgs e)
     {
-        if (_isApplyingPlacement || _window?.WindowState != WindowState.Normal || _savePositionTimer is null)
+        if (_isApplyingPlacement || _window?.WindowState != WindowState.Normal
+            || _window.ResizeMode == ResizeMode.NoResize || _savePositionTimer is null)
         {
             return;
         }
@@ -314,6 +314,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
     {
         if (_isApplyingPlacement ||
             _window?.WindowState != WindowState.Normal ||
+            _window.ResizeMode == ResizeMode.NoResize ||
             !TryGetWindowBounds(out var bounds))
         {
             return;
@@ -325,7 +326,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
 
     private void RestoreWindowPosition(bool isSmallWindowMode)
     {
-        if (!TryGetWindowBounds(out var windowBounds))
+        if (_window?.ResizeMode == ResizeMode.NoResize || !TryGetWindowBounds(out var windowBounds))
         {
             return;
         }
@@ -387,8 +388,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
     private DrawingRectangle ConstrainBounds(DrawingRectangle bounds, bool fitWindow)
     {
         var dpi = _window is null ? 1 : VisualTreeHelper.GetDpi(_window).DpiScaleY;
-        return WindowPlacement.Constrain(bounds,
-            FormsScreen.AllScreens.Select(screen => screen.WorkingArea).ToArray(), fitWindow, dpi);
+        return WindowPlacement.ConstrainToScreens(bounds, fitWindow, dpi);
     }
 
     private void SchedulePositionCorrection(bool fitWindow)

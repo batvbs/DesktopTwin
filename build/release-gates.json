@@ -12,6 +12,13 @@
       "DesktopTwin.Tests.SettingsServiceTests.升级时恢复可读的自动分辨率且不再自动进入旧小窗"
     ]
   },
+  "VIEW003": {
+    "description": "Fullscreen shares display preferences, covers native monitor bounds and restores normal or small window placement without persisting fullscreen coordinates.",
+    "tests": [
+      "DesktopTwin.Tests.FullscreenWindowTests.FullscreenRoundTripsKeepPlacementAndUserDisplayPreferences",
+      "DesktopTwin.Tests.FullscreenWindowTests.SmallFullscreenRoundTripsKeepPlacementAndUserDisplayPreferences"
+    ]
+  },
   "CTRL001": {
     "description": "Local diagnostics are opt-in, accept only bounded actions and recover from rejected clients.",
     "tests": [

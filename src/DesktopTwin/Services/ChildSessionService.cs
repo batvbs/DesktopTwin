@@ -264,15 +264,12 @@ public sealed class ChildSessionService : IDisposable
         RefreshState(Locale.Get("Svc.Status.SentWinTab"));
     }
 
-    public void SetSmartSizing(bool enabled, bool persist = true)
+    public void SetSmartSizing(bool enabled)
     {
         ThrowIfDisposed();
         EnsureDesktopWindow().RdpHost.SetSmartSizing(enabled);
 
-        if (persist)
-        {
-            _settings.Update(s => s with { Session = s.Session with { SmartSizing = enabled } });
-        }
+        _settings.Update(s => s with { Session = s.Session with { SmartSizing = enabled } });
 
         RefreshState(enabled ? Locale.Get("Svc.Status.Adaptive") : Locale.Get("Svc.Status.OneToOne"));
     }
