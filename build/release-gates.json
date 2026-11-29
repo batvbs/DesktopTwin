@@ -326,6 +326,26 @@
       "DesktopTwin.Tests.EnvironmentCheckTests.ReadingTermsrvSnapshotDoesNotStartSystemVerification"
     ]
   },
+  "INPUT011": {
+    "description": "Foreground grants, heartbeat deadlines and wake timers share a high-resolution monotonic clock; buffered producer notifications avoid timeout scheduling, queued timer callbacks cannot wake idle or newer waits early, producer IO stays asynchronous, and lease expiry/disconnect release contracts remain enforced.",
+    "tests": [
+      "DesktopTwin.Tests.InputWakeSignalTests.BufferedNotificationsDoNotScheduleTimeoutWork",
+      "DesktopTwin.Tests.InputWakeSignalTests.QueuedTimeoutCannotWakeIdleOrCompleteANewerWaitEarly",
+      "DesktopTwin.Tests.InputWakeSignalTests.DisposalDrainsTheReaderAndIgnoresAnAlreadyQueuedTimeout",
+      "DesktopTwin.Tests.InputWakeSignalTests.ProducerSignalsNeverRunTheReaderOnTheProducerThread",
+      "DesktopTwin.Tests.InputWakeSignalTests.TimedWakeResumesOnItsWorkerAndCanDisposeInline",
+      "DesktopTwin.Tests.InputWakeSignalTests.PendingWakeResultsMustBeReadyAndConsumedBeforeReuse",
+      "DesktopTwin.Tests.InputWakeSignalTests.ProducerAndTimeoutRacesPreserveTheNextNotification",
+      "DesktopTwin.Tests.RelativeInputPumpTests.DefaultHeartbeatAndLeaseExpiryUseTheSignalsMonotonicClock",
+      "DesktopTwin.Tests.RelativeInputSessionTests.GrantsAndExpiryUseTheSameMonotonicClockAsThePump",
+      "DesktopTwin.Tests.InputWakeSignalTests.WarmBufferedPendingAndTimedWaitsDoNotAllocatePerNotification",
+      "DesktopTwin.Tests.RelativeInputReceiverTests.PassiveStatusRefreshDoesNotStartHeartbeatsAndCaptureRevocationReturnsToIdle",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.StaNativeWaitPreservesLeaseAndDisconnectRelease(termination: \"timeout\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.StaNativeWaitPreservesLeaseAndDisconnectRelease(termination: \"disconnect\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.ABlockedReplyStillTimesOutAndReleasesHeldInput",
+      "DesktopTwin.Tests.InputPipeStreamTests.PendingReadResumesOnItsCompletionWorkerAndCanDisposeInline"
+    ]
+  },
   "INPUT010": {
     "description": "Dedicated receiver IO waits directly on its private native completion event without managed synchronization-context waits; STA blocked reads/writes, lease expiry, truncated frames, EOF, cancellation/disposal draining and exactly-once held-input release remain enforced.",
     "tests": [

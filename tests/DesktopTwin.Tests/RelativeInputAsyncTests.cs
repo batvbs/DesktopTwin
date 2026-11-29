@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Threading.Tasks.Sources;
 using DesktopTwin.Input;
 using DesktopTwin.Services;
@@ -70,13 +71,24 @@ public sealed class RelativeInputAsyncTests
             Assert.Equal(0, blocked.Reads);
         }
 
-        using var delayed = new DelayedReplyStream(650, 650);
+        // Inspect the shared absolute budget directly; a 650 ms write delay leaves too little
+        // scheduling headroom on instrumented CI workers to guarantee that read even starts.
+        using var delayed = new DelayedReplyStream(0, Timeout.Infinite);
         using var budgeted = new RelativeInputTransport(delayed, default);
+        var deadlineField = Assert.IsAssignableFrom<FieldInfo>(typeof(RelativeInputTransport).GetField("_deadline", BindingFlags.Instance | BindingFlags.NonPublic));
+        var deadline = Assert.IsType<InputExchangeDeadline>(deadlineField.GetValue(budgeted));
+        var expiryField = Assert.IsAssignableFrom<FieldInfo>(typeof(InputExchangeDeadline).GetField("_expiresAt", BindingFlags.Instance | BindingFlags.NonPublic));
+        long writeDeadline = 0, readDeadline = 0;
+        delayed.Writing = () => writeDeadline = Assert.IsType<long>(expiryField.GetValue(deadline));
+        delayed.Reading = () => readDeadline = Assert.IsType<long>(expiryField.GetValue(deadline));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             budgeted.ExchangeAsync(new(InputOperation.Heartbeat), 17).AsTask());
         Assert.True(delayed.WriteCompleted);
         Assert.Equal(1, delayed.Reads);
         Assert.False(delayed.ReadCompleted);
+        Assert.True(writeDeadline > 0);
+        Assert.Equal(writeDeadline, readDeadline);
+        Assert.Equal(delayed.WriteToken, delayed.ReadToken);
     }
 
     private static RelativeInputStatus ExchangeOnce(RelativeInputTransport transport, ControlledReplyStream stream)
@@ -153,16 +165,22 @@ public sealed class RelativeInputAsyncTests
 
     private sealed class DelayedReplyStream(int writeDelay, int readDelay) : TestStream
     {
+        internal Action? Writing, Reading;
+        internal CancellationToken WriteToken, ReadToken;
         internal bool WriteCompleted { get; private set; }
         internal bool ReadCompleted { get; private set; }
         internal int Reads { get; private set; }
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            WriteToken = cancellationToken;
+            Writing?.Invoke();
             await Task.Delay(writeDelay, cancellationToken);
             WriteCompleted = true;
         }
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            ReadToken = cancellationToken;
+            Reading?.Invoke();
             Reads++;
             await Task.Delay(readDelay, cancellationToken);
             ReadCompleted = true;

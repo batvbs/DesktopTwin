@@ -100,6 +100,8 @@ UI 的连续采样只续租，授权改变才唤醒通道，不重复排队 Rese
 
 主端和 Framework 接收端共用小端固定帧编解码：请求 9 字节、状态 36 字节、握手 12 字节，协议版本仍为 1。接收端在复用缓冲中完整读取一帧，分段读取和 EOF 都显式处理；删除中间内存流、BinaryReader/BinaryWriter 包装及逐字段读取。主端直接等待传输并发布状态，不再为每次交换包一层异步方法。
 
+`InputWakeSignal` 持有同一 TimeProvider 的单调时间和复用计时器；授权发布者与收发循环从这里读取毫秒数，避免不同精度／起点造成心跳余量反复检查或授权期限错位。名义心跳间隔仍为 50 ms，UI 授权仍为 250 ms，接收端仍使用 1500 ms 看门狗。已有通知直接消费，生产者通知停用旧超时；计时回调在锁内检查当前截止，旧回调不唤醒空闲或提前完成较新的等待。单读者 ValueTask 源合并通知；生产者完成等待时仍异步排队，计时到期则直接在现有托管计时器工作线程上接续收发，省去 Channel 的第二次排队。结果消费一次后才能复用；发布结果前结束旧计时状态，允许续体内重新等待或释放。
+
 主端握手仍使用 BCL 管道；首次交换后，`RelativeInputTransport` 为已连接的异步管道创建 `InputPipeStream`，其他 Stream 继续沿用既有路径。适配器借用调用者的 SafePipeHandle 引用，固定钉住传输者自有的请求／回复数组，复用一块 OVERLAPPED、一个完成事件和一个 Windows 线程池等待对象。事件句柄低位抑制该操作的 IOCP 通知，避免在原有完成回调之后再排队续体；同步完成直接返回，挂起操作注册该完成事件并返回只消费一次的 ValueTask。原生等待回调完成状态后直接接续串行循环，输入通知仍禁止在生产者线程运行 IO。传输层仅把任意外部线程交接到托管线程池；事件式 IO 不能由随后退出的短生命周期线程发起。托管池线程和原生完成回调内直接继续，正常查询不逐次交接。
 
 每连接只为永久的传输取消令牌注册一次取消动作。停止／超时取消当前原生 IO，完成事件排空后才能复用或释放 OVERLAPPED 与钉住缓冲；尚未消费的结果也禁止下一次 IO。关闭可与完成竞态，只有一次完成者发布结果。原生回调在接续调用者之前解除等待关联，允许续体内关闭自身；它在发布结果后不再访问旧操作的原生存储。适配器释放等待、上下文、缓冲和借用引用，原管道仍由会话持有。会话收发循环退出时先释放适配器的借用引用，再关闭原管道；即使上层尚未显式 Dispose，会话失败也立即向对端呈现 EOF。相关依据：[IOCP 低位约定](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getqueuedcompletionstatus)、[SetThreadpoolWait](https://learn.microsoft.com/en-us/windows/win32/api/threadpoolapiset/nf-threadpoolapiset-setthreadpoolwait) 与 [等待回调排空](https://learn.microsoft.com/en-us/windows/win32/api/threadpoolapiset/nf-threadpoolapiset-waitforthreadpoolwaitcallbacks)。
