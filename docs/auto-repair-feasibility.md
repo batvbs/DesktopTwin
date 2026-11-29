@@ -9,11 +9,11 @@
 | `termservice-stopped` | 启动 TermService |
 | `termservice-disabled` | 改回手动启动类型并启动服务 |
 | `rdp-disabled` | 调整本机 RDP 开关，并按条件重启 TermService；策略值可能阻止修复 |
-| `rdp-wrapper` | 尝试还原原生 ServiceDll 配置，处理识别到的残留并重启服务 |
+| `rdp-wrapper` | 尝试还原原生 ServiceDll 配置并重启服务；启动项需人工核查 |
 | `hello-only` | 修改当前实现识别的 Hello 限制注册表值，按结果提示后续操作 |
 | `termservice-dll-type` | 修正 ServiceDll 值/类型 |
 | `termservice-key-broken` | 修正实现所列的服务键偏差 |
-| `rdp-tool-persistence` | 对命中的计划任务/Run 自启项尝试备份并删除 |
+| `rdp-tool-persistence` | 只读提示疑似计划任务/Run 自启项，不自动删除 |
 | `rdp-security-downgraded` | 把实现判定过低的 RDP-Tcp 参数补回目标值 |
 | `termsrv-dll-tampered` | 尝试备份恢复或 SFC 修复，并复核；可能转为独立扫描 |
 

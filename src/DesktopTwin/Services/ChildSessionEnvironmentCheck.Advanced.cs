@@ -61,7 +61,6 @@ public static partial class ChildSessionEnvironmentCheck
         "rdp_cnc",
         "rdp-cnc",
         "rdp-switch",
-        "autoupdate.bat",
         "rdpwrap.ini"
     ];
 
@@ -90,24 +89,7 @@ public static partial class ChildSessionEnvironmentCheck
     /// <summary>RDP-Tcp 里被降低的安全参数。</summary>
     internal sealed record RdpSecurityDowngrade(string Name, int Current, int Expect);
 
-    /// <summary>一处 RDP 破解工具的持久化项。</summary>
-    /// <param name="Kind">「task」或「run」。</param>
-    /// <param name="Target">显示用：任务全路径，或「注册表位置 → 值名」。</param>
-    /// <param name="Reason">命中的原因，给用户看。</param>
-    /// <param name="TaskPath">计划任务的全路径（Kind=task）。</param>
-    /// <param name="RegistryRoot">注册表根：HKLM / HKCU / HKU（Kind=run）。</param>
-    /// <param name="RegistryPath">注册表子键路径（Kind=run；HKU 时含 SID）。</param>
-    /// <param name="ValueName">值名（Kind=run）。</param>
-    internal sealed record ToolPersistenceHit(
-        string Kind,
-        string Target,
-        string Reason,
-        string TaskPath = "",
-        string RegistryRoot = "",
-        string RegistryPath = "",
-        string ValueName = "");
-
-    // ---------------- 对外数据（修复器要用） ----------------
+    internal sealed record ToolPersistenceHit(string Kind, string Target, string Reason);
 
     /// <summary>读 ServiceDll 值（含类型）。</summary>
     internal static ServiceDllEntry GetServiceDllEntry()
@@ -239,20 +221,12 @@ public static partial class ChildSessionEnvironmentCheck
     }
 
     /// <summary>
-    /// 扫描 RDP 破解工具留下的持久化项。
-    /// </summary>
-    internal static IReadOnlyList<ToolPersistenceHit> GetToolPersistenceHits()
-    {
-        return GetToolPersistenceHits(out _);
-    }
-
-    /// <summary>
     /// 取持久化命中，并把这一趟的扫描完整性一并带出。
     ///
     /// 用返回值而不是再读共享标记：缓存失效会把标记清掉，调用方据此判断就会
     /// 把「没扫全」当成「扫全了」。
     /// </summary>
-    internal static IReadOnlyList<ToolPersistenceHit> GetToolPersistenceHits(out bool scanIncomplete)
+    private static List<ToolPersistenceHit> GetToolPersistenceHits(out bool scanIncomplete)
     {
         // 先记下代际，再开始扫描：扫描期间别处可能发现新的篡改（代际会变），
         // 那种情况下这轮的「干净」结论已经过期。
@@ -266,13 +240,6 @@ public static partial class ChildSessionEnvironmentCheck
         var hits = new List<ToolPersistenceHit>(
             GetCachedTaskHits(deep, out var scannedNow, out var taskScanIncomplete));
         hits.AddRange(GetRunKeyHits(out var runIncomplete));
-
-        // 每轮都按这一趟的结果赋值。只在 true 时置位的话，某个 Run 位置读失败过一次
-        // 之后标记永远清不掉——目录后来恢复可读，界面还在说「扫描不完整」。
-        lock (ScanGate)
-        {
-            _runScanIncomplete = runIncomplete;
-        }
 
         ReleaseStickyDeepScanIfClean(
             hits,
@@ -308,15 +275,6 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    /// <summary>
-    /// 是否需要连 Microsoft 子树里的任务一起读内容。
-    ///
-    /// 判据是 termsrv.dll 被 sfc 判定为「与组件库不一致」：这类工具把补丁写回去的唯一
-    /// 手段就是开机任务，文件真被改过时才值得为它多读一千多个系统任务（面板每次打开
-    /// 都会跑一遍）。没被改过时深扫只是白等。
-    ///
-    /// 检测和修复共用这一个判断：修复前会重新取一次命中项，天然带上同样的深度。
-    /// </summary>
     private static bool ShouldDeepScanPersistence()
     {
         var state = GetTermsrvState();
@@ -407,7 +365,6 @@ public static partial class ChildSessionEnvironmentCheck
             _taskScanAt = DateTime.MinValue;
             _taskScanDeep = false;
             _taskScanIncomplete = false;
-            _runScanIncomplete = false;
         }
 
         // 用户点「重新检测」或修复完成时，termsrv.dll 的 5 分钟缓存也要作废：
@@ -492,16 +449,8 @@ public static partial class ChildSessionEnvironmentCheck
             CanAutoFix: true));
     }
 
-    /// <summary>
-    /// 发现 RDP 破解工具的持久化项（开机任务 / 自启项）。
-    /// </summary>
-    private static void CollectToolPersistenceIssue(List<Issue> issues)
+    internal static void CollectToolPersistenceIssue(List<Issue> issues, IReadOnlyList<ToolPersistenceHit> hits, bool scanIncomplete)
     {
-        var hits = GetToolPersistenceHits(out var scanIncomplete);
-
-        // 只要没扫全就单独报一条，不管有没有命中。
-        // 有命中时如果只在上面那条里说「部分路径被拒」，一旦清掉这几个命中，
-        // 没扫到的那部分就再也没有任何提示了。
         if (scanIncomplete)
         {
             issues.Add(new Issue(
@@ -545,7 +494,7 @@ public static partial class ChildSessionEnvironmentCheck
             "rdp-tool-persistence",
             Locale.Get("Check.Persistence.Title"),
             Locale.Format(
-                IsTaskScanIncomplete()
+                scanIncomplete
                     ? "Check.Persistence.SummaryIncomplete"
                     : "Check.Persistence.Summary",
                 tasks,
@@ -553,7 +502,7 @@ public static partial class ChildSessionEnvironmentCheck
             Locale.Format("Check.Persistence.Detail", builder.ToString()),
             Severity.Notice,
             IsBlocking: false,
-            CanAutoFix: true));
+            CanAutoFix: false));
     }
 
     /// <summary>
@@ -674,7 +623,8 @@ public static partial class ChildSessionEnvironmentCheck
     /// </summary>
     /// <param name="all">结果列表。</param>
     /// <param name="active">当前已触发的问题（按 id）。</param>
-    private static void AppendAdvancedSpecs(List<Issue> all, Dictionary<string, Issue> active)
+    private static void AppendAdvancedSpecs(List<Issue> all, Dictionary<string, Issue> active,
+        IReadOnlyList<ToolPersistenceHit> persistence, bool scanIncomplete)
     {
         var dllEntry = GetServiceDllEntry();
         AddOrInactive(
@@ -698,12 +648,9 @@ public static partial class ChildSessionEnvironmentCheck
             deviations.Count == 0 ? Locale.Get("Check.None") : deviations.Count.ToString(CultureInfo.InvariantCulture),
             blocking: true);
 
-        var persistence = GetToolPersistenceHits();
-
         // 三种状态要分开，不能都用「没有发现持久化项」含糊过去：
         // 读不到目录（没提权）、扫了但有目录被拒（不完整）、扫全了确实没有。
         var scanReadable = IsTaskScanReadable();
-        var scanIncomplete = IsTaskScanIncomplete();
         var persistenceState = !scanReadable
             ? Locale.Get("Check.Persistence.Unreadable")
             : scanIncomplete
@@ -789,9 +736,6 @@ public static partial class ChildSessionEnvironmentCheck
     /// </summary>
     private static bool _taskScanIncomplete;
 
-    /// <summary>自启项（Run）扫描有没有位置读失败。和计划任务分开记，汇总时一起看。</summary>
-    private static bool _runScanIncomplete;
-
     /// <summary>当前缓存是不是深扫的结果（含 Microsoft 子树的任务内容）。</summary>
     private static bool _taskScanDeep;
 
@@ -840,17 +784,6 @@ public static partial class ChildSessionEnvironmentCheck
     }
 
     /// <summary>
-    /// 上一次计划任务扫描有没有目录被拒绝访问。先取命中项，标记才是这一轮的。
-    /// </summary>
-    internal static bool IsTaskScanIncomplete()
-    {
-        lock (ScanGate)
-        {
-            return _taskScanIncomplete || _runScanIncomplete;
-        }
-    }
-
-    /// <summary>
     /// 计划任务目录能不能读。非管理员时 <c>%SystemRoot%\System32\Tasks</c> 直接拒绝访问，
     /// 扫描会静默返回空——界面必须能把「没查」和「查了没有」分开。
     /// </summary>
@@ -874,7 +807,6 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    /// <summary>任务扫描结果缓存 30 秒：界面每 2 秒刷一次，不能每轮都读几百个 XML。</summary>
     private static readonly TimeSpan TaskScanTtl = TimeSpan.FromSeconds(30);
 
     /// <param name="scannedNow">
@@ -909,24 +841,6 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    /// <summary>
-    /// 扫描计划任务。
-    ///
-    /// 任务定义就是 <c>%SystemRoot%\System32\Tasks</c> 下的 XML 文件，直接读文件比解析
-    /// <c>schtasks</c> 的本地化输出可靠。命中规则两条：
-    /// 1. 任务名含关键词；
-    /// 2. 任务 XML 内容含关键词（覆盖「改名但还指向 autoupdate.bat」的情况）。
-    ///
-    /// 内容默认只读 Microsoft 子树以外的文件：系统自带任务有一千多个，
-    /// 全套读一遍会让每轮检测明显变慢。但 <paramref name="includeMicrosoftSubtree"/>
-    /// 为 true 时会一并读——只有 termsrv.dll 被确认篡改时才这么做，那时才值得为
-    /// 「藏在系统子树里的还原任务」付这个代价。
-    ///
-    /// 逐目录遍历而不是 <c>EnumerateFiles(AllDirectories)</c>：后者在第一个无权限的子目录上
-    /// 就整体抛出，后面的任务全部漏掉，外面也只看到一句「扫描失败」。
-    /// </summary>
-    /// <param name="includeMicrosoftSubtree">是否连系统子树的任务内容一起读（深扫）。</param>
-    /// <param name="incomplete">有目录被拒绝访问时置 true，调用方据此提示「扫描不完整」。</param>
     private static List<ToolPersistenceHit> ScanScheduledTasks(
         bool includeMicrosoftSubtree,
         out bool incomplete)
@@ -986,8 +900,7 @@ public static partial class ChildSessionEnvironmentCheck
                     hits.Add(new ToolPersistenceHit(
                         "task",
                         taskPath,
-                        Locale.Get("Check.Persistence.Reason.Name"),
-                        TaskPath: taskPath));
+                        Locale.Get("Check.Persistence.Reason.Name")));
                     continue;
                 }
 
@@ -1016,8 +929,7 @@ public static partial class ChildSessionEnvironmentCheck
                 hits.Add(new ToolPersistenceHit(
                     "task",
                     taskPath,
-                    Locale.Get("Check.Persistence.Reason.Content"),
-                    TaskPath: taskPath));
+                    Locale.Get("Check.Persistence.Reason.Content")));
             }
         }
 
@@ -1098,12 +1010,7 @@ public static partial class ChildSessionEnvironmentCheck
                     hits.Add(new ToolPersistenceHit(
                         "run",
                         $"{label}\\{path} → {name}",
-                        data,
-                        RegistryRoot: root == Registry.CurrentUser ? "HKCU"
-                            : root == Registry.Users ? "HKU"
-                            : "HKLM",
-                        RegistryPath: path,
-                        ValueName: name));
+                        data));
                 }
             }
             catch (Exception exception) when (exception is SecurityException
@@ -1146,7 +1053,7 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    private static bool ContainsKeyword(string text)
+    internal static bool ContainsKeyword(string text)
     {
         foreach (var keyword in ToolKeywords)
         {

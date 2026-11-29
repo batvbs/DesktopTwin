@@ -64,44 +64,6 @@ public sealed class SessionLifecycleTests
         Assert.Contains(accessDenied ? "denied" : "invalid", rig.Service.StatusText);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AutoLoginChangesDoNotRestartTeardownOrSuppressedRetry(bool retry)
-    {
-        using var rig = new SessionTestRig();
-        rig.AutoLogin.ReadEnabled = () => rig.Settings.Current.Automation.AutoLoginEnabled;
-        rig.Service.SetAutoLoginEnabled(true);
-        Assert.Equal(0, rig.AutoLogin.Starts);
-        var start = rig.Service.StartAsync();
-        Assert.Equal(1, rig.AutoLogin.Starts);
-        if (retry) rig.View.Client.Fail();
-        else
-        {
-            rig.View.Client.DisconnectImmediately = false;
-            rig.Service.SetAudioMuted(true);
-        }
-
-        rig.Service.SetAutoLoginEnabled(false);
-        rig.Service.SetAutoLoginEnabled(true);
-        Assert.Equal(1, rig.AutoLogin.Starts);
-        if (retry)
-        {
-            rig.Advance(TimeSpan.FromSeconds(4));
-            rig.Service.SetAutoLoginEnabled(false);
-            rig.Service.SetAutoLoginEnabled(true);
-            Assert.Equal(1, rig.AutoLogin.Starts);
-        }
-
-        rig.View.Client.ConnectedState = 0;
-        await rig.Service.LogoffAndHideAsync();
-        await start;
-        rig.Service.SetAutoLoginEnabled(false);
-        rig.Service.SetAutoLoginEnabled(true);
-        Assert.Equal(1, rig.AutoLogin.Starts);
-        Assert.Equal(0, rig.Time.TimerCount);
-    }
-
     [Fact]
     public async Task ConcurrentStartsSharePreflightAndOneConnection()
     {
@@ -184,21 +146,18 @@ public sealed class SessionLifecycleTests
     }
 
     [Fact]
-    public async Task InitialRetryGetsAFreshDeadlineAndDoesNotRestartCredentialWatcher()
+    public async Task InitialRetryGetsAFreshDeadline()
     {
         using var rig = new SessionTestRig();
         var failures = 0;
         rig.Service.ConnectionFailed += (_, _) => failures++;
         var start = rig.Service.StartAsync();
         rig.Advance(TimeSpan.FromSeconds(59));
-        Assert.True(rig.AutoLogin.Starts > 0);
         rig.View.Client.Fail();
-        var watcherStarts = rig.AutoLogin.Starts;
         rig.Advance(TimeSpan.FromSeconds(4));
         Assert.Equal(2, rig.View.Client.Connections.Count);
         rig.Advance(TimeSpan.FromSeconds(1));
         Assert.False(start.IsCompleted);
-        Assert.Equal(watcherStarts, rig.AutoLogin.Starts);
         Assert.Equal(0, failures);
         rig.View.Client.Login();
         await start;
@@ -268,25 +227,7 @@ public sealed class SessionLifecycleTests
         Assert.False(rig.Service.SetAudioMuted(true));
         Assert.Empty(rig.View.Client.Connections);
         rig.Advance(TimeSpan.FromMinutes(3));
-        Assert.Equal(0, rig.AutoLogin.Starts);
         Assert.True(rig.Service.AudioMuted);
-    }
-
-    [Fact]
-    public async Task CredentialWatcherCannotRestartWhileTheControlIsStillDisconnecting()
-    {
-        using var rig = new SessionTestRig();
-        var start = rig.Service.StartAsync();
-        rig.Advance(TimeSpan.FromMilliseconds(500));
-        Assert.Equal(1, rig.AutoLogin.Starts);
-        rig.View.Client.DisconnectImmediately = false;
-        rig.Service.SetAudioMuted(true);
-        // A stale native Connected=2 is not evidence of an owned login attempt.
-        rig.Advance(TimeSpan.FromSeconds(1));
-        Assert.Equal(1, rig.AutoLogin.Starts);
-        rig.View.Client.ConnectedState = 0;
-        await rig.Service.LogoffAndHideAsync();
-        await start;
     }
 
     [Fact]

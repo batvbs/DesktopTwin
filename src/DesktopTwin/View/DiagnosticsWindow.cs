@@ -404,8 +404,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
             }
         }
 
-        // 2 秒一次轮询，但环境通常几小时都不变。内容没变就只更新状态栏，
-        // 否则用户刚点开的说明会被下一次重建折回去（滚动位置也会跳回顶部）。
         var signature = BuildRenderSignature(issues);
         if (signature == _renderedSignature)
         {
@@ -718,7 +716,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         "hello-only" => Locale.Get("Diag.FixHint.HelloOnly"),
         "termservice-dll-type" => Locale.Get("Diag.FixHint.DllType"),
         "termservice-key-broken" => Locale.Get("Diag.FixHint.ServiceKey"),
-        "rdp-tool-persistence" => Locale.Get("Diag.FixHint.Persistence"),
         "rdp-security-downgraded" => Locale.Get("Diag.FixHint.RdpSecurity"),
         "termsrv-dll-tampered" => Locale.Get("Diag.FixHint.Termsrv"),
         _ => Locale.Get("Diag.FixHint.Default")

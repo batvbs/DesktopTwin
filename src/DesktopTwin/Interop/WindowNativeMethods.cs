@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace DesktopTwin.Interop;
 
@@ -13,19 +12,6 @@ internal static class WindowNativeMethods
     /// 设置窗口位置时不改变尺寸。
     /// </summary>
     internal const uint SwpNoSize = 0x0001;
-
-    /// <summary>
-    /// 设置窗口位置时不改变水平/垂直坐标。
-    /// </summary>
-    internal const uint SwpNoMove = 0x0002;
-
-    /// <summary>
-    /// <c>ShowWindow</c> 的 SW_RESTORE：把最小化的窗口还原并显示。
-    /// </summary>
-    internal const int SwRestore = 9;
-
-    private static readonly IntPtr HwndTopmost = new(-1);
-    private static readonly IntPtr HwndNotopmost = new(-2);
 
     /// <summary>
     /// 设置窗口位置时不改变 Z 序。
@@ -77,100 +63,9 @@ internal static class WindowNativeMethods
             SwpNoZOrder | SwpNoActivate | SwpNoOwnerZOrder);
 
     /// <summary>
-    /// 把窗口移入/移出置顶带（WS_EX_TOPMOST）。
-    ///
-    /// 用 Win32 直接改而不是走 WPF 的 <c>Topmost</c> 依赖属性：
-    /// 凭据框是模态的，UI 线程会卡在它的消息循环里，WPF 的 Dispatcher 派发不了
-    /// 属性赋值；SetWindowPos 不经过 Dispatcher，任何时候都能立刻生效。
-    /// </summary>
-    internal static bool SetWindowTopmost(IntPtr window, bool topmost)
-    {
-        return SetWindowPos(
-            window,
-            topmost ? HwndTopmost : HwndNotopmost,
-            0,
-            0,
-            0,
-            0,
-            SwpNoMove | SwpNoSize | SwpNoActivate);
-    }
-
-    /// <summary>
     /// 请求把窗口设为前台窗口。
     /// </summary>
     internal static bool SetForegroundWindow(IntPtr window) => SetForegroundWindowCore(window);
-
-    /// <summary>
-    /// 按 <paramref name="command"/> 显示窗口（例如 <see cref="SwRestore"/>）。
-    /// </summary>
-    internal static bool ShowWindow(IntPtr window, int command) => ShowWindowCore(window, command);
-
-    /// <summary>
-    /// 把窗口提到所在 Z 序带的顶部（不会越过置顶窗口）。
-    /// </summary>
-    internal static bool BringWindowToTop(IntPtr window) => BringWindowToTopCore(window);
-
-    /// <summary>
-    /// 窗口句柄是否仍然有效。
-    /// </summary>
-    internal static bool IsWindow(IntPtr window) => window != IntPtr.Zero && IsWindowCore(window);
-
-    /// <summary>
-    /// 按窗口类名查找顶层窗口，找不到返回 <see cref="IntPtr.Zero"/>。
-    /// </summary>
-    /// <param name="className">窗口类名。</param>
-    /// <param name="titleContains">可选的标题关键字，用于区分同类的不同窗口。</param>
-    internal static IntPtr FindWindowByClassName(string className, string? titleContains = null, int? processId = null)
-    {
-        if (string.IsNullOrEmpty(className))
-        {
-            return IntPtr.Zero;
-        }
-
-        var found = IntPtr.Zero;
-        _ = EnumWindows(
-            (window, _) =>
-            {
-                if (!IsWindowVisible(window))
-                {
-                    return true;
-                }
-
-                var buffer = new StringBuilder(256);
-                _ = GetClassName(window, buffer, buffer.Capacity);
-                if (!string.Equals(buffer.ToString(), className, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-
-                // 只认指定进程的窗口：`#32770` 这类通用类名同时属于别的程序
-                // （mstsc、OneDrive、VPN 客户端……），不过滤会把本程序的凭据填到别人框里。
-                if (processId is not null)
-                {
-                    var threadId = GetWindowThreadProcessId(window, out var windowProcessId);
-                    if (threadId == 0 || windowProcessId != processId.Value)
-                    {
-                        return true;
-                    }
-                }
-
-                if (titleContains is not null)
-                {
-                    var title = new StringBuilder(256);
-                    _ = GetWindowText(window, title, title.Capacity);
-                    if (!title.ToString().Contains(titleContains, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                }
-
-                found = window;
-                return false;
-            },
-            IntPtr.Zero);
-
-        return found;
-    }
 
     /// <summary>
     /// 取窗口所在显示器的完整矩形（含任务栏区域），单位是物理像素。
@@ -253,27 +148,6 @@ internal static class WindowNativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowVisible(IntPtr window);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1838", Justification = "Bounded Unicode buffer matches the existing Win32 marshalling contract.")]
-    private static extern int GetClassName(IntPtr window, StringBuilder className, int maximumLength);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1838", Justification = "Bounded Unicode buffer matches the existing Win32 marshalling contract.")]
-    private static extern int GetWindowText(IntPtr window, StringBuilder text, int maximumLength);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
-
-    private delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
-
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(
@@ -290,18 +164,6 @@ internal static class WindowNativeMethods
     [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindowCore(IntPtr window);
-
-    [DllImport("user32.dll", EntryPoint = "ShowWindow")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ShowWindowCore(IntPtr window, int command);
-
-    [DllImport("user32.dll", EntryPoint = "BringWindowToTop")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool BringWindowToTopCore(IntPtr window);
-
-    [DllImport("user32.dll", EntryPoint = "IsWindow")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowCore(IntPtr window);
 
     /// <summary>
     /// 屏幕坐标矩形。

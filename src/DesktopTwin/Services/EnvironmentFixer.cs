@@ -65,9 +65,6 @@ public static partial class EnvironmentFixer
             case "termservice-key-broken":
                 return FixServiceKey(cancellationToken);
 
-            case "rdp-tool-persistence":
-                return FixToolPersistence();
-
             case "rdp-security-downgraded":
                 return FixRdpSecurity();
 
@@ -150,9 +147,6 @@ public static partial class EnvironmentFixer
             : new Result(false, Locale.Format("Fix.RdpRestoreFailed", restart.Message));
     }
 
-    /// <summary>
-    /// 还原被补丁接管的 TermService：备份 → 改回原生 DLL → 停用自动更新任务 → 重启服务。
-    /// </summary>
     private static Result FixRdpWrapper(CancellationToken cancellationToken)
     {
         var current = ChildSessionEnvironmentCheck.ReadServiceDll();
@@ -179,9 +173,6 @@ public static partial class EnvironmentFixer
             return new Result(false, Locale.Get("Fix.RegistryStillForeignDll"));
         }
 
-        // 先断持久化再重启服务：这类工具的开机任务会在下次启动时把 DLL 写回去，
-        // 不清理它们，这次修复看起来成功了，用户重启后又是坏的。
-        var persistence = FixToolPersistence();
         var restart = RestartTermService(cancellationToken);
 
         if (!restart.Success)
@@ -190,7 +181,6 @@ public static partial class EnvironmentFixer
         }
 
         var message = Locale.Get("Fix.RestoredNative");
-        message += " " + persistence.Message;
         message += backupPath is null
             ? string.Empty
             : Locale.Format("Fix.BackupSaved", backupPath);
