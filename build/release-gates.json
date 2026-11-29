@@ -333,6 +333,8 @@
       "DesktopTwin.Tests.InputWakeSignalTests.QueuedTimeoutCannotWakeIdleOrCompleteANewerWaitEarly",
       "DesktopTwin.Tests.InputWakeSignalTests.DisposalDrainsTheReaderAndIgnoresAnAlreadyQueuedTimeout",
       "DesktopTwin.Tests.InputWakeSignalTests.ProducerSignalsNeverRunTheReaderOnTheProducerThread",
+      "DesktopTwin.Tests.InputWakeSignalTests.TimedWakeResumesOnItsWorkerAndCanDisposeInline",
+      "DesktopTwin.Tests.InputWakeSignalTests.PendingWakeResultsMustBeReadyAndConsumedBeforeReuse",
       "DesktopTwin.Tests.InputWakeSignalTests.ProducerAndTimeoutRacesPreserveTheNextNotification",
       "DesktopTwin.Tests.RelativeInputPumpTests.DefaultHeartbeatAndLeaseExpiryUseTheSignalsMonotonicClock",
       "DesktopTwin.Tests.RelativeInputSessionTests.GrantsAndExpiryUseTheSameMonotonicClockAsThePump",

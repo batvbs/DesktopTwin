@@ -1,13 +1,14 @@
 using System.ComponentModel;
 using System.Runtime;
 using System.Runtime.InteropServices;
-readonly record struct RuntimeWork(long WorkItems, long JitMethods, TimeSpan JitTime, int Gen0, int Gen1, int Gen2)
+readonly record struct RuntimeWork(long WorkItems, long JitMethods, TimeSpan JitTime, int Gen0, int Gen1, int Gen2, long Allocated)
 {
     internal static RuntimeWork Read() => new(ThreadPool.CompletedWorkItemCount, JitInfo.GetCompiledMethodCount(),
-        JitInfo.GetCompilationTime(), GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
+        JitInfo.GetCompilationTime(), GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), GC.GetTotalAllocatedBytes(true));
     internal object Delta(RuntimeWork before) => new { completedWorkItems = WorkItems - before.WorkItems,
         jittedMethods = JitMethods - before.JitMethods, jitMilliseconds = (JitTime - before.JitTime).TotalMilliseconds,
-        gen0 = Gen0 - before.Gen0, gen1 = Gen1 - before.Gen1, gen2 = Gen2 - before.Gen2 };
+        gen0 = Gen0 - before.Gen0, gen1 = Gen1 - before.Gen1, gen2 = Gen2 - before.Gen2,
+        allocatedBytes = Allocated - before.Allocated };
 }
 
 readonly record struct Cpu(long Kernel, long User, ulong Cycles)

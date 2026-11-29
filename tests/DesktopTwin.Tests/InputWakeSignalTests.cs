@@ -1,4 +1,5 @@
 using DesktopTwin.Input;
+using System.Diagnostics;
 
 namespace DesktopTwin.Tests;
 
@@ -6,10 +7,64 @@ namespace DesktopTwin.Tests;
 public sealed class InputWakeSignalTests
 {
     [Fact]
-    public void BufferedNotificationsDoNotScheduleTimeoutWork()
+    public Task TimedWakeResumesOnItsWorkerAndCanDisposeInline() => CheckTimedContinuationAsync();
+
+    private static async Task CheckTimedContinuationAsync()
     {
         var clock = new ManualInputClock();
         using var signal = new InputWakeSignal(clock);
+        var pending = signal.WaitAsync(50);
+        Assert.False(pending.IsCompleted);
+        var finished = new TaskCompletionSource<(int Thread, bool Inline)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() =>
+        {
+            try
+            {
+                Assert.True(Thread.CurrentThread.IsThreadPoolThread);
+                Assert.Equal(0, Completed(pending));
+                var inline = new StackTrace().GetFrames().Any(f => f.GetMethod()?.DeclaringType == typeof(InputWakeSignal));
+                signal.Dispose();
+                finished.SetResult((Environment.CurrentManagedThreadId, inline));
+            }
+            catch (Exception error) { finished.SetException(error); }
+        });
+        clock.Advance(50);
+        var worker = 0;
+        await Task.Run(() => { worker = Environment.CurrentManagedThreadId; clock.Timer.FireQueued(); });
+        var result = await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(worker, result.Thread);
+        Assert.True(result.Inline);
+    }
+
+    [Fact]
+    public void PendingWakeResultsMustBeReadyAndConsumedBeforeReuse()
+    {
+        using var signal = new InputWakeSignal();
+        // Deliberate invalid ValueTask consumption verifies the reusable source's safety contract.
+#pragma warning disable CA2012
+        var first = signal.WaitAsync(Timeout.Infinite);
+        Assert.Throws<InvalidOperationException>(() => first.GetAwaiter().GetResult());
+        Assert.Throws<InvalidOperationException>(() => Completed(signal.WaitAsync(10)));
+        signal.Set();
+        Assert.Throws<InvalidOperationException>(() => Completed(signal.WaitAsync(10)));
+        Assert.Equal(0, Completed(first));
+        Assert.Throws<InvalidOperationException>(() => first.GetAwaiter().GetResult());
+        var second = signal.WaitAsync(Timeout.Infinite);
+        Assert.Throws<InvalidOperationException>(() => first.GetAwaiter().GetResult());
+        signal.Set();
+        Assert.Equal(0, Completed(second));
+#pragma warning restore CA2012
+    }
+
+    [Fact]
+    public void BufferedNotificationsDoNotScheduleTimeoutWork()
+    {
+        var clock = new ManualInputClock();
+        clock.Advance(1000000);
+        using var signal = new InputWakeSignal(clock);
+        Assert.Equal(0, signal.Milliseconds);
+        clock.Advance(7);
+        Assert.Equal(7, signal.Milliseconds);
         signal.Set();
         Assert.Equal(0, Completed(signal.WaitAsync(60000)));
         Assert.Equal(0, clock.Timer.Arms);

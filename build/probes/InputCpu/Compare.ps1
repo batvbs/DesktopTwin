@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$CandidateAssemblyPath,
     [Parameter(Mandatory = $true)][string]$BaselineCommit,
     [Parameter(Mandatory = $true)][string]$CandidateCommit,
-    [Parameter(Mandatory = $true)][string]$OutputDirectory
+    [Parameter(Mandatory = $true)][string]$OutputDirectory,
+    [ValidateRange(0,3)][int]$StartIndex = 0
 )
 $ErrorActionPreference = 'Stop'
 $taskOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
@@ -18,7 +19,7 @@ $taskOriginalTiering = $env:DOTNET_TieredCompilation
 try {
     $env:DOTNET_TieredCompilation = '0'
     $taskRuns = @('baseline','candidate','candidate','baseline')
-    for ($taskIndex = 0; $taskIndex -lt $taskRuns.Count; $taskIndex++) {
+    for ($taskIndex = $StartIndex; $taskIndex -lt $taskRuns.Count; $taskIndex++) {
         $taskVariant = $taskRuns[$taskIndex]
         Copy-Item -LiteralPath $taskAssemblies[$taskVariant] -Destination (Join-Path $taskProbe 'DesktopTwin.dll') -Force
         $taskPath = Join-Path $taskOutput ('no-tiering-{0:D2}-{1}.json' -f ($taskIndex + 1), $taskVariant)
