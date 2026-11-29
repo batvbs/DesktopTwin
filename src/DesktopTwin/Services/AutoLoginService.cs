@@ -5,26 +5,15 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Automation;
-using DesktopTwin.Contracts;
 using DesktopTwin.Credentials;
-using DesktopTwin.Interop;
 using DesktopTwin.Models;
 using Microsoft.Win32;
 using DesktopTwin.Localization;
 
 namespace DesktopTwin.Services;
 
-internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
+internal sealed class AutoLoginService
 {
-    private const string CredentialDialogClassName = "Credential Dialog Xaml Host";
-
-    private const string LegacyDialogClassName = "#32770";
-
-    private static readonly string[] LegacyDialogTitleKeywords = ["安全", "Security", "凭据", "Credential"];
-
     private const string WinlogonRegistryPath =
         @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
 
@@ -65,16 +54,8 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
     [DllImport("netapi32.dll")]
     private static extern int NetApiBufferFree(IntPtr buffer);
 
-    private const int MaxFillAttempts = 1;
-
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(600);
-    private static readonly TimeSpan WatchDuration = TimeSpan.FromSeconds(60);
-
     private readonly SettingsService _settings;
     private readonly AccountCredentialStore _credentials;
-    private readonly CredentialDialogWatch _watch = new();
-    private IntPtr _lastFilledDialog;
-    private bool _disposed;
 
     public AutoLoginService(SettingsService settings)
     {
@@ -100,13 +81,11 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
 
     public bool SavePassword(string plainText)
     {
-        ThrowIfDisposed();
         return _credentials.SavePassword(plainText);
     }
 
     public void ClearPassword()
     {
-        ThrowIfDisposed();
         _credentials.ClearPassword();
     }
 
@@ -329,7 +308,7 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
         return (Environment.UserName, Environment.UserDomainName);
     }
 
-    (string UserName, string Domain, string Password)? ISessionAutoLogin.GetCredential() =>
+    internal (string UserName, string Domain, string Password)? GetCredential() =>
         TryGetCredential(out var credential) ? (credential.UserName, credential.Domain, credential.Password) : null;
 
     public bool TryGetCredential(out RdpCredential credential)
@@ -417,311 +396,7 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
         }
     }
 
-    public void StartWatching()
-    {
-        if (_disposed || _watch.IsStarted || !IsEnabled || !HasStoredPassword)
-        {
-            return;
-        }
 
-        _watch.Start(WatchAsync);
-    }
-
-    public void StopWatching() => _watch.Stop();
-
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        _watch.Dispose();
-    }
-
-    private async Task WatchAsync(CancellationToken token)
-    {
-        _lastFilledDialog = IntPtr.Zero;
-        var elapsed = Stopwatch.StartNew();
-        var attempts = 0;
-
-        AppLog.Info("自动登录：开始监听 Windows 凭据弹窗。");
-
-        while (!token.IsCancellationRequested
-               && attempts < MaxFillAttempts
-               && elapsed.Elapsed < WatchDuration)
-        {
-            try
-            {
-                await Task.Delay(PollInterval, token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            if (token.IsCancellationRequested || !IsEnabled)
-            {
-                return;
-            }
-
-            if (!TryFillCredentialDialog(token))
-            {
-                continue;
-            }
-
-            attempts++;
-            AppLog.Info($"自动登录：已填写凭据弹窗（第 {attempts} 次，上限 {MaxFillAttempts}）。");
-
-            if (attempts >= MaxFillAttempts)
-            {
-                AppLog.Warn("自动登录：已达到本次连接的重试上限，停止自动填写。");
-            }
-        }
-    }
-
-    private bool TryFillCredentialDialog(CancellationToken token)
-    {
-        var handle = FindCredentialDialog();
-        if (handle == IntPtr.Zero || handle == _lastFilledDialog)
-        {
-            return false;
-        }
-
-        var password = _credentials.ReadPassword();
-        if (string.IsNullOrEmpty(password))
-        {
-            return false;
-        }
-
-        try
-        {
-            var dialog = AutomationElement.FromHandle(handle);
-            if (dialog is null)
-            {
-                return false;
-            }
-
-            var edits = dialog.FindAll(
-                TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
-
-            AutomationElement? passwordField = null;
-            AutomationElement? userNameField = null;
-
-            foreach (AutomationElement edit in edits)
-            {
-                try
-                {
-                    if (!edit.Current.IsEnabled)
-                    {
-                        continue;
-                    }
-
-                    if (edit.Current.IsPassword)
-                    {
-                        passwordField ??= edit;
-                    }
-                    else
-                    {
-                        userNameField ??= edit;
-                    }
-                }
-                catch (ElementNotAvailableException)
-                {
-                    return false;
-                }
-            }
-
-            if (passwordField is null)
-            {
-                return false;
-            }
-
-            var (resolvedUserName, resolvedDomain) = ResolveLogonIdentity();
-
-            var dialogUserName = resolvedUserName;
-            if (!string.IsNullOrEmpty(resolvedDomain)
-                && !string.Equals(resolvedDomain, "MicrosoftAccount", StringComparison.OrdinalIgnoreCase))
-            {
-                dialogUserName = resolvedDomain + "\\" + resolvedUserName;
-            }
-
-            if (userNameField is not null)
-            {
-                TrySetValue(userNameField, dialogUserName, onlyWhenEmpty: true, token);
-            }
-
-            if (!TrySetValue(passwordField, password, onlyWhenEmpty: false, token))
-            {
-                return false;
-            }
-
-            if (!TryInvokeConfirm(dialog, token))
-            {
-                AppLog.Warn("自动登录：已填入密码，但没找到可点击的确认按钮。");
-                return false;
-            }
-
-            _lastFilledDialog = handle;
-            return true;
-        }
-        catch (ElementNotAvailableException)
-        {
-            return false;
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-                                              or NotSupportedException
-                                              or System.Runtime.InteropServices.COMException)
-        {
-            AppLog.Warn("自动登录：填写凭据弹窗失败。", exception);
-            return false;
-        }
-    }
-
-    internal static IntPtr FindCredentialDialog()
-    {
-        var handle = WindowNativeMethods.FindWindowByClassName(CredentialDialogClassName);
-        if (handle != IntPtr.Zero)
-        {
-            return handle;
-        }
-
-        var ownProcessId = Environment.ProcessId;
-        foreach (var keyword in LegacyDialogTitleKeywords)
-        {
-            handle = WindowNativeMethods.FindWindowByClassName(
-                LegacyDialogClassName,
-                keyword,
-                processId: ownProcessId);
-            if (handle != IntPtr.Zero)
-            {
-                return handle;
-            }
-        }
-
-        return IntPtr.Zero;
-    }
-
-    private bool TrySetValue(AutomationElement element, string value, bool onlyWhenEmpty, CancellationToken token)
-    {
-        try
-        {
-            if (!element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
-                || pattern is not ValuePattern valuePattern)
-            {
-                return false;
-            }
-
-            if (valuePattern.Current.IsReadOnly)
-            {
-                return false;
-            }
-
-            if (onlyWhenEmpty && !string.IsNullOrWhiteSpace(valuePattern.Current.Value))
-            {
-                return true;
-            }
-
-            if (token.IsCancellationRequested || !IsEnabled) return false;
-            valuePattern.SetValue(value);
-            return true;
-        }
-        catch (Exception exception) when (exception is ElementNotAvailableException
-                                              or InvalidOperationException
-                                              or ElementNotEnabledException)
-        {
-            return false;
-        }
-    }
-
-    private bool TryInvokeConfirm(AutomationElement dialog, CancellationToken token)
-    {
-        var buttons = dialog.FindAll(
-            TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-
-        string[] preferredNames =
-        [
-            "确定", "確定", "확인", "ОК",
-            "OK", "Aceptar",
-            "继续", "Continue",
-            "登录", "Sign in",
-            "提交", "Submit"
-        ];
-
-        string[] cancelNames = ["取消", "取消(&C)", "Cancel", "キャンセル", "취소", "Отмена", "Cancelar"];
-
-        AutomationElement? matched = null;
-        var otherEnabled = new List<AutomationElement>();
-
-        foreach (AutomationElement button in buttons)
-        {
-            try
-            {
-                if (!button.Current.IsEnabled)
-                {
-                    continue;
-                }
-
-                var automationId = button.Current.AutomationId;
-                if (string.Equals(automationId, "OkButton", StringComparison.OrdinalIgnoreCase))
-                {
-                    matched = button;
-                    break;
-                }
-
-                var name = button.Current.Name;
-                if (Array.Exists(preferredNames, candidate => string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase)))
-                {
-                    matched = button;
-                    break;
-                }
-
-                if (Array.Exists(cancelNames, candidate => string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-
-                otherEnabled.Add(button);
-            }
-            catch (ElementNotAvailableException)
-            {
-                return false;
-            }
-        }
-
-        var target = matched ?? (otherEnabled.Count == 1 ? otherEnabled[0] : null);
-        if (target is null)
-        {
-            return false;
-        }
-
-        try
-        {
-            if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)
-                || pattern is not InvokePattern invokePattern)
-            {
-                return false;
-            }
-
-            if (token.IsCancellationRequested || !IsEnabled) return false;
-            invokePattern.Invoke();
-            return true;
-        }
-        catch (Exception exception) when (exception is ElementNotAvailableException
-                                              or InvalidOperationException
-                                              or ElementNotEnabledException)
-        {
-            return false;
-        }
-    }
-
-    private void ThrowIfDisposed()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-    }
 }
 
 internal readonly record struct RdpCredential(string UserName, string Domain, string Password);

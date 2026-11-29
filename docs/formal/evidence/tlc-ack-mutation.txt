@@ -1,0 +1,172 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 68 and seed -1520051342085245420 with 1 worker on 16 cores with 974MB heap and 64MB offheap memory [pid: 27676] (Windows 11 10.0 amd64, Eclipse Adoptium 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>\docs\formal\InputRevocationBarrier.tla
+Parsing file <temp>\Integers.tla
+Parsing file <temp>\Sequences.tla
+Parsing file <temp>\Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module InputRevocationBarrier
+Starting... (2026-11-29 19:59:33)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 19:59:34.
+Error: Invariant AcknowledgedResetWasSent is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+s = [ epoch |-> 0,
+  ui |-> "Idle",
+  ack |-> 0,
+  reset |-> 0,
+  target |-> 0,
+  snapshot |-> FALSE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "Snapshot",
+  mode |-> "Normal",
+  bad |-> FALSE,
+  tick |-> 0 ]
+
+State 2: <Grant line 27, col 10 to line 27, col 60 of module InputRevocationBarrier>
+s = [ epoch |-> 0,
+  ui |-> "Active",
+  ack |-> 0,
+  reset |-> 0,
+  target |-> 0,
+  snapshot |-> FALSE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "Snapshot",
+  mode |-> "Normal",
+  bad |-> FALSE,
+  tick |-> 0 ]
+
+State 3: <PublishRevoke line 29, col 5 to line 30, col 65 of module InputRevocationBarrier>
+s = [ epoch |-> 1,
+  ui |-> "Idle",
+  ack |-> 0,
+  reset |-> 0,
+  target |-> 0,
+  snapshot |-> FALSE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "Snapshot",
+  mode |-> "Normal",
+  bad |-> FALSE,
+  tick |-> 0 ]
+
+State 4: <Grant line 27, col 10 to line 27, col 60 of module InputRevocationBarrier>
+s = [ epoch |-> 1,
+  ui |-> "Active",
+  ack |-> 0,
+  reset |-> 0,
+  target |-> 0,
+  snapshot |-> FALSE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "Snapshot",
+  mode |-> "Normal",
+  bad |-> FALSE,
+  tick |-> 0 ]
+
+State 5: <Snapshot line 39, col 13 to line 40, col 95 of module InputRevocationBarrier>
+s = [ epoch |-> 1,
+  ui |-> "Active",
+  ack |-> 0,
+  reset |-> 0,
+  target |-> 0,
+  snapshot |-> TRUE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "Inspect",
+  mode |-> "Normal",
+  bad |-> FALSE,
+  tick |-> 1 ]
+
+State 6: <Inspect line 42, col 5 to line 45, col 89 of module InputRevocationBarrier>
+s = [ epoch |-> 1,
+  ui |-> "Active",
+  ack |-> 0,
+  reset |-> 0,
+  target |-> 1,
+  snapshot |-> TRUE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "ResetWrite",
+  mode |-> "Barrier",
+  bad |-> FALSE,
+  tick |-> 1 ]
+
+State 7: <PublishRevoke line 29, col 5 to line 30, col 65 of module InputRevocationBarrier>
+s = [ epoch |-> 2,
+  ui |-> "Idle",
+  ack |-> 0,
+  reset |-> 0,
+  target |-> 1,
+  snapshot |-> TRUE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "ResetWrite",
+  mode |-> "Barrier",
+  bad |-> FALSE,
+  tick |-> 1 ]
+
+State 8: <ResetWrite line 53, col 5 to line 55, col 83 of module InputRevocationBarrier>
+s = [ epoch |-> 2,
+  ui |-> "Idle",
+  ack |-> 0,
+  reset |-> 1,
+  target |-> 1,
+  snapshot |-> TRUE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "ResetReply",
+  mode |-> "Barrier",
+  bad |-> FALSE,
+  tick |-> 1 ]
+
+State 9: <ResetReply line 57, col 5 to line 60, col 33 of module InputRevocationBarrier>
+s = [ epoch |-> 2,
+  ui |-> "Idle",
+  ack |-> 2,
+  reset |-> 1,
+  target |-> 1,
+  snapshot |-> TRUE,
+  armed |-> FALSE,
+  remoteArmed |-> FALSE,
+  held |-> -1,
+  q |-> <<>>,
+  local |-> [epoch |-> -1, kind |-> "None"],
+  pc |-> "Snapshot",
+  mode |-> "Barrier",
+  bad |-> FALSE,
+  tick |-> 1 ]
+
+1292 states generated, 573 distinct states found, 208 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 5).
+Finished in 00s at (2026-11-29 19:59:34)

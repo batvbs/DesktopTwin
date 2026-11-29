@@ -58,12 +58,17 @@ public static partial class ChildSessionEnvironmentCheck
         bool IsBlocking,
         bool CanAutoFix);
 
-    public static IReadOnlyList<Issue> Collect(bool includeCredentialHint = false)
+    public static IReadOnlyList<Issue> Collect(bool includeCredentialHint = false) =>
+        Collect(includeCredentialHint, out _, out _);
+
+    private static List<Issue> Collect(bool includeCredentialHint,
+        out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
     {
         var issues = new List<Issue>();
 
         CollectConnectionIssues(issues);
-        CollectToolPersistenceIssue(issues);
+        persistence = GetToolPersistenceHits(out scanIncomplete);
+        CollectToolPersistenceIssue(issues, persistence, scanIncomplete);
         CollectTermsrvIssue(issues);
 
         CollectCredentialIssue(issues, includeCredentialHint);
@@ -113,7 +118,8 @@ public static partial class ChildSessionEnvironmentCheck
     public static IReadOnlyList<Issue> CollectAll(bool includeCredentialHint = false)
     {
         var active = new Dictionary<string, Issue>(StringComparer.Ordinal);
-        foreach (var issue in Collect(includeCredentialHint))
+        var issues = Collect(includeCredentialHint, out var persistence, out var scanIncomplete);
+        foreach (var issue in issues)
         {
             active[issue.Id] = issue;
         }
@@ -225,7 +231,7 @@ public static partial class ChildSessionEnvironmentCheck
             ReadServiceDll() ?? Locale.Get("Check.ReadFailed"),
             CanAutoFix: true);
 
-        AppendAdvancedSpecs(all, active);
+        AppendAdvancedSpecs(all, active, persistence, scanIncomplete);
 
         Add(
             "credential-rejected",

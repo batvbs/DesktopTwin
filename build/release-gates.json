@@ -113,14 +113,6 @@
       "DesktopTwin.Tests.BoundedProcessRunnerTests.FailedStartReturnsFailure"
     ]
   },
-  "WATCH001": {
-    "description": "Queued cancellation cannot read disposed sources; watcher generations drain sequentially and every fault is observed.",
-    "tests": [
-      "DesktopTwin.Tests.CredentialDialogWatchTests.StoppingBeforeQueuedWorkStartsDoesNotUseADisposedSource",
-      "DesktopTwin.Tests.CredentialDialogWatchTests.RestartWaitsForCanceledWorkToDrainAndOldTokenStaysCanceled",
-      "DesktopTwin.Tests.CredentialDialogWatchTests.FaultsAndCancellationAreObservedAndDoNotPoisonTheNextConnection"
-    ]
-  },
   "LIFE002": {
     "description": "One dispatcher-owned connection state machine coalesces settings, bounds teardown/retry/login, rejects stale callbacks and cancels logoff/launch intent; tests construct the real lifecycle with virtual time and fake platform ports.",
     "tests": [
@@ -140,13 +132,12 @@
       "DesktopTwin.Tests.SessionConnectionTests.UnexpectedDisconnectAfterLoginIsReportedOnceAndDisposalCancelsQueuedWork",
       "DesktopTwin.Tests.SessionLifecycleTests.ConcurrentStartsSharePreflightAndOneConnection",
       "DesktopTwin.Tests.SessionLifecycleTests.ConnectedActiveSessionDoesNotReconnectOrRepeatPreflight",
-      "DesktopTwin.Tests.SessionLifecycleTests.CredentialWatcherCannotRestartWhileTheControlIsStillDisconnecting",
       "DesktopTwin.Tests.SessionLifecycleTests.ExitDoesNotTreatRejectedLogoffRequestAsAccepted",
       "DesktopTwin.Tests.SessionLifecycleTests.ExitJoinsTheAcceptedRequestWithoutWaitingForWindowsCleanup",
       "DesktopTwin.Tests.SessionLifecycleTests.ExpectedSessionMismatchDoesNotCancelTheCurrentStartOrLogoffAReplacement",
       "DesktopTwin.Tests.SessionLifecycleTests.ExpiredStartCannotJoinNewGeneration",
       "DesktopTwin.Tests.SessionLifecycleTests.HiddenWindowStaysHiddenAndStatusQueueIsBoundedDuringBusyUi",
-      "DesktopTwin.Tests.SessionLifecycleTests.InitialRetryGetsAFreshDeadlineAndDoesNotRestartCredentialWatcher",
+      "DesktopTwin.Tests.SessionLifecycleTests.InitialRetryGetsAFreshDeadline",
       "DesktopTwin.Tests.SessionLifecycleTests.LogoffCancelsQueuedLaunchWithoutWaitingForTheNativeLaunchToFinish",
       "DesktopTwin.Tests.SessionLifecycleTests.LogoffDuringPreflightCannotEnableOrReconnectTheOldSession",
       "DesktopTwin.Tests.SessionLifecycleTests.MissingSettingsReconnectCallbackExpiresOnceAndPreservesPendingSettings",
@@ -318,11 +309,9 @@
       "DesktopTwin.Tests.RelativeInputReceiverTests.RealReceiverReportsItsSessionAndExitsWhenHostDisconnects",
       "DesktopTwin.Tests.RelativeInputReceiverTests.ReceiverStopsWhenTheHostLeaseExpiresEvenIfTheHostProcessIsAlive",
       "DesktopTwin.Tests.RelativeInputReceiverTests.ReceiverRejectsWrongParentAndWrongSessionBeforeAcceptingInput",
-      "DesktopTwin.Tests.PresentationLifecycleTests.AutoLoginCommandsUpdateThePendingWatcherImmediately",
-      "DesktopTwin.Tests.SessionLifecycleTests.AutoLoginChangesDoNotRestartTeardownOrSuppressedRetry(retry: False)",
-      "DesktopTwin.Tests.SessionLifecycleTests.AutoLoginChangesDoNotRestartTeardownOrSuppressedRetry(retry: True)",
+      "DesktopTwin.Tests.PresentationLifecycleTests.AutoLoginCommandsUpdateCredentialProvider",
       "DesktopTwin.Tests.PresentationLifecycleTests.DisposedViewModelIsReleasedWhileTheSessionServiceLives",
-      "DesktopTwin.Tests.PresentationLifecycleTests.HiddenUnconnectedFullscreenDoesNotScanForCredentials",
+      "DesktopTwin.Tests.PresentationLifecycleTests.DisconnectedFullscreenDoesNotForceTopmost",
       "DesktopTwin.Tests.EnvironmentCheckTests.ReadingTermsrvSnapshotDoesNotStartSystemVerification"
     ]
   },
@@ -361,6 +350,18 @@
       "DesktopTwin.Tests.ReceiverPipeStreamTests.EveryTerminationReleasesHeldKeysAndButtonsOnce(termination: \"disconnect\")"
     ]
   },
+  "INPUT013": {
+    "description": "Revocations survive immediate renewal and expired-lease renewal; a captured reset version must be acknowledged before fresh input, including revocation during reset IO and after dequeue, while ordinary renewal preserves held input.",
+    "tests": [
+      "DesktopTwin.Tests.RelativeInputRevocationTests.RevocationAndRenewalReleaseHeldInputBeforeFreshInput(button: False)",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.RevocationAndRenewalReleaseHeldInputBeforeFreshInput(button: True)",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.RevocationDuringResetReplyRequiresAnotherResetBeforeRegrant",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.ExpiredLeaseRenewalReleasesHeldInputBeforeFreshInput",
+      "DesktopTwin.Tests.RelativeInputRevocationTests.ActiveLeaseRenewalPreservesHeldInputWithoutReset",
+      "DesktopTwin.Tests.RelativeInputPumpTests.RevocationAfterDequeueDropsOldPacketAndPreservesFreshInput",
+      "DesktopTwin.Tests.InputHotPathTests.RevocationKeepsItsBarrierOutsideClearedInputAndGuardsFreshPackets"
+    ]
+  },
   "INPUT010": {
     "description": "Dedicated receiver IO waits directly on its private native completion event without managed synchronization-context waits; STA blocked reads/writes, lease expiry, truncated frames, EOF, cancellation/disposal draining and exactly-once held-input release remain enforced.",
     "tests": [
@@ -379,6 +380,16 @@
       "DesktopTwin.Tests.RelativeInputReceiverTests.RealFrameworkReceiverCancelsATruncatedFrameWhenItsLeaseExpires",
       "DesktopTwin.Tests.RelativeInputReceiverTests.ReceiverStopsWhenTheHostLeaseExpiresEvenIfTheHostProcessIsAlive",
       "DesktopTwin.Tests.RelativeInputReceiverTests.RealReceiverReportsItsSessionAndExitsWhenHostDisconnects"
+    ]
+  },
+  "SAFE001": {
+    "description": "Credential dialogs are not automated and suspected persistence is never deleted based on keyword matches.",
+    "tests": [
+      "DesktopTwin.Tests.ArchitectureTests.ApplicationDoesNotAutomateCredentialDialogs",
+      "DesktopTwin.Tests.EnvironmentCheckTests.GenericUpdaterNameDoesNotIdentifyAnRdpTool",
+      "DesktopTwin.Tests.EnvironmentCheckTests.SuspectedPersistenceRequiresManualReview",
+      "DesktopTwin.Tests.PresentationLifecycleTests.AutoLoginCommandsUpdateCredentialProvider",
+      "DesktopTwin.Tests.PresentationLifecycleTests.DisconnectedFullscreenDoesNotForceTopmost"
     ]
   }
 }

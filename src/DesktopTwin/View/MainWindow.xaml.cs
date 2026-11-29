@@ -1,6 +1,5 @@
 using System;
 using System.ComponentModel;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -57,17 +56,6 @@ public partial class MainWindow : FluentWindow
     private bool _displayResizeFailureNotified;
     private DispatcherTimer? _displayConfirmationTimer;
     private System.Drawing.Size? _pendingDisplaySize;
-
-    private const int CredentialDialogPollMilliseconds = 400;
-
-    private readonly object _credentialDialogWatchGate = new();
-    private System.Threading.Timer? _credentialDialogWatchTimer;
-    private IntPtr _windowHandle;
-    private IntPtr _revealedCredentialDialog;
-    private bool _topmostSuppressedForCredential;
-    private bool _credentialDialogWatchEnabled;
-
-    private bool _windowIsActive;
 
     private bool _notificationReopenPending;
     private HwndSource? _windowSource;
@@ -164,10 +152,6 @@ public partial class MainWindow : FluentWindow
             _windowSource = null;
         }
 
-        StopCredentialDialogWatch();
-        _credentialDialogWatchTimer?.Dispose();
-        _credentialDialogWatchTimer = null;
-
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
         _displayResizeTimer?.Stop();
         _displayConfirmationTimer?.Stop();
@@ -196,8 +180,8 @@ public partial class MainWindow : FluentWindow
     {
         if (_windowSource is null)
         {
-            _windowHandle = new WindowInteropHelper(this).Handle;
-            _windowSource = HwndSource.FromHwnd(_windowHandle);
+            var handle = new WindowInteropHelper(this).Handle;
+            _windowSource = HwndSource.FromHwnd(handle);
             _windowSource?.AddHook(OnWindowMessage);
         }
         QueueDisplayResize();
@@ -215,7 +199,7 @@ public partial class MainWindow : FluentWindow
 
     private void OnDisplayLoginCompleted(object? sender, EventArgs e)
     {
-        UpdateCredentialDialogWatch();
+        if (_isFullscreen && IsActive) SetCurrentValue(TopmostProperty, true);
         _displayResizeFailureNotified = false;
         QueueDisplayResize();
     }
@@ -264,7 +248,6 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
-        UpdateCredentialDialogWatch();
         if (WindowState == WindowState.Minimized) StopCursorWatch();
         else if (_isFullscreen && IsVisible) StartCursorWatch();
         if (WindowState == WindowState.Minimized)
@@ -313,11 +296,6 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
-        lock (_credentialDialogWatchGate)
-        {
-            _windowIsActive = false;
-        }
-
         if (!_isFullscreen)
         {
             return;
@@ -334,20 +312,13 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowActivated(object? sender, EventArgs e)
     {
-        lock (_credentialDialogWatchGate)
-        {
-            _windowIsActive = true;
-        }
-
         if (!_isFullscreen)
         {
             return;
         }
 
-        SetCurrentValue(TopmostProperty, true);
+        SetCurrentValue(TopmostProperty, RdpHost.LoginComplete);
         StartCursorWatch();
-
-        RestoreTopmostAfterCredentialDialog();
     }
 
     private void OnNotificationPopupOpened(object? sender, EventArgs e)
@@ -363,7 +334,6 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowVisibilityChanged(object? sender, DependencyPropertyChangedEventArgs e)
     {
-        UpdateCredentialDialogWatch();
         if (IsVisible)
         {
             if (_isFullscreen)
@@ -415,7 +385,7 @@ public partial class MainWindow : FluentWindow
             ResizeMode = ResizeMode.NoResize;
             WindowState = WindowState.Normal;
 
-            SetCurrentValue(TopmostProperty, true);
+            SetCurrentValue(TopmostProperty, IsActive && RdpHost.LoginComplete);
         }
         finally
         {
@@ -443,7 +413,6 @@ public partial class MainWindow : FluentWindow
         UpdatePinButtons();
         ShowFullscreenBar();
         StartCursorWatch();
-        UpdateCredentialDialogWatch();
     }
 
     internal void ExitFullscreen()
@@ -455,7 +424,6 @@ public partial class MainWindow : FluentWindow
 
         _isFullscreen = false;
         StopCursorWatch();
-        StopCredentialDialogWatch();
         HideFullscreenBar();
 
         NotificationPopup.VerticalOffset = NormalNotificationOffset;
@@ -800,171 +768,9 @@ public partial class MainWindow : FluentWindow
         _cursorWatchTimer?.Stop();
     }
 
-    private void OnRdpConnectionStateChanged(object? sender, EventArgs e) => UpdateCredentialDialogWatch();
-
-    private void UpdateCredentialDialogWatch()
+    private void OnRdpConnectionStateChanged(object? sender, EventArgs e)
     {
-        if (_isFullscreen && IsVisible && WindowState != WindowState.Minimized
-            && !RdpHost.LoginComplete && RdpHost.ConnectedState == 2)
-            StartCredentialDialogWatch();
-        else StopCredentialDialogWatch();
-    }
-
-    internal bool CredentialDialogWatchEnabled
-    {
-        get { lock (_credentialDialogWatchGate) return _credentialDialogWatchEnabled; }
-    }
-
-    private void StartCredentialDialogWatch()
-    {
-        _windowHandle = new WindowInteropHelper(this).Handle;
-
-        lock (_credentialDialogWatchGate)
-        {
-            if (_credentialDialogWatchEnabled) return;
-            _revealedCredentialDialog = IntPtr.Zero;
-            _topmostSuppressedForCredential = false;
-            _credentialDialogWatchEnabled = true;
-            _windowIsActive = IsActive;
-        }
-
-        if (_credentialDialogWatchTimer is null)
-        {
-            _credentialDialogWatchTimer = new System.Threading.Timer(
-                OnCredentialDialogWatchTick,
-                null,
-                CredentialDialogPollMilliseconds,
-                CredentialDialogPollMilliseconds);
-        }
-        else
-        {
-            _credentialDialogWatchTimer.Change(
-                CredentialDialogPollMilliseconds,
-                CredentialDialogPollMilliseconds);
-        }
-    }
-
-    private void StopCredentialDialogWatch()
-    {
-        _credentialDialogWatchTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-
-        lock (_credentialDialogWatchGate)
-        {
-            _credentialDialogWatchEnabled = false;
-        }
-
-        RestoreTopmostAfterCredentialDialog();
-    }
-
-    private void OnCredentialDialogWatchTick(object? state)
-    {
-        try
-        {
-            IntPtr handle;
-            lock (_credentialDialogWatchGate)
-            {
-                if (!_credentialDialogWatchEnabled)
-                {
-                    return;
-                }
-
-                handle = _windowHandle;
-            }
-
-            if (handle == IntPtr.Zero || !WindowNativeMethods.IsWindow(handle))
-            {
-                return;
-            }
-
-            var dialog = AutoLoginService.FindCredentialDialog();
-            if (dialog != IntPtr.Zero)
-            {
-                lock (_credentialDialogWatchGate)
-                {
-                    if (!_credentialDialogWatchEnabled || dialog == _revealedCredentialDialog)
-                    {
-                        return;
-                    }
-
-                    _revealedCredentialDialog = dialog;
-                }
-
-                RevealCredentialDialog(handle, dialog);
-                return;
-            }
-
-            bool marshalRestore;
-            lock (_credentialDialogWatchGate)
-            {
-                marshalRestore = _topmostSuppressedForCredential
-                                 && _credentialDialogWatchEnabled
-                                 && _windowIsActive;
-                _revealedCredentialDialog = IntPtr.Zero;
-            }
-
-            if (marshalRestore)
-            {
-                _ = Dispatcher.BeginInvoke(new Action(RestoreTopmostAfterCredentialDialog));
-            }
-        }
-        catch (Exception exception)
-        {
-            AppLog.Warn("全屏凭据框轮询失败，跳过本轮。", exception);
-        }
-    }
-
-    private void RevealCredentialDialog(IntPtr handle, IntPtr dialog)
-    {
-        lock (_credentialDialogWatchGate)
-        {
-            if (!_credentialDialogWatchEnabled)
-            {
-                _revealedCredentialDialog = IntPtr.Zero;
-                return;
-            }
-
-            _topmostSuppressedForCredential = true;
-        }
-
-        if (!WindowNativeMethods.SetWindowTopmost(handle, false))
-        {
-            lock (_credentialDialogWatchGate)
-            {
-                _topmostSuppressedForCredential = false;
-                _revealedCredentialDialog = IntPtr.Zero;
-            }
-
-            return;
-        }
-
-        _ = WindowNativeMethods.ShowWindow(dialog, WindowNativeMethods.SwRestore);
-        _ = WindowNativeMethods.BringWindowToTop(dialog);
-        _ = WindowNativeMethods.SetForegroundWindow(dialog);
-
-        AppLog.Info($"全屏：检测到凭据框（句柄 0x{dialog.ToInt64():X}），已放下置顶并把它拉到前台。");
-    }
-
-    private void RestoreTopmostAfterCredentialDialog()
-    {
-        bool shouldRestore;
-        IntPtr handle;
-        lock (_credentialDialogWatchGate)
-        {
-            shouldRestore = _topmostSuppressedForCredential
-                            && (_windowIsActive || !_isFullscreen);
-            if (shouldRestore)
-            {
-                _topmostSuppressedForCredential = false;
-                _revealedCredentialDialog = IntPtr.Zero;
-            }
-
-            handle = _windowHandle;
-        }
-
-        if (shouldRestore && handle != IntPtr.Zero)
-        {
-            WindowNativeMethods.SetWindowTopmost(handle, true);
-        }
+        if (_isFullscreen && !RdpHost.LoginComplete) SetCurrentValue(TopmostProperty, false);
     }
 
     private void OnCursorWatchTick(object? sender, EventArgs e)

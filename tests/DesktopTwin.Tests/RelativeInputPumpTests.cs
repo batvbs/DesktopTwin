@@ -154,7 +154,7 @@ public sealed class RelativeInputPumpTests
         _ = rig.Run();
         Assert.True(rig.Stream.HasPendingReply);
         rig.Until = 0;
-        rig.Queue.Clear();
+        rig.Queue.Revoke();
         rig.Signal.Set();
         rig.Until = 500;
         rig.Signal.Set();
@@ -162,9 +162,32 @@ public sealed class RelativeInputPumpTests
         rig.Request();
         rig.Stream.SuspendGrant = false;
         rig.Stream.CompleteReply();
-        await rig.WaitPublishedAsync(3);
+        await rig.WaitPublishedAsync(5);
         Assert.Equal(new[] { (InputOperation.Heartbeat, 0, 0), (InputOperation.Heartbeat, 1, 0),
+            (InputOperation.Heartbeat, 0, 0), (InputOperation.Heartbeat, 1, 0),
             (InputOperation.ReleasePointer, 0, 0) }, rig.Packets());
+        Assert.False(rig.Queue.TryTake(out _));
+    }
+
+    [Fact]
+    public async Task RevocationAfterDequeueDropsOldPacketAndPreservesFreshInput()
+    {
+        await using var rig = new Rig { Until = 250 };
+        rig.Enqueue(new(InputOperation.Button, 1, 1));
+        var inspections = 0;
+        rig.BeforeTakeRequest = () =>
+        {
+            if (++inspections != 2) return;
+            rig.BeforeTakeRequest = null;
+            rig.Until = 0;
+            rig.Queue.Revoke();
+            rig.Until = 500;
+            rig.Enqueue(new(InputOperation.Move, 7, 9));
+        };
+        _ = rig.Run();
+        Assert.Equal(new[] { (InputOperation.Heartbeat, 0, 0), (InputOperation.Heartbeat, 1, 0),
+            (InputOperation.Heartbeat, 0, 0), (InputOperation.Heartbeat, 1, 0),
+            (InputOperation.Move, 7, 9) }, rig.Packets());
         Assert.False(rig.Queue.TryTake(out _));
     }
 

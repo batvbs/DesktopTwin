@@ -1,19 +1,11 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace DesktopTwin.Interop;
 
 internal static class WindowNativeMethods
 {
     internal const uint SwpNoSize = 0x0001;
-
-    internal const uint SwpNoMove = 0x0002;
-
-    internal const int SwRestore = 9;
-
-    private static readonly IntPtr HwndTopmost = new(-1);
-    private static readonly IntPtr HwndNotopmost = new(-2);
 
     internal const uint SwpNoZOrder = 0x0004;
 
@@ -48,75 +40,7 @@ internal static class WindowNativeMethods
         _ = SetWindowPos(window, IntPtr.Zero, left, top, width, height,
             SwpNoZOrder | SwpNoActivate | SwpNoOwnerZOrder);
 
-    internal static bool SetWindowTopmost(IntPtr window, bool topmost)
-    {
-        return SetWindowPos(
-            window,
-            topmost ? HwndTopmost : HwndNotopmost,
-            0,
-            0,
-            0,
-            0,
-            SwpNoMove | SwpNoSize | SwpNoActivate);
-    }
-
     internal static bool SetForegroundWindow(IntPtr window) => SetForegroundWindowCore(window);
-
-    internal static bool ShowWindow(IntPtr window, int command) => ShowWindowCore(window, command);
-
-    internal static bool BringWindowToTop(IntPtr window) => BringWindowToTopCore(window);
-
-    internal static bool IsWindow(IntPtr window) => window != IntPtr.Zero && IsWindowCore(window);
-
-    internal static IntPtr FindWindowByClassName(string className, string? titleContains = null, int? processId = null)
-    {
-        if (string.IsNullOrEmpty(className))
-        {
-            return IntPtr.Zero;
-        }
-
-        var found = IntPtr.Zero;
-        _ = EnumWindows(
-            (window, _) =>
-            {
-                if (!IsWindowVisible(window))
-                {
-                    return true;
-                }
-
-                var buffer = new StringBuilder(256);
-                _ = GetClassName(window, buffer, buffer.Capacity);
-                if (!string.Equals(buffer.ToString(), className, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-
-                if (processId is not null)
-                {
-                    var threadId = GetWindowThreadProcessId(window, out var windowProcessId);
-                    if (threadId == 0 || windowProcessId != processId.Value)
-                    {
-                        return true;
-                    }
-                }
-
-                if (titleContains is not null)
-                {
-                    var title = new StringBuilder(256);
-                    _ = GetWindowText(window, title, title.Capacity);
-                    if (!title.ToString().Contains(titleContains, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                }
-
-                found = window;
-                return false;
-            },
-            IntPtr.Zero);
-
-        return found;
-    }
 
     internal static bool TryGetMonitorRect(IntPtr window, out NativeRect rect)
     {
@@ -190,27 +114,6 @@ internal static class WindowNativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowVisible(IntPtr window);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1838", Justification = "Bounded Unicode buffer matches the existing Win32 marshalling contract.")]
-    private static extern int GetClassName(IntPtr window, StringBuilder className, int maximumLength);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1838", Justification = "Bounded Unicode buffer matches the existing Win32 marshalling contract.")]
-    private static extern int GetWindowText(IntPtr window, StringBuilder text, int maximumLength);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
-
-    private delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
-
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(
@@ -225,18 +128,6 @@ internal static class WindowNativeMethods
     [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindowCore(IntPtr window);
-
-    [DllImport("user32.dll", EntryPoint = "ShowWindow")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ShowWindowCore(IntPtr window, int command);
-
-    [DllImport("user32.dll", EntryPoint = "BringWindowToTop")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool BringWindowToTopCore(IntPtr window);
-
-    [DllImport("user32.dll", EntryPoint = "IsWindow")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowCore(IntPtr window);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct NativeRect

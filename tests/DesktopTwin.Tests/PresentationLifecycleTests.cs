@@ -31,39 +31,29 @@ public sealed class PresentationLifecycleTests
     }
 
     [Fact]
-    public void AutoLoginCommandsUpdateThePendingWatcherImmediately() => RunOnSta(() =>
+    public void AutoLoginCommandsUpdateCredentialProvider() => RunOnSta(() =>
     {
         using var rig = new SessionTestRig();
         rig.Settings.Update(settings => settings with { Automation = settings.Automation with { AutoLoginEnabled = false } });
-        rig.AutoLogin.ReadEnabled = () => rig.Settings.Current.Automation.AutoLoginEnabled;
-        _ = rig.Service.StartAsync();
-        Assert.Equal(0, rig.AutoLogin.Starts);
-        using var credentials = new AutoLoginService(rig.Settings);
+        var credentials = new AutoLoginService(rig.Settings);
         Assert.True(credentials.SavePassword("synthetic-test-password"));
         using var viewModel = new MainWindowViewModel(rig.Service, rig.Settings, credentials);
-        var queries = rig.Platform.Queries;
-
+        Assert.False(credentials.TryGetCredential(out _));
         Assert.True(viewModel.ToggleAutoLoginCommand.ExecuteAsync(null).IsCompletedSuccessfully);
-        Assert.True(rig.Settings.Current.Automation.AutoLoginEnabled);
-        Assert.Equal(1, rig.AutoLogin.Starts);
-        var stops = rig.AutoLogin.Stops;
+        Assert.True(credentials.TryGetCredential(out var supplied));
+        Assert.Equal("synthetic-test-password", supplied.Password);
+        Assert.Equal("synthetic-test-password", credentials.GetCredential()?.Password);
         Assert.True(viewModel.ToggleAutoLoginCommand.ExecuteAsync(null).IsCompletedSuccessfully);
-        Assert.False(rig.Settings.Current.Automation.AutoLoginEnabled);
-        Assert.Equal(stops + 1, rig.AutoLogin.Stops);
-
+        Assert.False(credentials.TryGetCredential(out _));
+        Assert.Null(credentials.GetCredential());
         Assert.True(viewModel.ToggleAutoLoginCommand.ExecuteAsync(null).IsCompletedSuccessfully);
-        Assert.Equal(2, rig.AutoLogin.Starts);
-        stops = rig.AutoLogin.Stops;
         viewModel.ClearAutoLoginPasswordCommand.Execute(null);
-        Assert.False(rig.Settings.Current.Automation.AutoLoginEnabled);
+        Assert.False(credentials.TryGetCredential(out _));
         Assert.False(credentials.HasStoredPassword);
-        Assert.Equal(stops + 1, rig.AutoLogin.Stops);
-        Assert.Equal(queries, rig.Platform.Queries);
-        Assert.Single(rig.View.Client.Connections);
     });
 
     [Fact]
-    public async Task HiddenUnconnectedFullscreenDoesNotScanForCredentials()
+    public async Task DisconnectedFullscreenDoesNotForceTopmost()
     {
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name
             ?? throw new DirectoryNotFoundException("Missing test configuration directory.");

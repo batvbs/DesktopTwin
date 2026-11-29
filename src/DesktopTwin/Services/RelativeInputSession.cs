@@ -143,7 +143,7 @@ internal sealed class RelativeInputSession : IDisposable
     {
         var now = _signal.Milliseconds;
         var previous = Interlocked.Exchange(ref _armedUntil, allowed ? now + 250 : 0);
-        if (!allowed && previous != 0) _queue.Clear();
+        if (previous != 0 && (!allowed || previous <= now)) _queue.Revoke();
         if (allowed ? previous <= now : previous != 0) Signal();
     }
 

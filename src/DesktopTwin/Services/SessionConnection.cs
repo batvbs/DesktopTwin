@@ -31,7 +31,6 @@ internal sealed class SessionConnection(
 
     internal SessionConnectionPhase Phase { get; private set; }
     internal bool IsActive => Phase != SessionConnectionPhase.Idle;
-    internal bool SuppressCredentialDialogFill { get; private set; }
     internal event EventHandler<ChildSessionConnectionFailedEventArgs>? Failed;
     internal event Action<int, int, TimeSpan, bool>? Retrying;
 
@@ -52,7 +51,6 @@ internal sealed class SessionConnection(
         _completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _settingsChange = settingsChange;
         _retry = 0;
-        SuppressCredentialDialogFill = false;
         _acceptDisconnectFailure = false;
         StartAttempt(reconnect);
         return _completion.Task;
@@ -121,7 +119,6 @@ internal sealed class SessionConnection(
         if (_retry >= maximum) { Fail(error); return; }
         _retry++;
         Phase = SessionConnectionPhase.RetryDelay;
-        SuppressCredentialDialogFill = !_settingsChange;
         var delay = TimeSpan.FromSeconds(_settingsChange ? 1 << _retry : 4);
         Schedule(delay, () => StartAttempt(reconnect: true));
         Retrying?.Invoke(_retry, maximum, delay, _settingsChange);
@@ -132,7 +129,6 @@ internal sealed class SessionConnection(
         if (_disposed || Phase != SessionConnectionPhase.Connecting) return false;
         CancelTimer();
         Phase = SessionConnectionPhase.Idle;
-        SuppressCredentialDialogFill = false;
         _acceptDisconnectFailure = true;
         _completion?.TrySetResult(true);
         return true;

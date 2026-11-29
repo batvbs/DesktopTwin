@@ -13,7 +13,7 @@ public sealed class DpapiProtectorTests
         try
         {
             using var settings = new SettingsService(directory);
-            using var autoLogin = new AutoLoginService(settings);
+            var autoLogin = new AutoLoginService(settings);
             settings.Update(s => s with { Automation = s.Automation with { AutoLoginUserName = "synthetic-account" } });
             Assert.True(autoLogin.SavePassword(plain));
             Assert.True(autoLogin.HasStoredPassword);

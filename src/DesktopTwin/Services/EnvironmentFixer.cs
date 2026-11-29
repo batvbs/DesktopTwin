@@ -43,9 +43,6 @@ public static partial class EnvironmentFixer
             case "termservice-key-broken":
                 return FixServiceKey(cancellationToken);
 
-            case "rdp-tool-persistence":
-                return FixToolPersistence();
-
             case "rdp-security-downgraded":
                 return FixRdpSecurity();
 
@@ -143,7 +140,6 @@ public static partial class EnvironmentFixer
             return new Result(false, Locale.Get("Fix.RegistryStillForeignDll"));
         }
 
-        var persistence = FixToolPersistence();
         var restart = RestartTermService(cancellationToken);
 
         if (!restart.Success)
@@ -152,7 +148,6 @@ public static partial class EnvironmentFixer
         }
 
         var message = Locale.Get("Fix.RestoredNative");
-        message += " " + persistence.Message;
         message += backupPath is null
             ? string.Empty
             : Locale.Format("Fix.BackupSaved", backupPath);

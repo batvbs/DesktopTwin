@@ -6,6 +6,26 @@ namespace DesktopTwin.Tests;
 public sealed class InputHotPathTests
 {
     [Fact]
+    public void RevocationKeepsItsBarrierOutsideClearedInputAndGuardsFreshPackets()
+    {
+        var queue = new InputPacketQueue();
+        var old = queue.RevocationVersion;
+        Assert.True(queue.TryAdd(new(InputOperation.Button, 1, 1)));
+        queue.Revoke();
+        var current = queue.RevocationVersion;
+        Assert.NotEqual(old, current);
+        Assert.True(queue.TryAdd(new(InputOperation.Move, 7, 9)));
+        Assert.False(queue.TryTake(old, out _));
+        queue.Clear(old);
+        Assert.True(queue.TryTake(current, out var fresh));
+        Assert.Equal((InputOperation.Move, 7, 9), (fresh.Operation, fresh.X, fresh.Y));
+        Assert.True(queue.TryAdd(new(InputOperation.Key, 1, 1)));
+        queue.Clear(current);
+        Assert.False(queue.TryTake(current, out _));
+        Assert.Equal(current, queue.RevocationVersion);
+    }
+
+    [Fact]
     public void OnlyAnEmptyQueueTransitionRequiresAWake()
     {
         var queue = new InputPacketQueue();

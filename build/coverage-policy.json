@@ -20,6 +20,5 @@
   "DesktopTwin.Services.RelativeInputPump": { "line": 0.95, "branch": 0.90, "asyncMethods": ["RunAsync"] },
   "DesktopTwin.Services.DesktopSessionHost": { "line": 0.95, "branch": 0.90 },
   "DesktopTwin.Credentials.AccountCredentialStore": { "line": 0.95, "branch": 0.90 },
-  "DesktopTwin.Services.CredentialDialogWatch": { "line": 0.95, "branch": 0.90, "asyncMethods": ["RunAsync"] },
   "DesktopTwin.Services.SessionConnection": { "line": 0.95, "branch": 0.90 }
 }

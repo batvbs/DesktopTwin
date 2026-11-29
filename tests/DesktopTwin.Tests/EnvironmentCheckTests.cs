@@ -7,6 +7,27 @@ namespace DesktopTwin.Tests;
 public sealed class EnvironmentCheckTests
 {
     [Fact]
+    public void GenericUpdaterNameDoesNotIdentifyAnRdpTool()
+    {
+        Assert.False(ChildSessionEnvironmentCheck.ContainsKeyword(@"C:\Program Files\PhotoBackup\autoupdate.bat"));
+        Assert.True(ChildSessionEnvironmentCheck.ContainsKeyword(@"C:\Tools\RDPWrap\autoupdate.bat"));
+    }
+
+    [Fact]
+    public async Task SuspectedPersistenceRequiresManualReview()
+    {
+        var issues = new List<ChildSessionEnvironmentCheck.Issue>();
+        ChildSessionEnvironmentCheck.CollectToolPersistenceIssue(issues,
+            [new ChildSessionEnvironmentCheck.ToolPersistenceHit("task", @"\Example", "rdpwrap")], true);
+        var persistence = Assert.Single(issues, issue => issue.Id == "rdp-tool-persistence");
+        Assert.False(persistence.CanAutoFix);
+        Assert.Contains("扫描不完整", persistence.Summary);
+        Assert.Contains(issues, issue => issue.Id == "rdp-tool-persistence-incomplete");
+        var result = await EnvironmentFixer.FixAsync("rdp-tool-persistence", CancellationToken.None);
+        Assert.False(result.Success);
+    }
+
+    [Fact]
     public void ReadingTermsrvSnapshotDoesNotStartSystemVerification()
     {
         ChildSessionEnvironmentCheck.InvalidateTermsrvCache();

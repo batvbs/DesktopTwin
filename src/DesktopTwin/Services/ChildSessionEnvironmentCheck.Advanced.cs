@@ -34,7 +34,6 @@ public static partial class ChildSessionEnvironmentCheck
         "rdp_cnc",
         "rdp-cnc",
         "rdp-switch",
-        "autoupdate.bat",
         "rdpwrap.ini"
     ];
 
@@ -54,14 +53,7 @@ public static partial class ChildSessionEnvironmentCheck
 
     internal sealed record RdpSecurityDowngrade(string Name, int Current, int Expect);
 
-    internal sealed record ToolPersistenceHit(
-        string Kind,
-        string Target,
-        string Reason,
-        string TaskPath = "",
-        string RegistryRoot = "",
-        string RegistryPath = "",
-        string ValueName = "");
+    internal sealed record ToolPersistenceHit(string Kind, string Target, string Reason);
 
     internal static ServiceDllEntry GetServiceDllEntry()
     {
@@ -178,12 +170,7 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    internal static IReadOnlyList<ToolPersistenceHit> GetToolPersistenceHits()
-    {
-        return GetToolPersistenceHits(out _);
-    }
-
-    internal static IReadOnlyList<ToolPersistenceHit> GetToolPersistenceHits(out bool scanIncomplete)
+    private static List<ToolPersistenceHit> GetToolPersistenceHits(out bool scanIncomplete)
     {
         int scanGeneration;
         lock (ObligationGate)
@@ -195,11 +182,6 @@ public static partial class ChildSessionEnvironmentCheck
         var hits = new List<ToolPersistenceHit>(
             GetCachedTaskHits(deep, out var scannedNow, out var taskScanIncomplete));
         hits.AddRange(GetRunKeyHits(out var runIncomplete));
-
-        lock (ScanGate)
-        {
-            _runScanIncomplete = runIncomplete;
-        }
 
         ReleaseStickyDeepScanIfClean(
             hits,
@@ -292,7 +274,6 @@ public static partial class ChildSessionEnvironmentCheck
             _taskScanAt = DateTime.MinValue;
             _taskScanDeep = false;
             _taskScanIncomplete = false;
-            _runScanIncomplete = false;
         }
 
         InvalidateTermsrvCache();
@@ -362,10 +343,8 @@ public static partial class ChildSessionEnvironmentCheck
             CanAutoFix: true));
     }
 
-    private static void CollectToolPersistenceIssue(List<Issue> issues)
+    internal static void CollectToolPersistenceIssue(List<Issue> issues, IReadOnlyList<ToolPersistenceHit> hits, bool scanIncomplete)
     {
-        var hits = GetToolPersistenceHits(out var scanIncomplete);
-
         if (scanIncomplete)
         {
             issues.Add(new Issue(
@@ -409,7 +388,7 @@ public static partial class ChildSessionEnvironmentCheck
             "rdp-tool-persistence",
             Locale.Get("Check.Persistence.Title"),
             Locale.Format(
-                IsTaskScanIncomplete()
+                scanIncomplete
                     ? "Check.Persistence.SummaryIncomplete"
                     : "Check.Persistence.Summary",
                 tasks,
@@ -417,7 +396,7 @@ public static partial class ChildSessionEnvironmentCheck
             Locale.Format("Check.Persistence.Detail", builder.ToString()),
             Severity.Notice,
             IsBlocking: false,
-            CanAutoFix: true));
+            CanAutoFix: false));
     }
 
     private static void CollectRdpSecurityIssue(List<Issue> issues)
@@ -510,7 +489,8 @@ public static partial class ChildSessionEnvironmentCheck
             CanAutoFix: false));
     }
 
-    private static void AppendAdvancedSpecs(List<Issue> all, Dictionary<string, Issue> active)
+    private static void AppendAdvancedSpecs(List<Issue> all, Dictionary<string, Issue> active,
+        IReadOnlyList<ToolPersistenceHit> persistence, bool scanIncomplete)
     {
         var dllEntry = GetServiceDllEntry();
         AddOrInactive(
@@ -534,10 +514,7 @@ public static partial class ChildSessionEnvironmentCheck
             deviations.Count == 0 ? Locale.Get("Check.None") : deviations.Count.ToString(CultureInfo.InvariantCulture),
             blocking: true);
 
-        var persistence = GetToolPersistenceHits();
-
         var scanReadable = IsTaskScanReadable();
-        var scanIncomplete = IsTaskScanIncomplete();
         var persistenceState = !scanReadable
             ? Locale.Get("Check.Persistence.Unreadable")
             : scanIncomplete
@@ -613,8 +590,6 @@ public static partial class ChildSessionEnvironmentCheck
 
     private static bool _taskScanIncomplete;
 
-    private static bool _runScanIncomplete;
-
     private static bool _taskScanDeep;
 
     private static bool _persistenceDeepScanSticky;
@@ -628,14 +603,6 @@ public static partial class ChildSessionEnvironmentCheck
     internal static void RestoreDeepScanObligation(bool pending)
     {
         _persistenceDeepScanSticky = pending;
-    }
-
-    internal static bool IsTaskScanIncomplete()
-    {
-        lock (ScanGate)
-        {
-            return _taskScanIncomplete || _runScanIncomplete;
-        }
     }
 
     internal static bool IsTaskScanReadable()
@@ -741,8 +708,7 @@ public static partial class ChildSessionEnvironmentCheck
                     hits.Add(new ToolPersistenceHit(
                         "task",
                         taskPath,
-                        Locale.Get("Check.Persistence.Reason.Name"),
-                        TaskPath: taskPath));
+                        Locale.Get("Check.Persistence.Reason.Name")));
                     continue;
                 }
 
@@ -769,8 +735,7 @@ public static partial class ChildSessionEnvironmentCheck
                 hits.Add(new ToolPersistenceHit(
                     "task",
                     taskPath,
-                    Locale.Get("Check.Persistence.Reason.Content"),
-                    TaskPath: taskPath));
+                    Locale.Get("Check.Persistence.Reason.Content")));
             }
         }
 
@@ -845,12 +810,7 @@ public static partial class ChildSessionEnvironmentCheck
                     hits.Add(new ToolPersistenceHit(
                         "run",
                         $"{label}\\{path} → {name}",
-                        data,
-                        RegistryRoot: root == Registry.CurrentUser ? "HKCU"
-                            : root == Registry.Users ? "HKU"
-                            : "HKLM",
-                        RegistryPath: path,
-                        ValueName: name));
+                        data));
                 }
             }
             catch (Exception exception) when (exception is SecurityException
@@ -891,7 +851,7 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    private static bool ContainsKeyword(string text)
+    internal static bool ContainsKeyword(string text)
     {
         foreach (var keyword in ToolKeywords)
         {

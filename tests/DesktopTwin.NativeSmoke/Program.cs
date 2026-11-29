@@ -83,11 +83,9 @@ internal static class Program
         try
         {
             window.EnterFullscreen();
-            if (window.IsVisible || window.CredentialDialogWatchEnabled)
-                throw new InvalidOperationException("Hidden unconnected fullscreen must not scan for credentials.");
+            if (window.IsVisible || window.Topmost)
+                throw new InvalidOperationException("Disconnected fullscreen must not force topmost.");
             window.Hide();
-            if (window.CredentialDialogWatchEnabled)
-                throw new InvalidOperationException("Hidden credential observation did not stop.");
             window.ExitFullscreen();
             rig.View.Client.ConnectError = new ArgumentException("synthetic configuration error");
             if (!rig.Service.StartAsync().IsCompletedSuccessfully)
@@ -98,7 +96,7 @@ internal static class Program
                 throw new InvalidOperationException("Disposed presentation received a queued failure.");
             if (window.RdpHost.ConnectedState != 0)
                 throw new InvalidOperationException("Probe unexpectedly established a connection.");
-            Console.WriteLine("PASS: hidden credential observation and disposed notifications; Connected=0.");
+            Console.WriteLine("PASS: disconnected fullscreen and disposed notifications; Connected=0.");
             return 0;
         }
         finally
