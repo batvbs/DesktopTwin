@@ -44,7 +44,6 @@ internal sealed class RdpActiveXHost : AxHost
     internal event EventHandler? DesktopSizeChanged;
     private readonly RdpSmartSizingController _smartSizing;
     private bool _inputBlocked;
-    private Func<(string UserName, string Domain, string Password)?>? _credentialProvider;
 
     internal event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
 
@@ -78,18 +77,6 @@ internal sealed class RdpActiveXHost : AxHost
                 GetComProperty(GetRequiredOcx(), "Connected"),
                 CultureInfo.InvariantCulture);
         }
-    }
-
-    /// <summary>
-    /// 设置自动登录凭据的来源。每次发起连接时都会调用一次，取不到就退回交互式输入。
-    ///
-    /// 用回调而不是缓存值：设置类重连（改分辨率、切音频）也会走连接流程，
-    /// 回调能保证这些路径同样拿得到最新凭据。
-    /// </summary>
-    internal void SetCredentialProvider(
-        Func<(string UserName, string Domain, string Password)?>? provider)
-    {
-        _credentialProvider = provider;
     }
 
     internal void ConnectToChildSession(DrawingSize desktopSize)
@@ -175,8 +162,6 @@ internal sealed class RdpActiveXHost : AxHost
                 + $"硬件解码属性接受={accepted.HardwareDecoding}。属性接受不代表运行时已经启用。");
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
-
-        ApplyCredentials(client);
 
         _disconnectRequested = false;
         _connectionAttemptInProgress = true;
@@ -745,72 +730,6 @@ internal sealed class RdpActiveXHost : AxHost
             // 旧版 MsTscAx 可能不支持该扩展属性，继续使用原有显示行为。
         }
     }
-
-    /// <summary>
-    /// 把自动登录凭据交给 RDP 客户端。
-    ///
-    /// 每一步都单独兜住异常：凭据设不上只是退回「让用户自己输」，
-    /// 不该因为一个可选属性不支持就让整次连接失败。
-    /// </summary>
-    private void ApplyCredentials(object client)
-    {
-        var credential = _credentialProvider?.Invoke();
-        if (credential is not { } value || string.IsNullOrWhiteSpace(value.UserName))
-        {
-            // 这里以前是静默返回的：连不上时完全看不出是「没提供凭据」还是
-            // 「提供了但认证失败」，两种情况的修法完全不同。
-            AppLog.Info("自动登录：本次连接没有可用凭据，将走交互式输入。");
-            return;
-        }
-
-        AppLog.Info(
-            $"自动登录：已提供凭据（用户 {value.UserName}，"
-            + $"域 {(string.IsNullOrEmpty(value.Domain) ? "空" : value.Domain)}，"
-            + $"密码长度 {value.Password?.Length ?? 0}）。");
-
-        try
-        {
-            SetComProperty(client, "UserName", value.UserName);
-        }
-        catch (Exception exception) when (IsCredentialStepException(exception))
-        {
-            AppLog.Warn("设置 RDP 登录用户名失败，将退回手动输入。", exception);
-        }
-
-        if (!string.IsNullOrWhiteSpace(value.Domain))
-        {
-            try
-            {
-                SetComProperty(client, "Domain", value.Domain);
-            }
-            catch (Exception exception) when (IsCredentialStepException(exception))
-            {
-                AppLog.Warn("设置 RDP 登录域失败，将退回手动输入。", exception);
-            }
-        }
-
-        if (string.IsNullOrEmpty(value.Password))
-        {
-            return;
-        }
-
-        try
-        {
-            // 密码只经过 RDP 的凭据通道，不写入任何持久化存储。
-            ((IMsRdpClientNonScriptable)client).put_ClearTextPassword(value.Password);
-        }
-        catch (Exception exception) when (IsCredentialStepException(exception))
-        {
-            AppLog.Warn("设置 RDP 登录密码失败，将退回手动输入。", exception);
-        }
-    }
-
-    private static bool IsCredentialStepException(Exception exception) =>
-        exception.GetBaseException() is COMException
-            or InvalidCastException
-            or TargetInvocationException
-            or MissingMemberException
-            or InvalidOperationException;
 
     private static object? InvokeComMethod(object target, string methodName, params object[]? args)
     {

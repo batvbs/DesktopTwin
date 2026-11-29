@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DesktopTwin.Models;
 
@@ -33,10 +35,9 @@ public sealed record AppSettings
     /// </summary>
     public WindowSettings Window { get; init; } = new();
 
-    /// <summary>
-    /// 分身自动登录设置。
-    /// </summary>
-    public AutomationSettings Automation { get; init; } = new();
+    [JsonPropertyName("Automation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? LegacyAutomation { get; init; }
 
     /// <summary>
     /// 用户是否已确认过「本程序会修改系统级 Child Sessions 开关」的首次运行提示。
@@ -205,43 +206,6 @@ public sealed record WindowSettings
     /// 用户点过图钉后记下来，之后每次进全屏都保持固定。
     /// </summary>
     public bool FullscreenBarPinned { get; init; }
-}
-
-/// <summary>分身自动登录设置。</summary>
-public sealed record AutomationSettings
-{
-    /// <summary>
-    /// 是否启用分身自动登录。默认开启：没存密码时只尝试 RDP 记住的上一次凭据，
-    /// 失败或没有就退回手动输入，不会静默改变任何东西。
-    /// </summary>
-    public bool AutoLoginEnabled { get; init; } = true;
-
-    /// <summary>
-    /// 自动登录使用的用户名。留空表示使用当前 Windows 账户。
-    /// </summary>
-    public string? AutoLoginUserName { get; init; }
-
-    /// <summary>
-    /// 各账户的自动登录密码：键是用户名（不区分大小写），值是 DPAPI 加密后的 Base64。
-    ///
-    /// 为什么是字典而不是单个密码：本机的「桌面分身」可以换不同账户登录
-    /// （例如主号挂游戏、小号跑脚本）。每个账户的密码都要单独存一份，
-    /// 连接时按「当前要登录的账户」取对应那一份——否则换账户后要么登录失败，
-    /// 要么被迫把上一个账户的密码覆盖掉。
-    ///
-    /// DPAPI 是 CurrentUser 作用域：这份数据只有当前 Windows 账户能解开，
-    /// 拷到别的机器或别的账户下都无效。
-    /// </summary>
-    public ImmutableDictionary<string, string> AutoLoginPasswords { get; init; } =
-        ImmutableDictionary.Create<string, string>(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// 仅用于把 0.2.3 测试版的「单账户密码」搬到 <see cref="AutoLoginPasswords"/>。
-    ///
-    /// 读出来就立刻迁移并清空，之后不再写。测试版用户升级时不必重新输入一次密码。
-    /// </summary>
-    [System.Text.Json.Serialization.JsonPropertyName("AutoLoginPassword")]
-    public string? LegacyAutoLoginPassword { get; init; }
 }
 
 /// <summary>

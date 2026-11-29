@@ -44,9 +44,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// <summary>是否显示未触发的检查项。按 Shift 打开时为 true。</summary>
     private readonly bool _showAll;
 
-    /// <summary>是否补一条「密码可能不正确」的运行时结论。</summary>
-    private bool _credentialHint;
-
     /// <summary>最近一次渲染的结论，供「反馈问题」拼标题用。</summary>
     private IReadOnlyList<ChildSessionEnvironmentCheck.Issue> _lastIssues = [];
 
@@ -85,14 +82,9 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// <param name="startupFailure">
     /// true 时在顶部显示「启动失败」横幅——面板是被启动失败带出来的，而不是用户主动打开的。
     /// </param>
-    /// <param name="credentialHint">
-    /// true 时补一条「密码可能不正确」的运行时结论。只有「刚连接失败」的现场才该带上：
-    /// 它描述的是上一次尝试，不属于环境状态。
-    /// </param>
-    public DiagnosticsWindow(bool showAll, bool startupFailure = false, bool credentialHint = false)
+    public DiagnosticsWindow(bool showAll, bool startupFailure = false)
     {
         _showAll = showAll;
-        _credentialHint = credentialHint;
 
         Title = Locale.Get("Diag.Title");
         Width = 760;
@@ -174,29 +166,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         _startupBanner.Visibility = Visibility.Visible;
         Activate();
     }
-
-    /// <summary>
-    /// 打开 / 收起「密码可能不正确」这条运行时结论，并立即重绘。
-    /// 用户在这里重设密码成功后调用 false，让那条提示跟着消失。
-    /// </summary>
-    internal void SetCredentialHint(bool value)
-    {
-        if (_credentialHint == value)
-        {
-            return;
-        }
-
-        _credentialHint = value;
-        Refresh();
-    }
-
-    /// <summary>
-    /// 「用自带自动登录修复」被点击。
-    ///
-    /// 这一项不是注册表修复，需要弹密码框、改设置里的开关，都是 UI 动作，
-    /// 因此交给宿主处理；面板只负责发起。
-    /// </summary>
-    internal event EventHandler? PasswordSetupRequested;
 
     private Grid BuildLayout()
     {
@@ -343,7 +312,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private Task<DiagnosticSnapshot> CollectSnapshotAsync()
     {
-        var credentialHint = _credentialHint;
         var invalidate = _invalidateScan;
         _invalidateScan = false;
         return Task.Run(() =>
@@ -354,8 +322,8 @@ internal sealed class DiagnosticsWindow : FluentWindow
                 ChildSessionEnvironmentCheck.RequestTermsrvVerification();
             }
             var issues = _showAll
-                ? ChildSessionEnvironmentCheck.CollectAll(credentialHint)
-                : ChildSessionEnvironmentCheck.Collect(credentialHint);
+                ? ChildSessionEnvironmentCheck.CollectAll()
+                : ChildSessionEnvironmentCheck.Collect();
             var state = ChildSessionEnvironmentCheck.GetTermsrvState();
             return new DiagnosticSnapshot(issues,
                 ChildSessionEnvironmentCheck.IsTermsrvVerifying,
@@ -575,10 +543,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
         {
             var fixButton = new Wpf.Ui.Controls.Button
             {
-                // 这一项的动作是「设置密码 + 打开自动登录」，写成「修复」太含糊。
-                Content = issue.Id == "credential-rejected"
-                    ? Locale.Get("Diag.Button.SetPassword")
-                    : Locale.Get("Diag.Button.Fix"),
+                Content = Locale.Get("Diag.Button.Fix"),
                 Appearance = ControlAppearance.Primary,
                 MinWidth = 72,
                 VerticalAlignment = VerticalAlignment.Top,
@@ -657,15 +622,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
     {
         if (_fixInProgress)
         {
-            return;
-        }
-
-        // 「用自带自动登录修复」不碰注册表：打开密码设置窗口由宿主完成。
-        // 也因此不需要「会修改系统设置」那个确认框，直接交给用户输入密码即可。
-        if (issue.Id == "credential-rejected")
-        {
-            _statusText.Text = Locale.Get("Diag.Status.PasswordSetup");
-            PasswordSetupRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
 

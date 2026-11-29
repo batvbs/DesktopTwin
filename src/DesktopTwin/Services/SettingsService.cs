@@ -152,7 +152,7 @@ public sealed class SettingsService : IDisposable
             var settings = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions)
                 ?? new AppSettings { SettingsVersion = AppSettings.CurrentVersion };
 
-            _migrated = AppSettingsNormalizer.NormalizeAndMigrate(ref settings, Environment.UserName);
+            _migrated = AppSettingsNormalizer.NormalizeAndMigrate(ref settings);
             return settings;
         }
         catch (Exception exception) when (exception is IOException

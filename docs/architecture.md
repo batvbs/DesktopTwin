@@ -9,7 +9,6 @@
 | `MainWindow` / `MainWindowViewModel` | 显示、命令、用户提示和服务组装 |
 | `WpfDesktopSessionView` / `RdpSessionClient` | 将具体窗口与原生控件适配到 UI 无关的会话端口 |
 | `DesktopSessionHost` | 延迟创建一个视窗，配置初值、转发事件并负责关闭前解除订阅 |
-| `AccountCredentialStore` | 无平台依赖的账户密码策略，使用注入的保护函数、快照读取和原子更新；发布不可变密文表 |
 | `TrayIconController` | 托盘菜单与具体窗口的呈现交互，属于 View 层 |
 | `ChildSessionService` | 通过注入的依赖编排启动、注销、程序启动与状态发布 |
 | `SessionConnection` | 唯一的连接阶段、重连合并、重试预算和截止时间所有者 |
@@ -27,7 +26,7 @@
 
 App 提供视窗工厂并保留具体 MainWindow 引用。会话服务只使用 `IDesktopSessionView`、`IRdpSessionClient`，不创建或引用具体窗口和 ActiveX 控件。视窗配置失败会关闭部分创建的视窗，重试时重新创建；关闭前先解除事件订阅。
 
-架构测试禁止任何服务依赖具体窗口，没有豁免名单；契约和 DesktopSessionHost 也不能依赖 WPF 或 Interop。会话编排、连接状态机和注销观察不依赖 WPF、Interop、注册表或具体自动登录实现。App 显式注入 Windows 平台适配器、UI 调度器、`TimeProvider` 与凭据读取委托；ViewModel 接收同一个自动登录服务。平台端口只返回不可变的预检摘要与阻塞结论。ViewModel 通过幂等 `Dispose` 释放资源；WPF 窗口在关闭时调用。发布门禁见 [质量门禁](quality-gates.md)。
+架构测试禁止任何服务依赖具体窗口，没有豁免名单；契约和 DesktopSessionHost 也不能依赖 WPF 或 Interop。会话编排、连接状态机和注销观察不依赖 WPF、Interop 或注册表。App 显式注入 Windows 平台适配器、UI 调度器和 `TimeProvider`。平台端口只返回不可变的预检摘要与阻塞结论。ViewModel 通过幂等 `Dispose` 释放资源；WPF 窗口在关闭时调用。发布门禁见 [质量门禁](quality-gates.md)。
 
 ## 画面布局
 
@@ -59,7 +58,7 @@ App 提供视窗工厂并保留具体 MainWindow 引用。会话服务只使用 
 
 `SessionConnection` 的阶段只有空闲、等待断开、等待会话释放、连接中、重试退避。连接操作持有一个完成信号和一个当前计时器。首次连接错误最多重试一次，退避 4 秒；设置重连错误最多重试三次，退避 2/4/8 秒。断开观察与登录等待各自最多 60 秒，会话释放最多 10 秒；超时直接结束该操作，不启动新一轮重试。这些阶段预算不是整次操作的总耗时保证。
 
-重连先发出断开，随后每 200ms 检查控件状态与会话活动状态，条件满足立即连接；删除控件里的固定 1 秒延迟及排队重连。等待期间连续修改设置只合并意图，实际连接时读取最新尺寸和配置；已经进入连接的修改会取消当前尝试并重新应用。成功后才发布对应设置完成事件；失败或超时保留待应用设置供下次显式连接使用。自动登录凭据在每次连接开始时交给 RDP 客户端；系统仍显示凭据框时由用户输入。
+重连先发出断开，随后每 200ms 检查控件状态与会话活动状态，条件满足立即连接。等待期间连续修改设置只合并意图，实际连接时读取最新尺寸和配置；已经进入连接的修改会取消当前尝试并重新应用。程序不解密或提交登录凭据；Windows 显示凭据框时由用户输入。
 
 每次阶段转换都会处置旧计时器并推进回调版本，已排入 UI 队列的旧回调也不能影响新操作。退避不沿用上一轮连接的截止时间，下一轮登录重新计时；回调缺失不再依赖 500ms 状态采样来判断超时。时间通过 [.NET TimeProvider](https://learn.microsoft.com/en-us/dotnet/standard/datetime/timeprovider-overview) 注入，测试推进虚拟时间，不创建 WPF Dispatcher、不等待真实退避，也不反射修改私有状态。
 

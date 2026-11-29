@@ -114,16 +114,9 @@ public static partial class ChildSessionEnvironmentCheck
     /// <summary>
     /// 收集当前系统的环境结论。读取失败（键或值不存在、无权限）时跳过该项，不抛异常。
     /// </summary>
-    /// <param name="includeCredentialHint">
-    /// true 时补一条「密码可能不正确」的运行时结论。只在「刚连接失败过」的现场传 true：
-    /// 它不是环境问题，平时带上会把一台干净的系统误标成有问题，也会在启动前的预检里
-    /// 多弹一个确认框。
-    /// </param>
-    public static IReadOnlyList<Issue> Collect(bool includeCredentialHint = false) =>
-        Collect(includeCredentialHint, out _, out _);
+    public static IReadOnlyList<Issue> Collect() => Collect(out _, out _);
 
-    private static List<Issue> Collect(bool includeCredentialHint,
-        out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
+    private static List<Issue> Collect(out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
     {
         var issues = new List<Issue>();
 
@@ -131,9 +124,6 @@ public static partial class ChildSessionEnvironmentCheck
         persistence = GetToolPersistenceHits(out scanIncomplete);
         CollectToolPersistenceIssue(issues, persistence, scanIncomplete);
         CollectTermsrvIssue(issues);
-
-        // 运行时结论放在最后：它依赖上面那些项有没有已经能解释失败的原因。
-        CollectCredentialIssue(issues, includeCredentialHint);
 
         return issues;
     }
@@ -165,34 +155,6 @@ public static partial class ChildSessionEnvironmentCheck
     }
 
     /// <summary>
-    /// 「密码输入错误，或 Microsoft 帐户凭证已过期」。
-    ///
-    /// 这一项和环境无关，是**运行时结论**：凭据被拒时 RDP 只回报「发生了内部错误 /
-    /// 连接被断开」，不给具体原因——密码输错和本机缓存的 Microsoft 帐户凭证过期
-    /// 表现完全一样，程序无法区分，所以文案把两种可能并列。
-    ///
-    /// 两个前提：只在对的现场补（<paramref name="include"/> 为 true），并且没有别的阻塞项。
-    /// 服务没起来、远程桌面被关、DLL 被换这些都能解释失败，此时再说「密码可能错」
-    /// 只会把用户引到错误的方向。
-    /// </summary>
-    private static void CollectCredentialIssue(List<Issue> issues, bool include)
-    {
-        if (!include || HasBlockingIssue(issues))
-        {
-            return;
-        }
-
-        issues.Add(new Issue(
-            "credential-rejected",
-            Locale.Get("Check.Credential.Title"),
-            Locale.Get("Check.Credential.Summary"),
-            Locale.Get("Check.Credential.Detail"),
-            Severity.Notice,
-            IsBlocking: false,
-            CanAutoFix: true));
-    }
-
-    /// <summary>
     /// 是否存在「必然失败」的环境问题。
     /// </summary>
     /// <summary>
@@ -205,10 +167,10 @@ public static partial class ChildSessionEnvironmentCheck
     /// 不参与 <see cref="HasBlockingIssue"/> 之类的判定——未触发项一律
     /// <see cref="Severity.Inactive"/>，界面上分开放。
     /// </summary>
-    public static IReadOnlyList<Issue> CollectAll(bool includeCredentialHint = false)
+    public static IReadOnlyList<Issue> CollectAll()
     {
         var active = new Dictionary<string, Issue>(StringComparer.Ordinal);
-        var issues = Collect(includeCredentialHint, out var persistence, out var scanIncomplete);
+        var issues = Collect(out var persistence, out var scanIncomplete);
         foreach (var issue in issues)
         {
             active[issue.Id] = issue;
@@ -324,16 +286,6 @@ public static partial class ChildSessionEnvironmentCheck
 
         // RDP 破解工具相关的五项
         AppendAdvancedSpecs(all, active, persistence, scanIncomplete);
-
-        // 始终列出（未触发时显示为「未触发」），这样「全部检查项」视图里也能核这条的文案。
-        Add(
-            "credential-rejected",
-            "Check.Credential.Title",
-            "Check.Credential.Summary",
-            "Check.Credential.InactiveDetail",
-            null,
-            null,
-            CanAutoFix: true);
 
         return all;
     }

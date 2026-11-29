@@ -41,12 +41,7 @@ public sealed class SettingsServiceTests : IDisposable
         // 首次运行提示默认未确认
         Assert.False(settings.ChildSessionNoticeAccepted);
 
-        Assert.True(settings.Automation.AutoLoginEnabled);
-
-        // 密码表默认是空的，且按键不区分大小写（多账户各存一份）
-        Assert.Empty(settings.Automation.AutoLoginPasswords);
-        settings = settings with { Automation = settings.Automation with { AutoLoginPasswords = settings.Automation.AutoLoginPasswords.Add("SomeUser", "x") } };
-        Assert.True(settings.Automation.AutoLoginPasswords.ContainsKey("someuser"));
+        Assert.Null(settings.LegacyAutomation);
 
         // 全屏顶栏默认不固定：只在鼠标到顶端时出现
         Assert.False(settings.Window.FullscreenBarPinned);
@@ -181,10 +176,10 @@ public sealed class SettingsServiceTests : IDisposable
             Assert.NotNull(service.Current.Session);
             Assert.NotNull(service.Current.Launch.RecentTargets);
             Assert.NotNull(service.Current.Window);
-            Assert.NotNull(service.Current.Automation.AutoLoginPasswords);
+            Assert.Null(service.Current.LegacyAutomation);
         }
         using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
-        foreach (var section in new[] { "Session", "Launch", "Window", "Automation" })
+        foreach (var section in new[] { "Session", "Launch", "Window" })
             Assert.Equal(System.Text.Json.JsonValueKind.Object, json.RootElement.GetProperty(section).ValueKind);
         using var reloaded = new SettingsService(_directory);
         Assert.NotNull(reloaded.Current.Launch.RecentTargets);
@@ -201,8 +196,8 @@ public sealed class SettingsServiceTests : IDisposable
             """);
         using var service = new SettingsService(_directory);
         Assert.Empty(service.Current.Launch.RecentTargets);
-        Assert.Equal("legacy", service.Current.Automation.AutoLoginPasswords["EXAMPLE"]);
-        Assert.Null(service.Current.Automation.LegacyAutoLoginPassword);
+        Assert.Equal("legacy", service.Current.LegacyAutomation!.Value.GetProperty("AutoLoginPassword").GetString());
+        Assert.Equal(JsonValueKind.Null, service.Current.LegacyAutomation.Value.GetProperty("AutoLoginPasswords").ValueKind);
     }
 
     [Fact]
@@ -362,24 +357,32 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public void 自动登录密码表按账户分别保存且不区分大小写()
+    public void LegacyCredentialDataIsPreservedWithoutActivation()
     {
-        using (var writer = new SettingsService(_directory))
+        var path = Path.Combine(_directory, "settings.json");
+        var original = """
+            {
+              "SettingsVersion": 2,
+              "Automation": {
+                "AutoLoginEnabled": true,
+                "AutoLoginUserName": "ExistingUser",
+                "AutoLoginPassword": "legacy-cipher",
+                "AutoLoginPasswords": { "User": "cipher-a", "USER": "cipher-b" },
+                "OtherLegacySetting": { "value": 42 }
+              }
+            }
+            """;
+        File.WriteAllText(path, original);
+        using var before = JsonDocument.Parse(original);
+        using (var service = new SettingsService(_directory))
         {
-            writer.Update(s => s with { Automation = s.Automation with { AutoLoginPasswords = s.Automation.AutoLoginPasswords.Add("batvb", "enc-1").Add("OtherUser", "enc-2") } });
-            writer.Flush();
+            Assert.NotNull(service.Current.LegacyAutomation);
+            service.Update(settings => settings with { Session = settings.Session with { Topmost = true } });
+            service.Flush();
         }
-
-        using var reader = new SettingsService(_directory);
-        var passwords = reader.Current.Automation.AutoLoginPasswords;
-
-        // 两个账户各存一份，互不覆盖
-        Assert.Equal(2, passwords.Count);
-
-        // 从文件读回来后仍然是忽略大小写的字典（反序列化会重建字典，比较器要补回来）
-        Assert.True(passwords.ContainsKey("BATVB"));
-        Assert.True(passwords.ContainsKey("otheruser"));
-        Assert.Equal("enc-2", passwords["OTHERUSER"]);
+        using var after = JsonDocument.Parse(File.ReadAllText(path));
+        Assert.True(JsonElement.DeepEquals(before.RootElement.GetProperty("Automation"),
+            after.RootElement.GetProperty("Automation")));
     }
 
     [Fact]
@@ -398,66 +401,6 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.False(ElevatedLaunchConsent.IsValid(consent, @"C:\Games\other.exe", "--windowed"));
         Assert.False(ElevatedLaunchConsent.IsValid(consent, path, "--fullscreen"));
         Assert.False(ElevatedLaunchConsent.IsValid(null, path, "--windowed"));
-    }
-
-    [Fact]
-    public void 旧版单账户密码会迁移到多账户表()
-    {
-        // 模拟 0.2.3 测试版写下的设置：只有一个 AutoLoginPassword 字段
-        File.WriteAllText(
-            Path.Combine(_directory, "settings.json"),
-            """
-            {
-              "SettingsVersion": 1,
-              "Automation": {
-                "AutoLoginEnabled": true,
-                "AutoLoginPassword": "enc-legacy"
-              }
-            }
-            """);
-
-        using var service = new SettingsService(_directory);
-        var passwords = service.Current.Automation.AutoLoginPasswords;
-
-        // 迁移到「当前账户」名下，值保持不变（仍是 DPAPI 密文）
-        Assert.Single(passwords);
-        Assert.True(passwords.TryGetValue(Environment.UserName, out var migrated));
-        Assert.Equal("enc-legacy", migrated);
-
-        // 旧字段清空，不再写回
-        Assert.Null(service.Current.Automation.LegacyAutoLoginPassword);
-        service.Flush();
-
-        var json = File.ReadAllText(Path.Combine(_directory, "settings.json"));
-        Assert.DoesNotContain("enc-legacy\",\n    \"AutoLoginPassword", json);
-    }
-
-    [Fact]
-    public void LegacyUuSettingsAreIgnoredAndRemovedOnSave()
-    {
-        var path = Path.Combine(_directory, "settings.json");
-        File.WriteAllText(path, """
-            {
-              "SettingsVersion": 1,
-              "Session": { "DesktopWidth": 2560 },
-              "Automation": {
-                "UuViewSwitchEnabled": true,
-                "UuViewLockEnabled": true,
-                "UuViewSwitchHotkey": "Ctrl+Alt+U",
-                "AutoLoginEnabled": false,
-                "AutoLoginUserName": "ExistingUser",
-                "AutoLoginPasswords": { "ExistingUser": "existing-password" }
-              }
-            }
-            """);
-
-        using var service = new SettingsService(_directory);
-        Assert.Equal(2560, service.Current.Session.DesktopWidth);
-        Assert.False(service.Current.Automation.AutoLoginEnabled);
-        Assert.Equal("ExistingUser", service.Current.Automation.AutoLoginUserName);
-        Assert.Equal("existing-password", service.Current.Automation.AutoLoginPasswords["existinguser"]);
-        service.Flush();
-        Assert.DoesNotContain("UuView", File.ReadAllText(path));
     }
 
     public void Dispose()

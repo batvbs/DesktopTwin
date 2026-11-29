@@ -7,8 +7,7 @@ namespace DesktopTwin.Services;
 /// <summary>Owns one lazily created session view, configuration and event subscriptions.</summary>
 internal sealed class DesktopSessionHost(
     Func<IDesktopSessionView> createView,
-    Func<SessionSettings> readSettings,
-    Func<(string UserName, string Domain, string Password)?> credentialProvider) : IDisposable
+    Func<SessionSettings> readSettings) : IDisposable
 {
     private bool _disposed;
     internal IDesktopSessionView? Current { get; private set; }
@@ -26,7 +25,6 @@ internal sealed class DesktopSessionHost(
         try
         {
             var settings = readSettings();
-            view.RdpHost.SetCredentialProvider(credentialProvider);
             view.RdpHost.SetSmartSizing(settings.SmartSizing);
             view.RdpHost.SetSendSystemShortcutsToRemote(settings.SendSystemShortcutsToRemote);
             view.RdpHost.SetAudioMuted(settings.AudioMuted);

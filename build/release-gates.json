@@ -52,7 +52,7 @@
   "LIFE001": {
     "description": "One lazy view is owned, partial initialization is cleaned up, and event subscriptions end before close.",
     "tests": [
-      "DesktopTwin.Tests.DesktopSessionHostTests.ViewIsLazyAndCreatedOnceWithCurrentSettingsAndFreshCredentials",
+      "DesktopTwin.Tests.DesktopSessionHostTests.ViewIsLazyAndCreatedOnceWithCurrentSettings",
       "DesktopTwin.Tests.DesktopSessionHostTests.EventsForwardTheirEvidenceAndAreDetachedBeforeClose",
       "DesktopTwin.Tests.DesktopSessionHostTests.DisposingUnusedHostDoesNotCreateAViewAndPreventsLaterCreation",
       "DesktopTwin.Tests.DesktopSessionHostTests.ConfigurationFailureClosesPartialViewAndAllowsCleanRetry",
@@ -60,15 +60,12 @@
     ]
   },
   "CRED001": {
-    "description": "Credential policy is platform independent; account operations preserve encrypted reader snapshots and reject failed protection.",
+    "description": "The app does not supply credentials to RDP; legacy credential settings are preserved without activation and elevation consent remains protected.",
     "tests": [
-      "DesktopTwin.Tests.ArchitectureTests.CredentialPolicyDoesNotDependOnUiStorageOrNativePlatform",
-      "DesktopTwin.Tests.AccountCredentialStoreTests.AccountOperationsAreCaseInsensitiveAndIsolated",
-      "DesktopTwin.Tests.AccountCredentialStoreTests.EncryptionFailurePreservesExistingSecretAndDoesNotScheduleSave",
-      "DesktopTwin.Tests.AccountCredentialStoreTests.PublishedTablesDoNotMutateEarlierReaderSnapshots",
-      "DesktopTwin.Tests.AccountCredentialStoreTests.ReadsUseCurrentCiphertextAndNeverCachePlaintext",
+      "DesktopTwin.Tests.ArchitectureTests.RdpSessionContractDoesNotAcceptApplicationCredentials",
+      "DesktopTwin.Tests.SettingsServiceTests.LegacyCredentialDataIsPreservedWithoutActivation",
       "DesktopTwin.Tests.DpapiProtectorTests.SyntheticSecretRoundTripsThroughWindowsProtection",
-      "DesktopTwin.Tests.DpapiProtectorTests.AutoLoginPersistsOnlyProtectedValues"
+      "DesktopTwin.Tests.SettingsServiceTests.提权自动启动的授权与目标程序绑定"
     ]
   },
   "TEST001": {
@@ -309,7 +306,6 @@
       "DesktopTwin.Tests.RelativeInputReceiverTests.RealReceiverReportsItsSessionAndExitsWhenHostDisconnects",
       "DesktopTwin.Tests.RelativeInputReceiverTests.ReceiverStopsWhenTheHostLeaseExpiresEvenIfTheHostProcessIsAlive",
       "DesktopTwin.Tests.RelativeInputReceiverTests.ReceiverRejectsWrongParentAndWrongSessionBeforeAcceptingInput",
-      "DesktopTwin.Tests.PresentationLifecycleTests.AutoLoginCommandsUpdateCredentialProvider",
       "DesktopTwin.Tests.PresentationLifecycleTests.DisposedViewModelIsReleasedWhileTheSessionServiceLives",
       "DesktopTwin.Tests.PresentationLifecycleTests.DisconnectedFullscreenDoesNotForceTopmost",
       "DesktopTwin.Tests.EnvironmentCheckTests.ReadingTermsrvSnapshotDoesNotStartSystemVerification"
@@ -388,7 +384,8 @@
       "DesktopTwin.Tests.ArchitectureTests.ApplicationDoesNotAutomateCredentialDialogs",
       "DesktopTwin.Tests.EnvironmentCheckTests.GenericUpdaterNameDoesNotIdentifyAnRdpTool",
       "DesktopTwin.Tests.EnvironmentCheckTests.SuspectedPersistenceRequiresManualReview",
-      "DesktopTwin.Tests.PresentationLifecycleTests.AutoLoginCommandsUpdateCredentialProvider",
+      "DesktopTwin.Tests.ArchitectureTests.RdpSessionContractDoesNotAcceptApplicationCredentials",
+      "DesktopTwin.Tests.SettingsServiceTests.LegacyCredentialDataIsPreservedWithoutActivation",
       "DesktopTwin.Tests.PresentationLifecycleTests.DisconnectedFullscreenDoesNotForceTopmost"
     ]
   }

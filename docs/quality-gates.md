@@ -10,10 +10,10 @@
 - 三个项目提交 NuGet 锁文件，CI 以 locked mode 还原并审计直接和传递依赖。普通还原就纳入单文件分析器，避免发布时额外引入未锁定的 ILLink 依赖。
 - Debug、Release 均编译与测试，原生冒烟项目参与编译；测试有挂起诊断超时，作业有总超时。
 - `verify-companion-build.ps1` 验证无修改建置不改写代理，强制重建确实重新生成代理且 SHA-256 不变。不以耗时设跨机器门槛；记录的耗时仅供观察。
-- 架构测试限制 Models 对 UI、存储、服务和原生操作的依赖；诊断历史不能依赖窗口或原生操作。所有服务均禁止依赖具体视窗，无豁免。会话端口与 DesktopSessionHost 不能依赖 WPF 或原生控件；会话编排、连接状态机和注销观察还禁止依赖 Windows 实现、注册表和具体自动登录服务。
+- 架构测试限制 Models 对 UI、存储、服务和原生操作的依赖；诊断历史不能依赖窗口或原生操作。所有服务均禁止依赖具体视窗；会话端口与 DesktopSessionHost 不能依赖 WPF 或原生控件。
 - Release 测试必须实际执行、全部通过、零跳过；空或缺少 TRX、运行级清理失败、缺少覆盖率、缺少受保护类型均失败。异步方法生成的状态机也接受覆盖率门槛。
 - 原生桌面、ActiveX 与可见进程夹具使用 `WindowsDesktopTestGroup` 定义的同一集合，隔离共享桌面和 WinForms 状态；保留原有断言与截止时间。纯会话状态、协议和设置测试仍按 xUnit 默认并行执行。[集合并行规则](https://xunit.net/docs/running-tests-in-parallel)
-- `build/coverage-policy.json` 对核心组件分别要求 90–95% 行覆盖率、80–90% 分支覆盖率。SessionConnection、DesktopSessionHost 与 AccountCredentialStore 要求 95% 行、90% 分支覆盖率。外部命令另以真实隔离进程验证输出、退出、超时和进程树清理，不宣称已覆盖所有操作系统错误分支。上传的 Cobertura 保留全应用结果，不把核心覆盖率当作全应用覆盖率。
+- `build/coverage-policy.json` 对核心组件分别要求 90–95% 行覆盖率、80–90% 分支覆盖率。SessionConnection 与 DesktopSessionHost 要求 95% 行、90% 分支覆盖率。外部命令另以真实隔离进程验证输出、退出、超时和进程树清理，不宣称已覆盖所有操作系统错误分支。上传的 Cobertura 保留全应用结果。
 - 保留 XAML 绑定、资源、常量唯一来源检查。图标改为真实枚举成员精确匹配，程序集不存在时失败。
 - Actions 固定提交 SHA，Dependabot 每周检查 NuGet 和 Actions 更新。两种单文件包都接受锁定还原与分析器检查。
 
@@ -32,13 +32,13 @@
 
 WORK001 登记无会话/稳定连接零周期查询、设置写失败不阻断启动、接收端原始启动错误、未授权通道空闲与授权租约失效、全屏登录前不强制置顶和 ViewModel 订阅释放，以及普通快照不启动系统验证的行为。输入仍使用真实嵌入接收端验证空闲与断线；超时测试只授权心跳，不发送实际键鼠事件。没有以全应用覆盖率或硬件耗时替代这些行为证据。
 
-自动登录回归使用临时设置与合成密码，验证启停和清除后 RDP 凭据提供者的行为；架构测试禁止应用依赖 UI Automation。疑似启动项测试验证通用更新脚本不被当作 RDP 工具，且命中项不提供自动删除。
+架构测试检查会话端口不接收程序提供的凭据，旧版 Automation JSON 的回写测试确认加密数据不会丢失；应用不得依赖 UI Automation。疑似启动项测试验证通用更新脚本不被当作 RDP 工具，且命中项不提供自动删除。
 
 ## 尚未解决的架构债务
 
-MainWindowViewModel、MainWindow、环境检查和 AutoLoginService 仍承担较多职责。ChildSessionService 仍组合设置命令、状态文本和自动启动策略，但 Windows 操作、调度和时间均已显式注入，连接重试只由 SessionConnection 拥有。LIFE002 用正常构造的服务、平台/RDP 替身和虚拟时间验证重试、超时、设置合并、过期回调、注销与程序启动取消；不再拼装未初始化对象或反射私有字段。这些测试覆盖编排契约，真实 WTS/ActiveX 连接仍有单独验证边界。
+MainWindowViewModel、MainWindow 和环境检查仍承担较多职责。ChildSessionService 仍组合设置命令、状态文本和自动启动策略，但 Windows 操作、调度和时间均已显式注入，连接重试只由 SessionConnection 拥有。LIFE002 用正常构造的服务、平台/RDP 替身和虚拟时间验证重试、超时、设置合并、过期回调、注销与程序启动取消；真实 WTS/ActiveX 连接仍有单独验证边界。
 
-设置对象图已改为 sealed record、init-only 属性与不可变集合；SettingsService.Update 在短锁内发布完整快照，写盘使用独立锁，避免普通修改等待磁盘 I/O。AccountCredentialStore 通过快照读取与事务更新访问凭据。自动登录只向 RDP 客户端提供凭据，不查找或操作系统凭据框。
+设置对象图使用 sealed record、init-only 属性、不可变集合和只读的旧版 JSON；SettingsService.Update 在短锁内发布完整快照，写盘使用独立锁。旧版 Automation 数据按原有 JSON 值保留，不再参与登录。
 
 ## 已修复项目的发布阻断规则
 
@@ -53,7 +53,7 @@ MainWindowViewModel、MainWindow、环境检查和 AutoLoginService 仍承担较
 | INPUT002 | 重用传输缓冲仍保持顺序；分段回覆完整读取，拒绝无效状态/会话；逾时不续用取消的通道，取消与底层管道的所有权独立 |
 | ARCH001 | 所有服务不得引用具体视窗；会话端口和视窗所有者不得引用 UI 或 Interop |
 | LIFE001 | 延迟创建且只持有一个视窗；配置失败关闭部分创建对象；关闭前解除订阅并保留清理错误 |
-| CRED001 | 密码策略不依赖平台/UI；加密失败保留旧记录、账户操作隔离、更新不修改读者快照、真实 DPAPI 往返验证 |
+| CRED001 | 会话端口不接收程序提供的凭据；旧版设置中的加密数据保留；提权启动授权继续使用 DPAPI |
 | TEST001 | 整合测试只清理自己的程序，退出竞态得到处理；即使所有案例通过，运行级清理失败也阻断发布 |
 | SET001 | 设置对象图不可变；一次修改原子发布；并发冲刷只写完整快照；写盘失败保留未持久化义务，显式冲刷报告错误，解除占用后退出仍保存最新快照 |
 | PROC001 | 输出读取与退出共享命令截止时间；大量输出不死锁；超时终止仍运行的进程树；父进程退出后遗留的输出管道也不能无限等待 |

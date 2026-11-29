@@ -28,7 +28,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
-    private readonly AutoLoginService? _autoLogin;
     private readonly DispatcherTimer _notificationTimer;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
@@ -128,23 +127,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(ToggleAudioMutedCommand))]
     private bool _isAudioReconnectPending;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(AutoLoginMenuHeader))]
-    private bool _autoLoginEnabled;
-
-    [ObservableProperty]
-    private bool _hasAutoLoginPassword;
-
     /// <summary>
     /// 创建 ViewModel 并订阅服务事件。
     /// </summary>
     public MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings)
-        : this(childSessionService, settings, null) { }
-
-    /// <summary>Receives the app-owned credential service independently of session orchestration.</summary>
-    internal MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings, AutoLoginService? autoLogin)
     {
-        _autoLogin = autoLogin;
         using var timing = new PerformanceTrace("界面服务组装（ViewModel）");
         _childSessionService = childSessionService;
         _settings = settings;
@@ -161,9 +148,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _runAsAdministrator = settings.Current.Launch.RunAsAdministrator;
         _targetProgramText = BuildTargetProgramText(settings.Current.Launch.TargetPath);
         _isSmallWindowMode = settings.Current.Window.SmallWindowMode;
-
-        _autoLoginEnabled = settings.Current.Automation.AutoLoginEnabled;
-        _hasAutoLoginPassword = _autoLogin?.HasStoredPassword == true;
 
         _notificationTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -656,13 +640,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         RunAsAdministrator = !RunAsAdministrator;
     }
 
-    /// <summary>
-    /// 自动登录菜单文本。
-    /// </summary>
-    public string AutoLoginMenuHeader => AutoLoginEnabled
-        ? Locale.Get("Menu.AutoLogin.Enabled")
-        : Locale.Get("Menu.AutoLogin.Disabled");
-
     /// <summary>窗口关闭时释放服务事件订阅。</summary>
     public void Dispose()
     {
@@ -729,13 +706,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// <param name="startupFailure">
     /// true 表示这次是被「启动失败」带进来的：面板顶部会显示「启动失败」与下一步引导。
     /// </param>
-    /// <param name="credentialHint">
-    /// true 表示补一条「密码可能不正确」的运行时结论。只有连接失败后的现场才传 true。
-    /// </param>
-    internal void ShowDiagnostics(
-        bool showAll,
-        bool startupFailure = false,
-        bool credentialHint = false)
+    internal void ShowDiagnostics(bool showAll, bool startupFailure = false)
     {
         if (_diagnosticsWindow is { IsLoaded: true } existing)
         {
@@ -744,7 +715,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 existing.MarkStartupFailure();
             }
 
-            existing.SetCredentialHint(credentialHint);
             existing.RefreshNow();
             if (existing.WindowState == WindowState.Minimized)
             {
@@ -755,242 +725,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var window = new DiagnosticsWindow(showAll, startupFailure, credentialHint);
-        window.PasswordSetupRequested += OnPasswordSetupRequested;
+        var window = new DiagnosticsWindow(showAll, startupFailure);
         window.Closed += (_, _) => _diagnosticsWindow = null;
         _diagnosticsWindow = window;
         Dialogs.Show(window);
-    }
-
-    /// <summary>
-    /// 打开「自动登录方式」对话框：让用户在本程序自动登录与 Windows 系统自动登录之间自己选。
-    ///
-    /// 已经启用本程序的自动登录时不再弹这个对话框：里面那个「启用自动登录」按钮
-    /// 对着已经启用的用户是废话，用户点进来通常就是想换密码——直接复用
-    /// 「设置登录密码」的弹窗。（系统自动登录有单独的菜单项，不受影响。）
-    /// </summary>
-    [RelayCommand]
-    private async Task ShowAutoLoginOptionsAsync()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            ShowNotification(Locale.Get("AutoLogin.Unavailable.Title"), Locale.Get("AutoLogin.Unavailable.Message"), InfoBarSeverity.Warning);
-            return;
-        }
-
-        if (AutoLoginEnabled)
-        {
-            await TrySaveAndVerifyPasswordAsync();
-            return;
-        }
-
-        var systemEnabled = AutoLoginService.IsSystemAutoLoginEnabled(out var systemUser);
-        var choice = await AutoLoginDialog.ShowAsync(
-            AutoLoginEnabled,
-            HasAutoLoginPassword,
-            autoLogin.UserName,
-            systemEnabled,
-            systemUser);
-
-        switch (choice)
-        {
-            case AutoLoginDialog.Choice.EnableAppAutoLogin:
-                if (!HasAutoLoginPassword && !await TrySaveAndVerifyPasswordAsync())
-                {
-                    return;
-                }
-
-                EnableAppAutoLogin();
-                break;
-
-            case AutoLoginDialog.Choice.OpenSystemAutoLogin:
-                OpenSystemAutoLoginSettings();
-                break;
-        }
-    }
-
-    /// <summary>
-    /// 直接打开 Windows 的 netplwiz，配置系统级自动登录。
-    /// </summary>
-    [RelayCommand]
-    private void OpenSystemAutoLoginSettings()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            return;
-        }
-
-        if (!AutoLoginService.TryOpenSystemAutoLoginSettings(out var error))
-        {
-            ShowNotification(Locale.Get("AutoLogin.OpenFailed.Title"), error, InfoBarSeverity.Warning, TimeSpan.FromSeconds(7));
-            return;
-        }
-
-        ShowNotification(
-                Locale.Get("AutoLogin.SystemOpened.Title"),
-                Locale.Get("AutoLogin.SystemOpened.Message"),
-            InfoBarSeverity.Informational,
-            TimeSpan.FromSeconds(12));
-    }
-
-    /// <summary>
-    /// 启用本程序自带的自动登录（调用方负责先确保密码已保存）。
-    /// </summary>
-    private void EnableAppAutoLogin()
-    {
-        var autoLogin = _autoLogin;
-        AutoLoginEnabled = true;
-        _childSessionService.SetAutoLoginEnabled(true);
-        ShowNotification(
-                Locale.Get("AutoLogin.Enabled.Title"),
-                Locale.Format("AutoLogin.Enabled.Message", autoLogin?.UserName),
-            InfoBarSeverity.Success,
-            TimeSpan.FromSeconds(7));
-    }
-
-    /// <summary>
-    /// 启用 / 关闭分身自动登录。
-    /// </summary>
-    [RelayCommand]
-    private async Task ToggleAutoLoginAsync()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            ShowNotification(Locale.Get("AutoLogin.Unavailable.Title"), Locale.Get("AutoLogin.Unavailable.Message"), InfoBarSeverity.Warning);
-            return;
-        }
-
-        if (AutoLoginEnabled)
-        {
-            AutoLoginEnabled = false;
-            _childSessionService.SetAutoLoginEnabled(false);
-            ShowNotification(
-                Locale.Get("AutoLogin.Disabled.Title"),
-                Locale.Get("AutoLogin.Disabled.Message"),
-                InfoBarSeverity.Informational);
-            return;
-        }
-
-        // 没有密码就先要一个：只开开关不存密码，等于开了个没用的开关。
-        if (!autoLogin.HasStoredPassword && !await TrySaveAndVerifyPasswordAsync())
-        {
-            return;
-        }
-
-        EnableAppAutoLogin();
-    }
-
-    /// <summary>
-    /// 设置（或更新）自动登录密码，并立即校验一次。
-    /// </summary>
-    [RelayCommand]
-    private async Task SetAutoLoginPasswordAsync()
-    {
-        _ = await TrySaveAndVerifyPasswordAsync();
-    }
-
-    /// <summary>
-    /// 清除已保存的自动登录密码，并关闭自动登录。
-    /// </summary>
-    [RelayCommand]
-    private void ClearAutoLoginPassword()
-    {
-        AutoLoginEnabled = false;
-        _childSessionService.SetAutoLoginEnabled(false);
-        _autoLogin?.ClearPassword();
-        HasAutoLoginPassword = false;
-        ShowNotification(
-                Locale.Get("AutoLogin.Cleared.Title"),
-                Locale.Get("AutoLogin.Cleared.Message"),
-            InfoBarSeverity.Informational);
-    }
-
-    /// <summary>
-    /// 弹出密码框，在**弹窗内**完成校验，验证通过才保存。
-    ///
-    /// 校验用 <c>LogonUser</c> 的交互式登录（LOGON32_LOGON_INTERACTIVE）：不弹系统框、
-    /// 不创建进程；对微软账户会先比对本机缓存，不匹配时联网校验并回写缓存，
-    /// 因此云端改密后也能直接得到真实结论，顺带把缓存修好。
-    ///
-    /// 失败时窗口保持打开、显示原因，密码不落盘——避免把错密码存进去覆盖原来的正确密码。
-    /// </summary>
-    /// <returns>验证通过并保存成功返回 true。</returns>
-    private async Task<bool> TrySaveAndVerifyPasswordAsync()
-    {
-        var autoLogin = _autoLogin;
-        if (autoLogin is null)
-        {
-            return false;
-        }
-
-        var result = await PasswordDialog.ShowAsync(
-            autoLogin.UserName,
-            confirmText: null,
-            autoLogin.StoredAccountNames,
-            async password =>
-            {
-                var (check, errorCode) = await Task.Run(() =>
-                {
-                    var outcome = autoLogin.VerifyPassword(password, out var code);
-                    return (outcome, code);
-                });
-
-                if (check != AutoLoginService.PasswordCheckResult.Valid)
-                {
-                    return PasswordValidationResult.Fail(BuildVerifyFailureMessage(check, errorCode));
-                }
-
-                // 只有验证通过才落盘；失败时原有密码保持不变。
-                return autoLogin.SavePassword(password)
-                    ? PasswordValidationResult.Ok()
-                    : PasswordValidationResult.Fail(Locale.Get("AutoLogin.SaveFailed.Message"));
-            });
-
-        if (result is null)
-        {
-            return false;
-        }
-
-        HasAutoLoginPassword = true;
-
-        ShowNotification(
-            Locale.Get("AutoLogin.VerifyOk.Title"),
-            Locale.Get("AutoLogin.VerifyOk.Message"),
-            InfoBarSeverity.Success,
-            TimeSpan.FromSeconds(7));
-        return true;
-    }
-
-    /// <summary>
-    /// 把校验失败翻译成一句可执行的话，显示在密码框下面。
-    ///
-    /// 1326 已用交互式登录校验过（会对微软账户联网验证），所以「密码错」与「网络不通」
-    /// 会得到同一个错误码，文案把这两种可能一起说清楚，而不是断言密码错了。
-    /// </summary>
-    private static string BuildVerifyFailureMessage(
-        AutoLoginService.PasswordCheckResult result,
-        int errorCode)
-    {
-        return result switch
-        {
-            AutoLoginService.PasswordCheckResult.AccountDisabled =>
-                        Locale.Get("AutoLogin.Verify.AccountDisabled"),
-            AutoLoginService.PasswordCheckResult.AccountLocked =>
-                        Locale.Get("AutoLogin.Verify.AccountLocked"),
-            AutoLoginService.PasswordCheckResult.PasswordMustChange =>
-                        Locale.Get("AutoLogin.Verify.MustChangePassword"),
-            AutoLoginService.PasswordCheckResult.PasswordExpired =>
-                        Locale.Get("AutoLogin.Verify.PasswordExpired"),
-            AutoLoginService.PasswordCheckResult.AccountRestricted =>
-                        Locale.Get("AutoLogin.Verify.AccountRestricted"),
-            AutoLoginService.PasswordCheckResult.InvalidPassword =>
-                        Locale.Get("AutoLogin.Verify.BadPassword"),
-            _ =>
-                        Locale.Format("AutoLogin.Verify.Unknown", errorCode)
-        };
     }
 
     /// <summary>
@@ -1386,36 +1124,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     InfoBarSeverity.Error,
                     TimeSpan.FromSeconds(10));
 
-                // 连接失败时自动弹诊断面板：RDP ActiveX 只会回报「发生内部错误」，
-                // 真正的原因几乎都在环境检查里，让用户自己去菜单里找太绕。
-                // 打上「启动失败」横幅并带上「密码可能不正确」的推断——两者都是这次失败的一部分。
-                ShowDiagnostics(
-                    showAll: false,
-                    startupFailure: true,
-                    credentialHint: _childSessionService.CredentialFailureSuspected);
+                ShowDiagnostics(showAll: false, startupFailure: true);
             }));
-    }
-
-    /// <summary>
-    /// 面板上「设置自动登录…」被点击：输入并验证密码，通过后启用本程序的自动登录。
-    ///
-    /// 「密码可能不正确」这条结论只有用户把密码重设一次才算处理掉，
-    /// 所以成功之后要一并作废推断，让面板上的那条跟着消失。
-    /// </summary>
-    private async void OnPasswordSetupRequested(object? sender, EventArgs e)
-    {
-        if (!await TrySaveAndVerifyPasswordAsync())
-        {
-            return;
-        }
-
-        if (!AutoLoginEnabled)
-        {
-            EnableAppAutoLogin();
-        }
-
-        _childSessionService.ClearCredentialFailureSuspected();
-        _diagnosticsWindow?.SetCredentialHint(false);
     }
 
     private void OnSystemShortcutsReconnectCompleted(object? sender, EventArgs e)
@@ -1539,14 +1249,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
         IsRdpConnected = connectedState == 1;
         IsConnectionPromptVisible = IsSessionClosing || (connectedState == 0 && !_startRequested);
-
-        // 连上了说明凭据是对的：这次失败的推断作废，面板上那条提示跟着撤掉。
-        // 只在确实还挂着推断时才动手，避免每轮轮询都写一次。
-        if (IsRdpConnected && _childSessionService.CredentialFailureSuspected)
-        {
-            _childSessionService.ClearCredentialFailureSuspected();
-            _diagnosticsWindow?.SetCredentialHint(false);
-        }
 
         if (IsSessionClosing)
         {
