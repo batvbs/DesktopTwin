@@ -8,14 +8,12 @@ namespace DesktopTwin.Tests;
 public sealed class DesktopSessionHostTests
 {
     [Fact]
-    public void ViewIsLazyAndCreatedOnceWithCurrentSettingsAndFreshCredentials()
+    public void ViewIsLazyAndCreatedOnceWithCurrentSettings()
     {
         var settings = new SessionSettings();
         var view = new FakeView();
         var creates = 0;
-        var password = "first";
-        using var host = new DesktopSessionHost(() => { creates++; return view; }, () => settings,
-            () => ("user", "domain", password));
+        using var host = new DesktopSessionHost(() => { creates++; return view; }, () => settings);
         Assert.Null(host.Current);
         Assert.Equal(0, creates);
         settings = settings with { SmartSizing = true, AudioMuted = true, RelativeMouseMode = true, SendSystemShortcutsToRemote = false };
@@ -26,16 +24,13 @@ public sealed class DesktopSessionHostTests
         Assert.True(view.Client.SmartSizing);
         Assert.True(view.Client.AudioMuted);
         Assert.False(view.Client.RemoteShortcuts);
-        Assert.Equal("first", view.Client.CredentialProvider!()!.Value.Password);
-        password = "updated";
-        Assert.Equal("updated", view.Client.CredentialProvider()!.Value.Password);
     }
 
     [Fact]
     public void EventsForwardTheirEvidenceAndAreDetachedBeforeClose()
     {
         var view = new FakeView();
-        using var host = new DesktopSessionHost(() => view, () => new SessionSettings(), () => null);
+        using var host = new DesktopSessionHost(() => view, () => new SessionSettings());
         var visibility = 0;
         var logins = 0;
         var sizes = 0;
@@ -70,7 +65,7 @@ public sealed class DesktopSessionHostTests
     public void DisposingUnusedHostDoesNotCreateAViewAndPreventsLaterCreation()
     {
         using var host = new DesktopSessionHost(() => throw new InvalidOperationException("must not create"),
-            () => new SessionSettings(), () => null);
+            () => new SessionSettings());
         host.Dispose();
         Assert.Throws<ObjectDisposedException>(host.GetOrCreate);
     }
@@ -83,7 +78,7 @@ public sealed class DesktopSessionHostTests
         first.Client.ConfigurationFailure = failure;
         var second = new FakeView();
         var views = new Queue<FakeView>([first, second]);
-        using var host = new DesktopSessionHost(() => views.Dequeue(), () => new SessionSettings(), () => null);
+        using var host = new DesktopSessionHost(() => views.Dequeue(), () => new SessionSettings());
         Assert.Same(failure, Assert.Throws<InvalidOperationException>(host.GetOrCreate));
         Assert.Null(host.Current);
         Assert.Equal(1, first.CloseCalls);
@@ -97,7 +92,7 @@ public sealed class DesktopSessionHostTests
         var cleanup = new InvalidOperationException("close");
         var view = new FakeView { CloseFailure = cleanup };
         view.Client.ConfigurationFailure = configuration;
-        using var host = new DesktopSessionHost(() => view, () => new SessionSettings(), () => null);
+        using var host = new DesktopSessionHost(() => view, () => new SessionSettings());
         var error = Assert.Throws<InvalidOperationException>(host.GetOrCreate);
         var aggregate = Assert.IsType<AggregateException>(error.InnerException);
         Assert.Equal(new[] { configuration, cleanup }, aggregate.InnerExceptions);
@@ -138,13 +133,11 @@ public sealed class DesktopSessionHostTests
         internal bool SmartSizing { get; private set; }
         internal bool AudioMuted { get; private set; }
         internal bool RemoteShortcuts { get; private set; }
-        internal Func<(string UserName, string Domain, string Password)?>? CredentialProvider { get; private set; }
         public int ConnectedState => 0;
         public ChildSessionConnectionFailedEventArgs? LastConnectionDiagnostic => null;
         public event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
         public event EventHandler? LoginCompleted;
         public event EventHandler? ConnectionStateChanged;
-        public void SetCredentialProvider(Func<(string UserName, string Domain, string Password)?>? provider) => CredentialProvider = provider;
         public void SetSmartSizing(bool enabled)
         {
             if (ConfigurationFailure is not null) throw ConfigurationFailure;

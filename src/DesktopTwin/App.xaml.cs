@@ -168,13 +168,12 @@ public partial class App : Application
 
     private ChildSessionService ComposeSession(SettingsService settings)
     {
-        var autoLogin = new AutoLoginService(settings);
         return new ChildSessionService(settings, service =>
         {
-            _mainWindow = new MainWindow(service, settings, new MainWindowViewModel(service, settings, autoLogin));
+            _mainWindow = new MainWindow(service, settings, new MainWindowViewModel(service, settings));
             return new WpfDesktopSessionView(_mainWindow);
         }, new WindowsChildSessionPlatform(TimeProvider.System),
-            new WpfSessionDispatcher(Dispatcher), TimeProvider.System, autoLogin.GetCredential);
+            new WpfSessionDispatcher(Dispatcher), TimeProvider.System);
     }
 
     /// <inheritdoc />

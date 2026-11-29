@@ -27,7 +27,6 @@ internal interface IRdpSessionClient
     /// <summary>Reports native connection transitions, including normal disconnection, on the UI thread.</summary>
     event EventHandler? ConnectionStateChanged;
     event EventHandler? LoginCompleted;
-    void SetCredentialProvider(Func<(string UserName, string Domain, string Password)?>? provider);
     void SetSmartSizing(bool enabled);
     void SetSendSystemShortcutsToRemote(bool enabled);
     void SetAudioMuted(bool muted);

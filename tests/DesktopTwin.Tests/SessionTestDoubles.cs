@@ -100,13 +100,11 @@ internal sealed class FakeRdpClient : IRdpSessionClient
     internal Exception? ConnectError { get; set; }
     internal Exception? DisconnectError { get; set; }
     internal Action? OnConnect { get; set; }
-    internal Func<(string UserName, string Domain, string Password)?>? CredentialProvider { get; private set; }
     public int ConnectedState { get; set; }
     public ChildSessionConnectionFailedEventArgs? LastConnectionDiagnostic { get; private set; }
     public event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
     public event EventHandler? LoginCompleted;
     public event EventHandler? ConnectionStateChanged;
-    public void SetCredentialProvider(Func<(string UserName, string Domain, string Password)?>? provider) => CredentialProvider = provider;
     public void SetSmartSizing(bool enabled) { }
     public void SetSendSystemShortcutsToRemote(bool enabled) => RemoteShortcuts = enabled;
     public void SetAudioMuted(bool muted) => AudioMuted = muted;
@@ -199,8 +197,7 @@ internal sealed class SessionTestRig : IDisposable
     {
         Directory.CreateDirectory(_directory);
         Settings = new SettingsService(_directory);
-        Service = new ChildSessionService(Settings, _ => View, Platform, Dispatcher, Time,
-            () => ("test", "domain", "synthetic"));
+        Service = new ChildSessionService(Settings, _ => View, Platform, Dispatcher, Time);
     }
     internal void Advance(TimeSpan amount) { Time.Advance(amount); Dispatcher.Drain(); }
     public void Dispose()

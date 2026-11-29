@@ -84,11 +84,6 @@ public sealed class ChildSessionService : IDisposable
 
     private ChildSessionConnectionFailedEventArgs? _lastConnectionFailure;
 
-    /// <summary>
-    /// 最近一次连接失败像是「凭据被拒」。成功登录或开始新一轮尝试时清掉。
-    /// </summary>
-    private bool _credentialFailureSuspected;
-
     private RdpSettingChange _pendingRdpSettingChanges;
 
     private bool _disposed;
@@ -237,18 +232,6 @@ public sealed class ChildSessionService : IDisposable
     public bool HasBlockingEnvironmentIssue => _environment.HasBlockingIssues;
 
     /// <summary>
-    /// 最近一次失败是否像是「凭据被拒」。
-    ///
-    /// 诊断面板据此补一条「密码可能不正确」的结论；成功登录或开始新一轮尝试后自动作废。
-    /// </summary>
-    public bool CredentialFailureSuspected => _credentialFailureSuspected;
-
-    /// <summary>
-    /// 作废「凭据被拒」的推断。用户重设密码后调用，避免面板上那条提示赖着不走。
-    /// </summary>
-    public void ClearCredentialFailureSuspected() => _credentialFailureSuspected = false;
-
-    /// <summary>
     /// 最近一次启动前环境预检的结论文本，供界面提示与问题排查使用。
     /// </summary>
     public string EnvironmentIssueSummary => _environment.Summary;
@@ -256,15 +239,13 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>Composes a lifecycle with explicit platform, UI-thread and time dependencies.</summary>
     internal ChildSessionService(SettingsService settings,
         Func<ChildSessionService, IDesktopSessionView> createView,
-        IChildSessionPlatform platform, ISessionDispatcher dispatcher, TimeProvider timeProvider,
-        Func<(string UserName, string Domain, string Password)?> credentialProvider)
+        IChildSessionPlatform platform, ISessionDispatcher dispatcher, TimeProvider timeProvider)
     {
         _settings = settings;
         _platform = platform;
         _dispatcher = dispatcher;
         _timeProvider = timeProvider;
-        _desktopHost = new DesktopSessionHost(() => createView(this), () => settings.Current.Session,
-            credentialProvider);
+        _desktopHost = new DesktopSessionHost(() => createView(this), () => settings.Current.Session);
         _desktopHost.VisibilityChanged += OnDesktopWindowVisibilityChanged;
         _desktopHost.ConnectionFailed += OnRdpConnectionFailed;
         _desktopHost.LoginCompleted += OnRdpLoginCompleted;
@@ -408,7 +389,6 @@ public sealed class ChildSessionService : IDisposable
         }
 
         _lastConnectionFailure = null;
-        _credentialFailureSuspected = false;
         await ConnectCoreAsync(Locale.Get("Svc.Status.Starting"));
     }
 
@@ -488,12 +468,6 @@ public sealed class ChildSessionService : IDisposable
         ThrowIfDisposed();
         _settings.Update(s => s with { Session = s.Session with { Topmost = enabled } });
         RefreshState(enabled ? Locale.Get("Svc.Status.Topmost") : Locale.Get("Svc.Status.NotTopmost"));
-    }
-
-    public void SetAutoLoginEnabled(bool enabled)
-    {
-        ThrowIfDisposed();
-        _settings.Update(settings => settings with { Automation = settings.Automation with { AutoLoginEnabled = enabled } });
     }
 
     /// <summary>
@@ -1023,7 +997,6 @@ public sealed class ChildSessionService : IDisposable
         if (_disposed || _sessionClosing || !_connection.CompleteLogin()) return;
         var generation = StartGeneration;
         _lastConnectionFailure = null;
-        _credentialFailureSuspected = false;
         _platform.ClearConnectionFailure();
 
         // 输入窗口每次连接都会新建，观看模式需要重新施加到新窗口上。
@@ -1134,7 +1107,6 @@ public sealed class ChildSessionService : IDisposable
             e.ExtendedErrorCode);
         _lastConnectionFailure = diagnosed;
         _autoLaunchPending = false;
-        _credentialFailureSuspected = IsLikelyCredentialFailure(diagnosed);
 
         // 留给「复制环境信息」：环境全绿却连不上时，这一行通常才是关键。
         // 用 e.Message 而不是 diagnosed.Message：后者带上了整段环境诊断，不适合塞进一行。
@@ -1148,30 +1120,6 @@ public sealed class ChildSessionService : IDisposable
             + $"扩展错误代码：{diagnosed.ExtendedErrorCode}");
         RefreshState(diagnosed.Message);
         ConnectionFailed?.Invoke(this, diagnosed);
-    }
-
-    /// <summary>
-    /// 这次失败像不像「凭据被拒」。
-    ///
-    /// RDP 在凭据被拒时只回报「发生了内部错误」(1) 并把连接断开，没有专用错误码；
-    /// 反过来说，超时、客户端致命错误（内存不足 / 窗口创建失败 / 无效状态等）
-    /// 和「取消登录」这类事件都能明确排除。剩下的一律按「可能」，措辞上也留了余地。
-    /// </summary>
-    private static bool IsLikelyCredentialFailure(ChildSessionConnectionFailedEventArgs e)
-    {
-        // 2 内存不足、3 窗口创建失败、5 无效状态、6/7 不可恢复、100 套接字初始化失败。
-        if (e.ErrorCode is 2 or 3 or 5 or 6 or 7 or 100 or ErrorTimeout)
-        {
-            return false;
-        }
-
-        // 负数来自 OnLogonError：-3 及以下是取消/无权限一类的交互事件，不是密码问题。
-        if (e.ErrorCode <= -3)
-        {
-            return false;
-        }
-
-        return true;
     }
 
     /// <summary>

@@ -67,7 +67,6 @@ internal sealed class RdpSessionClient(RdpActiveXHost host) : IRdpSessionClient
         add => host.ConnectionFailed += value;
         remove => host.ConnectionFailed -= value;
     }
-    public void SetCredentialProvider(Func<(string UserName, string Domain, string Password)?>? provider) => host.SetCredentialProvider(provider);
     public void SetSmartSizing(bool enabled) => host.SetSmartSizing(enabled);
     public void SetSendSystemShortcutsToRemote(bool enabled) => host.SetSendSystemShortcutsToRemote(enabled);
     public void SetAudioMuted(bool muted) => host.SetAudioMuted(muted);
