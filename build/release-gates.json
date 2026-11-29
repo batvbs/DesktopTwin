@@ -127,8 +127,8 @@
       "DesktopTwin.Tests.SessionConnectionTests.SettingsDuringConnectRestartOnceAndSynchronousLoginOwnsItsTimer",
       "DesktopTwin.Tests.SessionConnectionTests.SettingsRetriesUseTwoFourEightSecondsAndStopAfterThreeRetries",
       "DesktopTwin.Tests.SessionConnectionTests.UnexpectedDisconnectAfterLoginIsReportedOnceAndDisposalCancelsQueuedWork",
-      "DesktopTwin.Tests.SessionLifecycleTests.ConcurrentStartsSharePreflightAndOneConnection",
-      "DesktopTwin.Tests.SessionLifecycleTests.ConnectedActiveSessionDoesNotReconnectOrRepeatPreflight",
+      "DesktopTwin.Tests.SessionLifecycleTests.ConcurrentStartsShareOneConnection",
+      "DesktopTwin.Tests.SessionLifecycleTests.ConnectedActiveSessionDoesNotReconnect",
       "DesktopTwin.Tests.SessionLifecycleTests.ExitDoesNotTreatRejectedLogoffRequestAsAccepted",
       "DesktopTwin.Tests.SessionLifecycleTests.ExitJoinsTheAcceptedRequestWithoutWaitingForWindowsCleanup",
       "DesktopTwin.Tests.SessionLifecycleTests.ExpectedSessionMismatchDoesNotCancelTheCurrentStartOrLogoffAReplacement",
@@ -136,9 +136,8 @@
       "DesktopTwin.Tests.SessionLifecycleTests.HiddenWindowStaysHiddenAndStatusQueueIsBoundedDuringBusyUi",
       "DesktopTwin.Tests.SessionLifecycleTests.InitialRetryGetsAFreshDeadline",
       "DesktopTwin.Tests.SessionLifecycleTests.LogoffCancelsQueuedLaunchWithoutWaitingForTheNativeLaunchToFinish",
-      "DesktopTwin.Tests.SessionLifecycleTests.LogoffDuringPreflightCannotEnableOrReconnectTheOldSession",
+      "DesktopTwin.Tests.SessionLifecycleTests.ExpiredStartAfterLogoffCannotEnableOrConnect",
       "DesktopTwin.Tests.SessionLifecycleTests.MissingSettingsReconnectCallbackExpiresOnceAndPreservesPendingSettings",
-      "DesktopTwin.Tests.SessionLifecycleTests.NewerEnvironmentCheckWinsEvenWhenOlderCollectionFinishesLast",
       "DesktopTwin.Tests.SessionLifecycleTests.OldInitialRetryCannotClearReplacementAttempt",
       "DesktopTwin.Tests.SessionLifecycleTests.PendingSettingsForNextConnectionAreNotAnActiveReconnect",
       "DesktopTwin.Tests.SessionLifecycleTests.SettingsCoalesceWhileDisconnectingAndUseTheLatestConfiguration",
@@ -387,6 +386,23 @@
       "DesktopTwin.Tests.ArchitectureTests.RdpSessionContractDoesNotAcceptApplicationCredentials",
       "DesktopTwin.Tests.SettingsServiceTests.LegacyCredentialDataIsPreservedWithoutActivation",
       "DesktopTwin.Tests.PresentationLifecycleTests.DisconnectedFullscreenDoesNotForceTopmost"
+    ]
+  },
+  "BGI001": {
+    "description": "Diagnostics follow the pinned BetterGI scope; Hello is reference-only, removed issues cannot modify the system, incomplete scans remain visible, and fresh healthy/unknown integrity evidence cannot start repair.",
+    "tests": [
+      "DesktopTwin.Tests.EnvironmentCheckTests.DiagnosticScopeMatchesBetterGiBaseline",
+      "DesktopTwin.Tests.EnvironmentCheckTests.WindowsHelloIsReferenceOnly",
+      "DesktopTwin.Tests.EnvironmentCheckTests.IncompletePersistenceScanWithNoHitsRemainsVisible",
+      "DesktopTwin.Tests.PresentationLifecycleTests.DisconnectedFullscreenDoesNotForceTopmost",
+      "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"hello-only\")",
+      "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"home-edition\")",
+      "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"rdp-security-downgraded\")",
+      "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"credential-rejected\")",
+      "DesktopTwin.Tests.TermsrvRepairTests.HealthyOrUnverifiedFilesNeverStartRepair",
+      "DesktopTwin.Tests.TermsrvRepairTests.ConfirmedDamageOrMissingFileRunsOnlyOneRepairAndPreservesItsResult",
+      "DesktopTwin.Tests.TermsrvRepairTests.CancellationBeforeOrDuringVerificationCannotStartRepair",
+      "DesktopTwin.Tests.TermsrvRepairTests.FailedVerificationCannotFallThroughToRepair"
     ]
   }
 }

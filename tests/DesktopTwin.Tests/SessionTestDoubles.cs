@@ -144,11 +144,9 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     internal bool Enabled { get; private set; }
     internal bool LeastPrivilege { get; set; } = true;
     internal int EnableCalls { get; private set; }
-    internal int CollectionCalls { get; private set; }
     internal int Queries { get; private set; }
     internal List<uint> Logoffs { get; } = [];
     internal List<(uint Session, string Path, bool Elevated)> Launches { get; } = [];
-    internal Task<SessionEnvironment>? Collection { get; set; }
     internal Task<uint?>? LogoffRequest { get; set; }
     internal Task? Launch { get; set; }
     internal CancellationToken LaunchCancellation { get; private set; }
@@ -158,12 +156,6 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     public void EnableChildSessions() { EnableCalls++; Enabled = true; }
     public void DisableChildSessions() => Enabled = false;
     public (string State, string StartType) QueryTermService() => ("Running", "Manual");
-    public Task<bool> TryStartTermServiceIfStoppedAsync(CancellationToken cancellationToken) => Task.FromResult(false);
-    public Task<SessionEnvironment> CollectConnectionIssuesAsync()
-    {
-        CollectionCalls++;
-        return Collection ?? Task.FromResult(SessionEnvironment.Empty);
-    }
     public Task<uint?> RequestLogoffAsync(uint sessionId)
     {
         Logoffs.Add(sessionId);

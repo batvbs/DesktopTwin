@@ -374,36 +374,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (_childSessionService.ConnectedState != 1)
-        {
-            await _childSessionService.RefreshEnvironmentCheckAsync();
-
-            if (_childSessionService.HasBlockingEnvironmentIssue
-                && await _childSessionService.TryStartTermServiceIfStoppedAsync())
-            {
-                await _childSessionService.RefreshEnvironmentCheckAsync();
-                _childSessionService.RefreshState();
-            }
-
-            if (_childSessionService.HasBlockingEnvironmentIssue)
-            {
-                ShowDiagnostics(showAll: false, startupFailure: true);
-                return;
-            }
-
-            if (_childSessionService.HasEnvironmentIssue)
-            {
-                var confirmed = await Dialogs.ConfirmAsync(
-                    _childSessionService.EnvironmentIssueSummary
-                    + Locale.Get("Startup.IssueConfirm.Suffix"),
-                    Locale.Get("Startup.IssueConfirm.Title"));
-                if (!confirmed)
-                {
-                    return;
-                }
-            }
-        }
-
         _startRequested = true;
         IsConnectionPromptVisible = false;
 
@@ -572,15 +542,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenDiagnostics() => ShowDiagnostics(showAll: false);
 
-    internal void ShowDiagnostics(bool showAll, bool startupFailure = false)
+    internal void ShowDiagnostics(bool showAll)
     {
         if (_diagnosticsWindow is { IsLoaded: true } existing)
         {
-            if (startupFailure)
-            {
-                existing.MarkStartupFailure();
-            }
-
             existing.RefreshNow();
             if (existing.WindowState == WindowState.Minimized)
             {
@@ -591,7 +556,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var window = new DiagnosticsWindow(showAll, startupFailure);
+        var window = new DiagnosticsWindow(showAll);
         window.Closed += (_, _) => _diagnosticsWindow = null;
         _diagnosticsWindow = window;
         Dialogs.Show(window);
@@ -959,7 +924,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     InfoBarSeverity.Error,
                     TimeSpan.FromSeconds(10));
 
-                ShowDiagnostics(showAll: false, startupFailure: true);
             }));
     }
 

@@ -118,38 +118,25 @@ public static partial class EnvironmentFixer
         return new Result(true, message);
     }
 
-    private static Result FixRdpSecurity()
+    private static Result FixTermsrvDll(CancellationToken cancellationToken) =>
+        RepairTermsrvIfNeeded(ChildSessionEnvironmentCheck.VerifyTermsrvNow,
+            () => RepairTermsrvDll(cancellationToken), cancellationToken);
+
+    internal static Result RepairTermsrvIfNeeded(
+        Func<ChildSessionEnvironmentCheck.TermsrvFileState> verify,
+        Func<Result> repair, CancellationToken cancellationToken)
     {
-        var downgrades = ChildSessionEnvironmentCheck.GetRdpSecurityDowngrades();
-        if (downgrades.Count == 0)
-        {
-            return new Result(true, Locale.Get("Fix.RdpSecurity.AlreadyOk"));
-        }
-
-        var failures = new List<string>();
-        foreach (var downgrade in downgrades)
-        {
-            if (!TryWriteDword(
-                    ChildSessionEnvironmentCheck.RdpTcpRegistryPath,
-                    downgrade.Name,
-                    downgrade.Expect,
-                    out _))
-            {
-                failures.Add(downgrade.Name);
-            }
-        }
-
-        ChildSessionEnvironmentCheck.InvalidateScanCache();
-
-        if (failures.Count > 0)
-        {
-            return new Result(false, Locale.Format("Fix.RdpSecurity.PartialFailed", string.Join(", ", failures)));
-        }
-
-        return new Result(true, Locale.Get("Fix.RdpSecurity.Restored"));
+        cancellationToken.ThrowIfCancellationRequested();
+        var state = verify();
+        if (state.Exists && state.Verified && state.Intact)
+            return new Result(true, Locale.Get("Fix.Termsrv.AlreadyOk"));
+        if (state.Exists && !state.Verified)
+            return new Result(false, Locale.Get("Fix.Termsrv.Unverified"));
+        cancellationToken.ThrowIfCancellationRequested();
+        return repair();
     }
 
-    private static Result FixTermsrvDll(CancellationToken cancellationToken)
+    private static Result RepairTermsrvDll(CancellationToken cancellationToken)
     {
         Result result;
         try
@@ -181,12 +168,6 @@ public static partial class EnvironmentFixer
     private static Result FixTermsrvDllCore(CancellationToken cancellationToken)
     {
         ChildSessionEnvironmentCheck.MarkTamperingObserved();
-
-        var state = ChildSessionEnvironmentCheck.GetTermsrvState();
-        if (state.Exists && state.Verified && state.Intact)
-        {
-            return new Result(true, Locale.Get("Fix.Termsrv.AlreadyOk"));
-        }
 
         var system32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
         var termsrvPath = Path.Combine(system32, "termsrv.dll");

@@ -35,7 +35,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private IReadOnlyList<ChildSessionEnvironmentCheck.Issue> _lastIssues = [];
 
-    private readonly StackPanel _startupBanner;
     private readonly TextBlock _statusText;
     private readonly AsyncSnapshotRefresh<DiagnosticSnapshot> _refresh;
     private bool _invalidateScan;
@@ -54,7 +53,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
     {
     }
 
-    public DiagnosticsWindow(bool showAll, bool startupFailure = false)
+    public DiagnosticsWindow(bool showAll)
     {
         _showAll = showAll;
 
@@ -73,20 +72,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         _noticeSection = CreateSection();
         _resolvedSection = CreateSection();
         _inactiveSection = CreateSection();
-
-        _startupBanner = new StackPanel
-        {
-            Margin = new Thickness(0, 0, 0, 12),
-            Visibility = startupFailure ? Visibility.Visible : Visibility.Collapsed
-        };
-        _startupBanner.Children.Add(new TextBlock
-        {
-            Text = Locale.Get("Diag.StartupFailed.Title"),
-            FontSize = 18,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(WarningColor),
-            TextWrapping = TextWrapping.Wrap
-        });
 
         _statusText = new TextBlock
         {
@@ -124,12 +109,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     internal void RefreshNow() => Refresh();
 
-    internal void MarkStartupFailure()
-    {
-        _startupBanner.Visibility = Visibility.Visible;
-        Activate();
-    }
-
     private Grid BuildLayout()
     {
         var root = new Grid { Margin = new Thickness(20, 16, 20, 16) };
@@ -138,7 +117,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
-        header.Children.Add(_startupBanner);
         header.Children.Add(new TextBlock
         {
             Text = Locale.Get("Diag.Intro"),
@@ -398,9 +376,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         _statusText.Text = _showAll
             ? Locale.Format("Diag.Status.SummaryAll", warningCount + noticeCount, inactiveCount)
-            : warningCount == 0
-                ? Locale.Get("Diag.Status.Clean")
-                : Locale.Format("Diag.Status.Summary", warningCount, noticeCount);
+            : Locale.Format("Diag.Status.Summary", warningCount, noticeCount);
     }
 
     private string BuildRenderSignature(IReadOnlyList<ChildSessionEnvironmentCheck.Issue> issues)
@@ -606,10 +582,8 @@ internal sealed class DiagnosticsWindow : FluentWindow
         "rdp-wrapper" => Locale.Get("Diag.FixHint.RdpWrapper"),
         "termservice-disabled" => Locale.Get("Diag.FixHint.TermServiceDisabled"),
         "termservice-stopped" => Locale.Get("Diag.FixHint.TermServiceStopped"),
-        "hello-only" => Locale.Get("Diag.FixHint.HelloOnly"),
         "termservice-dll-type" => Locale.Get("Diag.FixHint.DllType"),
         "termservice-key-broken" => Locale.Get("Diag.FixHint.ServiceKey"),
-        "rdp-security-downgraded" => Locale.Get("Diag.FixHint.RdpSecurity"),
         "termsrv-dll-tampered" => Locale.Get("Diag.FixHint.Termsrv"),
         _ => Locale.Get("Diag.FixHint.Default")
     };

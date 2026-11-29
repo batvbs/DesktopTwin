@@ -28,18 +28,6 @@ public static partial class ChildSessionEnvironmentCheck
     internal const string CurrentVersionRegistryPath =
         @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
-    internal const int PasswordLessHelloOnlyValue = 2;
-
-    private static readonly string[] HomeEditionIds =
-    [
-        "Core",
-        "CoreSingleLanguage",
-        "CoreCountrySpecific",
-        "CoreN",
-        "Starter",
-        "Home"
-    ];
-
     public enum Severity
     {
         Warning,
@@ -55,16 +43,16 @@ public static partial class ChildSessionEnvironmentCheck
         string Summary,
         string Detail,
         Severity IssueSeverity,
-        bool IsBlocking,
         bool CanAutoFix);
 
     public static IReadOnlyList<Issue> Collect() => Collect(out _, out _);
 
-    private static List<Issue> Collect(out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
+    private static List<Issue> Collect(
+        out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
     {
         var issues = new List<Issue>();
 
-        CollectConnectionIssues(issues);
+        CollectSystemIssues(issues);
         persistence = GetToolPersistenceHits(out scanIncomplete);
         CollectToolPersistenceIssue(issues, persistence, scanIncomplete);
         CollectTermsrvIssue(issues);
@@ -72,26 +60,15 @@ public static partial class ChildSessionEnvironmentCheck
         return issues;
     }
 
-    internal static IReadOnlyList<Issue> CollectForConnection()
+    private static void CollectSystemIssues(List<Issue> issues)
     {
-        var issues = new List<Issue>();
-        CollectConnectionIssues(issues);
-        return issues;
-    }
-
-    private static void CollectConnectionIssues(List<Issue> issues)
-    {
-
-        CollectEditionIssue(issues);
         CollectChildSessionApiIssue(issues);
         CollectTermServiceIssue(issues);
         CollectRdpHostIssue(issues);
-        CollectPasswordLessIssue(issues);
         CollectRdpWrapperIssue(issues);
 
         CollectServiceDllTypeIssue(issues);
         CollectServiceKeyIssue(issues);
-        CollectRdpSecurityIssue(issues);
     }
 
     public static IReadOnlyList<Issue> CollectAll()
@@ -103,7 +80,7 @@ public static partial class ChildSessionEnvironmentCheck
             active[issue.Id] = issue;
         }
 
-        var all = new List<Issue>(8);
+        var all = new List<Issue>(10);
 
         void Add(
             string id,
@@ -111,24 +88,12 @@ public static partial class ChildSessionEnvironmentCheck
             string summaryKey,
             string inactiveDetailKey,
             object? summaryValue,
-            object? detailValue,
-            bool CanAutoFix)
+            object? detailValue)
         {
             AddOrInactive(
                 all, active, id, titleKey, summaryKey, inactiveDetailKey,
-                summaryValue, detailValue, blocking: false);
+                summaryValue, detailValue);
         }
-
-        Add(
-            "home-edition",
-            "Check.Home.Title",
-            "Check.Home.Summary",
-            "Check.Home.InactiveDetail",
-            ReadString(RegistryHive.LocalMachine, CurrentVersionRegistryPath, "EditionID")
-                ?? Locale.Get("Check.Unknown"),
-            ReadString(RegistryHive.LocalMachine, CurrentVersionRegistryPath, "EditionID")
-                ?? Locale.Get("Check.Unknown"),
-            CanAutoFix: false);
 
         Add(
             "child-session-api-missing",
@@ -136,8 +101,7 @@ public static partial class ChildSessionEnvironmentCheck
             "Check.OldSystem.Summary",
             "Check.OldSystem.InactiveDetail",
             Environment.OSVersion.VersionString,
-            Environment.OSVersion.VersionString,
-            CanAutoFix: false);
+            Environment.OSVersion.VersionString);
 
         var (serviceState, serviceStartType) = QueryTermService();
 
@@ -147,8 +111,7 @@ public static partial class ChildSessionEnvironmentCheck
             "Check.TermDisabled.Summary",
             "Check.TermDisabled.InactiveDetail",
             serviceStartType,
-            serviceStartType,
-            CanAutoFix: true);
+            serviceStartType);
 
         Add(
             "termservice-stopped",
@@ -156,8 +119,7 @@ public static partial class ChildSessionEnvironmentCheck
             "Check.TermStopped.Summary",
             "Check.TermStopped.InactiveDetail",
             serviceState,
-            serviceState,
-            CanAutoFix: true);
+            serviceState);
 
         Add(
             "rdp-disabled",
@@ -181,8 +143,7 @@ public static partial class ChildSessionEnvironmentCheck
                 RegistryHive.LocalMachine,
                 TerminalServerRegistryPath,
                 "fDenyTSConnections")?.ToString(CultureInfo.InvariantCulture)
-            ?? Locale.Get("Check.NotSet"),
-            CanAutoFix: true);
+            ?? Locale.Get("Check.NotSet"));
 
         Add(
             "hello-only",
@@ -198,8 +159,7 @@ public static partial class ChildSessionEnvironmentCheck
                 RegistryHive.LocalMachine,
                 PasswordLessRegistryPath,
                 "DevicePasswordLessBuildVersion")?.ToString(CultureInfo.InvariantCulture)
-            ?? Locale.Get("Check.NotSet"),
-            CanAutoFix: true);
+            ?? Locale.Get("Check.NotSet"));
 
         Add(
             "rdp-wrapper",
@@ -207,25 +167,11 @@ public static partial class ChildSessionEnvironmentCheck
             "Check.Wrapper.Summary",
             "Check.Wrapper.InactiveDetail",
             Path.GetFileName(ReadServiceDll() ?? string.Empty),
-            ReadServiceDll() ?? Locale.Get("Check.ReadFailed"),
-            CanAutoFix: true);
+            ReadServiceDll() ?? Locale.Get("Check.ReadFailed"));
 
         AppendAdvancedSpecs(all, active, persistence, scanIncomplete);
 
         return all;
-    }
-
-    public static bool HasBlockingIssue(IReadOnlyList<Issue> issues)
-    {
-        foreach (var issue in issues)
-        {
-            if (issue.IsBlocking)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     public static string BuildSummary(IReadOnlyList<Issue> issues)
@@ -366,36 +312,6 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    private static void CollectEditionIssue(List<Issue> issues)
-    {
-        var editionId = ReadString(
-            RegistryHive.LocalMachine,
-            CurrentVersionRegistryPath,
-            "EditionID");
-        if (string.IsNullOrWhiteSpace(editionId))
-        {
-            return;
-        }
-
-        foreach (var homeEditionId in HomeEditionIds)
-        {
-            if (!string.Equals(editionId, homeEditionId, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            issues.Add(new Issue(
-                "home-edition",
-                Locale.Get("Check.Home.Title"),
-                Locale.Get("Check.Home.Summary"),
-                Locale.Format("Check.Home.Detail", editionId),
-                Severity.Notice,
-                IsBlocking: false,
-                CanAutoFix: false));
-            return;
-        }
-    }
-
     private static void CollectChildSessionApiIssue(List<Issue> issues)
     {
         try
@@ -410,7 +326,6 @@ public static partial class ChildSessionEnvironmentCheck
                 Locale.Get("Check.OldSystem.Summary"),
                 Locale.Get("Check.OldSystem.Detail"),
                 Severity.Warning,
-                IsBlocking: true,
                 CanAutoFix: false));
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception
@@ -432,7 +347,6 @@ public static partial class ChildSessionEnvironmentCheck
                 Locale.Get("Check.TermDisabled.Summary"),
                 Locale.Get("Check.TermDisabled.Detail"),
                 Severity.Warning,
-                IsBlocking: true,
                 CanAutoFix: true));
             return;
         }
@@ -445,7 +359,6 @@ public static partial class ChildSessionEnvironmentCheck
                 Locale.Get("Check.TermStopped.Summary"),
                 Locale.Get("Check.TermStopped.Detail"),
                 Severity.Warning,
-                IsBlocking: true,
                 CanAutoFix: true));
         }
     }
@@ -475,29 +388,7 @@ public static partial class ChildSessionEnvironmentCheck
                 ? Locale.Get("Check.RdpOff.Detail.Policy")
                 : Locale.Get("Check.RdpOff.Detail.Local"),
             Severity.Warning,
-            IsBlocking: true,
             CanAutoFix: !byPolicy));
-    }
-
-    private static void CollectPasswordLessIssue(List<Issue> issues)
-    {
-        var passwordLessVersion = ReadInt(
-            RegistryHive.LocalMachine,
-            PasswordLessRegistryPath,
-            "DevicePasswordLessBuildVersion");
-        if (passwordLessVersion != PasswordLessHelloOnlyValue)
-        {
-            return;
-        }
-
-        issues.Add(new Issue(
-            "hello-only",
-            Locale.Get("Check.HelloOnly.Title"),
-            Locale.Get("Check.HelloOnly.Summary"),
-            Locale.Get("Check.HelloOnly.Detail"),
-            Severity.Warning,
-            IsBlocking: true,
-            CanAutoFix: true));
     }
 
     private static void CollectRdpWrapperIssue(List<Issue> issues)
@@ -514,7 +405,6 @@ public static partial class ChildSessionEnvironmentCheck
             Locale.Format("Check.Wrapper.Summary", Path.GetFileName(serviceDll ?? string.Empty)),
             Locale.Format("Check.Wrapper.Detail", serviceDll),
             Severity.Warning,
-            IsBlocking: true,
             CanAutoFix: true));
     }
 
