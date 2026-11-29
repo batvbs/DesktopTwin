@@ -346,6 +346,21 @@
       "DesktopTwin.Tests.InputPipeStreamTests.PendingReadResumesOnItsCompletionWorkerAndCanDisposeInline"
     ]
   },
+  "INPUT012": {
+    "description": "An armed native exchange deadline roots its pending cancellation chain through GC; completion and expiration release that root, idle owners remain collectible, and serialized IO retains zero per-exchange allocations and timeout/disconnect cleanup.",
+    "tests": [
+      "DesktopTwin.Tests.InputExchangeDeadlineTests.ArmedDeadlineSurvivesCollectionUntilItCancelsThePendingOperation",
+      "DesktopTwin.Tests.InputExchangeDeadlineTests.CompletedExchangeReleasesItsOwnerWithoutRequiringDisposal",
+      "DesktopTwin.Tests.InputExchangeDeadlineTests.NativeContextDoesNotRootAnAbandonedOwnerAndItsCallbackIsHarmless",
+      "DesktopTwin.Tests.InputExchangeDeadlineTests.DisposingFromTheCancellationCallbackDoesNotWaitOnItself",
+      "DesktopTwin.Tests.InputExchangeDeadlineTests.DisposalAndExpirationCanRaceWithoutTouchingFreedContext",
+      "DesktopTwin.Tests.RelativeInputAsyncTests.WriteAndReadShareOneDeadlineAndAPendingWriteObservesCancellation",
+      "DesktopTwin.Tests.RelativeInputAsyncTests.WarmReleaseExchangesDoNotAllocateWhenIoCompletesInlineOrSuspends(suspend: False)",
+      "DesktopTwin.Tests.RelativeInputAsyncTests.WarmReleaseExchangesDoNotAllocateWhenIoCompletesInlineOrSuspends(suspend: True)",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.EveryTerminationReleasesHeldKeysAndButtonsOnce(termination: \"timeout\")",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.EveryTerminationReleasesHeldKeysAndButtonsOnce(termination: \"disconnect\")"
+    ]
+  },
   "INPUT010": {
     "description": "Dedicated receiver IO waits directly on its private native completion event without managed synchronization-context waits; STA blocked reads/writes, lease expiry, truncated frames, EOF, cancellation/disposal draining and exactly-once held-input release remain enforced.",
     "tests": [

@@ -39,15 +39,56 @@ public sealed class InputExchangeDeadlineTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (WeakReference Owner, SafeHandle Handle) AbandonOwner()
+    private static (WeakReference Owner, SafeHandle Handle) AbandonOwner(bool completedExchange = false)
     {
         var deadline = new InputExchangeDeadline(default);
+        if (completedExchange) { deadline.Begin(); deadline.End(); }
         var timer = Assert.IsAssignableFrom<SafeHandle>(Field(typeof(InputExchangeDeadline), "_timer").GetValue(deadline));
         return (new WeakReference(deadline), timer);
     }
 
     private static FieldInfo Field(Type type, string name, bool isStatic = false)
         => Assert.IsAssignableFrom<FieldInfo>(type.GetField(name, BindingFlags.NonPublic | (isStatic ? BindingFlags.Static : BindingFlags.Instance)));
+
+    [Fact]
+    public async Task ArmedDeadlineSurvivesCollectionUntilItCancelsThePendingOperation()
+    {
+        var pending = ArmWithoutCallerRoot();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.True(pending.Owner.IsAlive, "An armed deadline must keep its cancellation callback reachable.");
+        await pending.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
+        for (var attempt = 0; attempt < 100 && pending.Owner.IsAlive; attempt++)
+        {
+            await Task.Delay(10);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.False(pending.Owner.IsAlive, "Expiration must release the callback root.");
+    }
+
+    [Fact]
+    public void CompletedExchangeReleasesItsOwnerWithoutRequiringDisposal()
+    {
+        var abandoned = AbandonOwner(completedExchange: true);
+        using var handle = abandoned.Handle;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(abandoned.Owner.IsAlive);
+        GC.KeepAlive(handle);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Owner, Task Cancelled) ArmWithoutCallerRoot()
+    {
+        var deadline = new InputExchangeDeadline(default, 1000);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        deadline.Token.Register(() => cancelled.TrySetResult());
+        deadline.Begin();
+        return (new WeakReference(deadline), cancelled.Task);
+    }
 
     [Fact]
     public async Task CompletedExchangesDisarmTheDeadlineAndLeaveIdleUncancelled()
