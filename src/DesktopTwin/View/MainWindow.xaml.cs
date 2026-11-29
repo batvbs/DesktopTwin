@@ -1,6 +1,5 @@
 using System;
 using System.ComponentModel;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -79,25 +78,6 @@ public partial class MainWindow : FluentWindow
     private bool _displayResizeFailureNotified;
     private DispatcherTimer? _displayConfirmationTimer;
     private System.Drawing.Size? _pendingDisplaySize;
-
-    /// <summary>
-    /// 凭据框轮询间隔。取 400ms：比 AutoLoginService 的 600ms 略快，
-    /// 但足够避免无谓的 CPU 占用；凭据框出现到被拉到前台最多差这一拍。
-    /// </summary>
-    private const int CredentialDialogPollMilliseconds = 400;
-
-    private readonly object _credentialDialogWatchGate = new();
-    private System.Threading.Timer? _credentialDialogWatchTimer;
-    private IntPtr _windowHandle;
-    private IntPtr _revealedCredentialDialog;
-    private bool _topmostSuppressedForCredential;
-    private bool _credentialDialogWatchEnabled;
-
-    /// <summary>
-    /// 窗口当前是否前台。UI 线程在 Activate/Deactivate 里更新，轮询线程读取——
-    /// 读写都走 <see cref="_credentialDialogWatchGate"/>，保证线程间可见。
-    /// </summary>
-    private bool _windowIsActive;
 
     /// <summary>
     /// 有一条通知因为窗口隐藏没能重新打开，等可见时补上。
@@ -228,10 +208,6 @@ public partial class MainWindow : FluentWindow
             _windowSource = null;
         }
 
-        StopCredentialDialogWatch();
-        _credentialDialogWatchTimer?.Dispose();
-        _credentialDialogWatchTimer = null;
-
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
         _displayResizeTimer?.Stop();
         _displayConfirmationTimer?.Stop();
@@ -268,8 +244,8 @@ public partial class MainWindow : FluentWindow
         // 窗口要重新贴合新尺寸，缩放模式也要重新判定。
         if (_windowSource is null)
         {
-            _windowHandle = new WindowInteropHelper(this).Handle;
-            _windowSource = HwndSource.FromHwnd(_windowHandle);
+            var handle = new WindowInteropHelper(this).Handle;
+            _windowSource = HwndSource.FromHwnd(handle);
             _windowSource?.AddHook(OnWindowMessage);
         }
         QueueDisplayResize();
@@ -288,7 +264,7 @@ public partial class MainWindow : FluentWindow
 
     private void OnDisplayLoginCompleted(object? sender, EventArgs e)
     {
-        UpdateCredentialDialogWatch();
+        if (_isFullscreen && IsActive) SetCurrentValue(TopmostProperty, true);
         _displayResizeFailureNotified = false;
         QueueDisplayResize();
     }
@@ -342,7 +318,6 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
-        UpdateCredentialDialogWatch();
         if (WindowState == WindowState.Minimized) StopCursorWatch();
         else if (_isFullscreen && IsVisible) StartCursorWatch();
         if (WindowState == WindowState.Minimized)
@@ -395,21 +370,11 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
-        // 轮询线程恢复置顶前会看这个标记：窗口失焦后绝不能再被顶上去盖住别的程序。
-        lock (_credentialDialogWatchGate)
-        {
-            _windowIsActive = false;
-        }
-
         if (!_isFullscreen)
         {
             return;
         }
 
-        // 全屏期间窗口失焦（切到别的程序、弹出凭据框等）时临时放下置顶：
-        // 置顶窗口会盖住「Windows 安全中心」凭据框这类非置顶窗口，
-        // 即使它抢到了前台焦点也露不出来。放下置顶后，非置顶的前台窗口就能显示。
-        // 用 SetCurrentValue 而不是直接赋值，避免清掉 XAML 里的 OneWay 绑定。
         StopCursorWatch();
         SetCurrentValue(TopmostProperty, false);
 
@@ -419,29 +384,15 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    /// <summary>
-    /// 焦点回到全屏窗口时恢复置顶，重新盖住任务栏。
-    /// 只在全屏期间生效：窗口模式下的置顶完全由 ViewModel 的 IsTopmost 绑定驱动。
-    /// </summary>
     private void OnWindowActivated(object? sender, EventArgs e)
     {
-        lock (_credentialDialogWatchGate)
-        {
-            _windowIsActive = true;
-        }
-
         if (!_isFullscreen)
         {
             return;
         }
 
-        SetCurrentValue(TopmostProperty, true);
+        SetCurrentValue(TopmostProperty, RdpHost.LoginComplete);
         StartCursorWatch();
-
-        // 凭据框场景里，置顶是用 Win32 直接放下的（当时 UI 线程被模态弹窗卡住，
-        // WPF 的 Topmost 属性没变过，SetCurrentValue(true) 是 no-op）。
-        // 焦点回到全屏窗时再显式把 WS_EX_TOPMOST 加回去，确保一定盖住任务栏。
-        RestoreTopmostAfterCredentialDialog();
     }
 
     /// <summary>
@@ -460,7 +411,6 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowVisibilityChanged(object? sender, DependencyPropertyChangedEventArgs e)
     {
-        UpdateCredentialDialogWatch();
         if (IsVisible)
         {
             // 隐藏时把轮询停了，回来要接上：全屏下工具栏只能靠光标轮询唤出。
@@ -522,9 +472,7 @@ public partial class MainWindow : FluentWindow
             ResizeMode = ResizeMode.NoResize;
             WindowState = WindowState.Normal;
 
-            // 任务栏是 topmost 的，普通窗口压不住它，全屏期间必须临时置顶。
-            // 用 SetCurrentValue 而不是直接赋值：直接赋值会清掉 XAML 的 OneWay 绑定。
-            SetCurrentValue(TopmostProperty, true);
+            SetCurrentValue(TopmostProperty, IsActive && RdpHost.LoginComplete);
         }
         finally
         {
@@ -566,7 +514,6 @@ public partial class MainWindow : FluentWindow
         UpdatePinButtons();
         ShowFullscreenBar();
         StartCursorWatch();
-        UpdateCredentialDialogWatch();
     }
 
     /// <summary>
@@ -581,7 +528,6 @@ public partial class MainWindow : FluentWindow
 
         _isFullscreen = false;
         StopCursorWatch();
-        StopCredentialDialogWatch();
         HideFullscreenBar();
 
         NotificationPopup.VerticalOffset = NormalNotificationOffset;
@@ -1007,211 +953,9 @@ public partial class MainWindow : FluentWindow
         _cursorWatchTimer?.Stop();
     }
 
-    private void OnRdpConnectionStateChanged(object? sender, EventArgs e) => UpdateCredentialDialogWatch();
-
-    private void UpdateCredentialDialogWatch()
+    private void OnRdpConnectionStateChanged(object? sender, EventArgs e)
     {
-        if (_isFullscreen && IsVisible && WindowState != WindowState.Minimized
-            && !RdpHost.LoginComplete && RdpHost.ConnectedState == 2)
-            StartCredentialDialogWatch();
-        else StopCredentialDialogWatch();
-    }
-
-    /// <summary>当前窗口是否正在观察登录凭据框。</summary>
-    internal bool CredentialDialogWatchEnabled
-    {
-        get { lock (_credentialDialogWatchGate) return _credentialDialogWatchEnabled; }
-    }
-
-    /// <summary>
-    /// 全屏登录期间主动发现「Windows 安全中心」凭据框。
-    /// 凭据框的模态循环可能阻塞 DispatcherTimer，因此由线程池观察。
-    /// </summary>
-    private void StartCredentialDialogWatch()
-    {
-        _windowHandle = new WindowInteropHelper(this).Handle;
-
-        lock (_credentialDialogWatchGate)
-        {
-            if (_credentialDialogWatchEnabled) return;
-            _revealedCredentialDialog = IntPtr.Zero;
-            _topmostSuppressedForCredential = false;
-            _credentialDialogWatchEnabled = true;
-            _windowIsActive = IsActive;
-        }
-
-        if (_credentialDialogWatchTimer is null)
-        {
-            _credentialDialogWatchTimer = new System.Threading.Timer(
-                OnCredentialDialogWatchTick,
-                null,
-                CredentialDialogPollMilliseconds,
-                CredentialDialogPollMilliseconds);
-        }
-        else
-        {
-            _credentialDialogWatchTimer.Change(
-                CredentialDialogPollMilliseconds,
-                CredentialDialogPollMilliseconds);
-        }
-    }
-
-    /// <summary>
-    /// 停止凭据框轮询，并把可能还挂着「放下置顶」的状态收干净。
-    /// </summary>
-    private void StopCredentialDialogWatch()
-    {
-        _credentialDialogWatchTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-
-        lock (_credentialDialogWatchGate)
-        {
-            _credentialDialogWatchEnabled = false;
-        }
-
-        RestoreTopmostAfterCredentialDialog();
-    }
-
-    /// <summary>
-    /// 凭据框轮询回调（线程池线程）。只做 Win32 调用与字段读写，
-    /// 不碰任何 WPF 对象——WPF 对象只认创建它的 UI 线程。
-    /// </summary>
-    private void OnCredentialDialogWatchTick(object? state)
-    {
-        try
-        {
-            IntPtr handle;
-            lock (_credentialDialogWatchGate)
-            {
-                if (!_credentialDialogWatchEnabled)
-                {
-                    return;
-                }
-
-                handle = _windowHandle;
-            }
-
-            if (handle == IntPtr.Zero || !WindowNativeMethods.IsWindow(handle))
-            {
-                return;
-            }
-
-            var dialog = AutoLoginService.FindCredentialDialog();
-            if (dialog != IntPtr.Zero)
-            {
-                lock (_credentialDialogWatchGate)
-                {
-                    if (!_credentialDialogWatchEnabled || dialog == _revealedCredentialDialog)
-                    {
-                        return;
-                    }
-
-                    _revealedCredentialDialog = dialog;
-                }
-
-                RevealCredentialDialog(handle, dialog);
-                return;
-            }
-
-            // 凭据框已经消失（用户提交/取消了），尝试恢复置顶。
-            bool marshalRestore;
-            lock (_credentialDialogWatchGate)
-            {
-                // 窗口不在前台时不动、也不清标记：等 OnWindowActivated 时由
-                // RestoreTopmostAfterCredentialDialog 在 UI 线程重新检查后再恢复。
-                marshalRestore = _topmostSuppressedForCredential
-                                 && _credentialDialogWatchEnabled
-                                 && _windowIsActive;
-                _revealedCredentialDialog = IntPtr.Zero;
-            }
-
-            if (marshalRestore)
-            {
-                // 恢复置顶必须回到 UI 线程做：在线程池里直接 SetWindowPos，用的是
-                // 「查完状态就过期」的判断，UI 线程这期间可能又失焦/退全屏了。
-                _ = Dispatcher.BeginInvoke(new Action(RestoreTopmostAfterCredentialDialog));
-            }
-        }
-        catch (Exception exception)
-        {
-            // 轮询跑在后台线程上，任何异常都不能把进程带崩。这一轮没拉到，
-            // 下一轮还会再试。
-            AppLog.Warn("全屏凭据框轮询失败，跳过本轮。", exception);
-        }
-    }
-
-    /// <summary>
-    /// 把刚出现的凭据框拉到前台。必须先在 Win32 层放下自己的置顶，
-    /// 否则凭据框作为非置顶窗口会一直被压在全屏窗下面。
-    /// </summary>
-    private void RevealCredentialDialog(IntPtr handle, IntPtr dialog)
-    {
-        // 先把「为凭据框放下置顶」的标记记下，再放下原生置顶：万一这期间退全屏/停轮询，
-        // StopCredentialDialogWatch 的 RestoreTopmostAfterCredentialDialog 能看到标记、
-        // 把原生置顶收回来，不会留成「标记还没记、置顶已经放下」的死态。
-        lock (_credentialDialogWatchGate)
-        {
-            if (!_credentialDialogWatchEnabled)
-            {
-                _revealedCredentialDialog = IntPtr.Zero;
-                return;
-            }
-
-            _topmostSuppressedForCredential = true;
-        }
-
-        if (!WindowNativeMethods.SetWindowTopmost(handle, false))
-        {
-            // 放下失败（窗口可能正在销毁）：回滚刚记的标记，下一轮再试。
-            lock (_credentialDialogWatchGate)
-            {
-                _topmostSuppressedForCredential = false;
-                _revealedCredentialDialog = IntPtr.Zero;
-            }
-
-            return;
-        }
-
-        // 顺序：先还原（防最小化）→ 提到本带顶部 → 抢前台焦点。
-        // 我们进程此刻就是前台进程，SetForegroundWindow 通常能成功；
-        // 即便被前台锁挡住，前两步已经让弹窗可见了。
-        _ = WindowNativeMethods.ShowWindow(dialog, WindowNativeMethods.SwRestore);
-        _ = WindowNativeMethods.BringWindowToTop(dialog);
-        _ = WindowNativeMethods.SetForegroundWindow(dialog);
-
-        AppLog.Info($"全屏：检测到凭据框（句柄 0x{dialog.ToInt64():X}），已放下置顶并把它拉到前台。");
-    }
-
-    /// <summary>
-    /// 把「为凭据框放下置顶」的状态还原。只会在 UI 线程被调用：焦点回到全屏窗
-    /// （<see cref="OnWindowActivated"/>）、退全屏收尾（<see cref="StopCredentialDialogWatch"/>）、
-    /// 或凭据框消失后由轮询线程 <c>Dispatcher.BeginInvoke</c> 回来。
-    /// 在这里统一重新检查「仍全屏 + 窗口是前台」，避免用过期判断改 Z 序。
-    /// </summary>
-    private void RestoreTopmostAfterCredentialDialog()
-    {
-        bool shouldRestore;
-        IntPtr handle;
-        lock (_credentialDialogWatchGate)
-        {
-            // 仍在全屏时，只有窗口是前台才恢复（否则会把本窗顶上去盖住别的程序）；
-            // 退出全屏时（_isFullscreen 已置 false）必须恢复原生置顶——凭据框场景里
-            // 降的是原生 WS_EX_TOPMOST，WPF 的 Topmost 还是 true，不恢复的话后面
-            // SetCurrentValue(Topmost, settings) 是 no-op，窗口就停在非置顶状态。
-            shouldRestore = _topmostSuppressedForCredential
-                            && (_windowIsActive || !_isFullscreen);
-            if (shouldRestore)
-            {
-                _topmostSuppressedForCredential = false;
-                _revealedCredentialDialog = IntPtr.Zero;
-            }
-
-            handle = _windowHandle;
-        }
-
-        if (shouldRestore && handle != IntPtr.Zero)
-        {
-            WindowNativeMethods.SetWindowTopmost(handle, true);
-        }
+        if (_isFullscreen && !RdpHost.LoginComplete) SetCurrentValue(TopmostProperty, false);
     }
 
     private void OnCursorWatchTick(object? sender, EventArgs e)

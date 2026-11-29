@@ -24,7 +24,6 @@ public sealed class ChildSessionService : IDisposable
     private const int ErrorTimeout = 1460;
 
     private readonly SettingsService _settings;
-    private readonly ISessionAutoLogin? _autoLogin;
     private readonly IChildSessionPlatform _platform;
     private readonly ISessionDispatcher _dispatcher;
     private readonly TimeProvider _timeProvider;
@@ -258,15 +257,14 @@ public sealed class ChildSessionService : IDisposable
     internal ChildSessionService(SettingsService settings,
         Func<ChildSessionService, IDesktopSessionView> createView,
         IChildSessionPlatform platform, ISessionDispatcher dispatcher, TimeProvider timeProvider,
-        ISessionAutoLogin? autoLogin = null)
+        Func<(string UserName, string Domain, string Password)?> credentialProvider)
     {
         _settings = settings;
         _platform = platform;
         _dispatcher = dispatcher;
         _timeProvider = timeProvider;
-        _autoLogin = autoLogin;
         _desktopHost = new DesktopSessionHost(() => createView(this), () => settings.Current.Session,
-            () => _autoLogin?.GetCredential());
+            credentialProvider);
         _desktopHost.VisibilityChanged += OnDesktopWindowVisibilityChanged;
         _desktopHost.ConnectionFailed += OnRdpConnectionFailed;
         _desktopHost.LoginCompleted += OnRdpLoginCompleted;
@@ -492,12 +490,10 @@ public sealed class ChildSessionService : IDisposable
         RefreshState(enabled ? Locale.Get("Svc.Status.Topmost") : Locale.Get("Svc.Status.NotTopmost"));
     }
 
-    /// <summary>更新自动登录设置，并立即同步当前连接尝试的凭据监听。</summary>
     public void SetAutoLoginEnabled(bool enabled)
     {
         ThrowIfDisposed();
         _settings.Update(settings => settings with { Automation = settings.Automation with { AutoLoginEnabled = enabled } });
-        UpdateCredentialDialogWatch();
     }
 
     /// <summary>
@@ -703,7 +699,6 @@ public sealed class ChildSessionService : IDisposable
             TryDisconnectRdpHost();
             RefreshState(Locale.Get("Svc.Status.LoggingOff"));
 
-            _autoLogin?.StopWatching();
             _logoffRequest = (expectedSessionId ?? activeSessionId) is { } targetSessionId
                 ? _platform.RequestLogoffAsync(targetSessionId) : Task.FromResult<uint?>(null);
             var operation = new SessionLogoffOperation(_logoffRequest,
@@ -865,7 +860,6 @@ public sealed class ChildSessionService : IDisposable
 
         _disposed = true;
         _connection.Dispose();
-        _autoLogin?.StopWatching();
         _disposeCancellationTokenSource.Cancel();
         _autoLaunchPending = false;
         _pendingRdpSettingChanges = RdpSettingChange.None;
@@ -929,25 +923,10 @@ public sealed class ChildSessionService : IDisposable
         try
         {
             RefreshState();
-            UpdateCredentialDialogWatch();
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
         {
             RefreshState(exception.GetBaseException().Message);
-        }
-    }
-
-    private void UpdateCredentialDialogWatch()
-    {
-        if (_connection.Phase == SessionConnectionPhase.Connecting && ConnectedState == 2
-            && _autoLogin is { IsEnabled: true }
-            && !_connection.SuppressCredentialDialogFill)
-        {
-            _autoLogin.StartWatching();
-        }
-        else
-        {
-            _autoLogin?.StopWatching();
         }
     }
 
@@ -1034,7 +1013,6 @@ public sealed class ChildSessionService : IDisposable
     {
         if (_disposed || _sessionClosing) return;
         _lastConnectionFailure = error;
-        _autoLogin?.StopWatching();
         _connection.ReportFailure(error);
     }
 
@@ -1047,9 +1025,6 @@ public sealed class ChildSessionService : IDisposable
         _lastConnectionFailure = null;
         _credentialFailureSuspected = false;
         _platform.ClearConnectionFailure();
-
-        // 登录已经完成，再盯着凭据弹窗只会误填下一个（比如用户手动打开的安全对话框）。
-        _autoLogin?.StopWatching();
 
         // 输入窗口每次连接都会新建，观看模式需要重新施加到新窗口上。
         _desktopHost.Current?.RdpHost.SetInputBlocked(WatchModeEnabled);
@@ -1141,7 +1116,6 @@ public sealed class ChildSessionService : IDisposable
 
     private void OnConnectionRetrying(int number, int maximum, TimeSpan delay, bool settingsChange)
     {
-        _autoLogin?.StopWatching();
         AppLog.Warn($"RDP 连接将在 {delay.TotalSeconds:0} 秒后重试（第 {number} 次）。");
         RefreshState(Locale.Format(settingsChange ? "Svc.Status.RdpReconnectRetrying" : "Svc.Status.InitialRetrying",
             delay.TotalSeconds, number, maximum));
@@ -1153,7 +1127,6 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     private void CompleteConnectionFailure(ChildSessionConnectionFailedEventArgs e)
     {
-        _autoLogin?.StopWatching();
         // 统一在这里补充诊断，让「重试耗尽」和「连接超时」两条失败路径给出同样的信息。
         var diagnosed = new ChildSessionConnectionFailedEventArgs(
             $"{e.Message}{BuildFailureDiagnosis()}",
@@ -1298,7 +1271,6 @@ public sealed class ChildSessionService : IDisposable
             RefreshState(Locale.Format("Svc.Status.SettingAppliedNextConnect", operationMessage));
             return false;
         }
-        _autoLogin?.StopWatching();
         _lastOperationMessage = Locale.Format("Svc.Status.SettingAppliedReconnecting", operationMessage);
         _ = _connection.Start(reconnect: true, settingsChange: true);
         RefreshState();

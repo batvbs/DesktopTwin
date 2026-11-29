@@ -186,17 +186,6 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     public void ClearConnectionFailure() { }
 }
 
-internal sealed class FakeSessionAutoLogin : ISessionAutoLogin
-{
-    internal int Starts { get; private set; }
-    internal int Stops { get; private set; }
-    internal Func<bool> ReadEnabled { get; set; } = () => true;
-    public bool IsEnabled => ReadEnabled();
-    public (string UserName, string Domain, string Password)? GetCredential() => ("test", "domain", "synthetic");
-    public void StartWatching() => Starts++;
-    public void StopWatching() => Stops++;
-}
-
 internal sealed class SessionTestRig : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "session-lifecycle", Guid.NewGuid().ToString("N"));
@@ -204,14 +193,14 @@ internal sealed class SessionTestRig : IDisposable
     internal TestSessionDispatcher Dispatcher { get; } = new();
     internal FakeSessionPlatform Platform { get; } = new();
     internal FakeSessionView View { get; } = new();
-    internal FakeSessionAutoLogin AutoLogin { get; } = new();
     internal SettingsService Settings { get; }
     internal ChildSessionService Service { get; }
     internal SessionTestRig()
     {
         Directory.CreateDirectory(_directory);
         Settings = new SettingsService(_directory);
-        Service = new ChildSessionService(Settings, _ => View, Platform, Dispatcher, Time, AutoLogin);
+        Service = new ChildSessionService(Settings, _ => View, Platform, Dispatcher, Time,
+            () => ("test", "domain", "synthetic"));
     }
     internal void Advance(TimeSpan amount) { Time.Advance(amount); Dispatcher.Drain(); }
     public void Dispose()

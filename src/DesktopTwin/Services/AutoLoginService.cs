@@ -5,48 +5,15 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Automation;
-using DesktopTwin.Contracts;
 using DesktopTwin.Credentials;
-using DesktopTwin.Interop;
 using DesktopTwin.Models;
 using Microsoft.Win32;
 using DesktopTwin.Localization;
 
 namespace DesktopTwin.Services;
 
-/// <summary>
-/// 分身自动登录。
-///
-/// 两条路，先用简单的那条：
-/// 1. 连接前把用户名/密码直接交给 RDP 客户端（<c>IMsRdpClientNonScriptable::put_ClearTextPassword</c>），
-///    正常情况下面向本机的凭据交换是静默的，根本不会弹窗；
-/// 2. 有些环境（策略、Windows Hello、账户类型）仍会弹「Windows 安全中心」的凭据框，
-///    而且有时连用户名一起要。这时用 UI Automation 把用户名和密码填进去并点确定。
-///
-/// 第 2 条是兜底，不是主路径——它依赖对方的 UI 结构，属于「能填就填，填不了就让人自己输」，
-/// 所以有严格的重试上限，绝不无限重试。
-/// </summary>
-internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
+internal sealed class AutoLoginService
 {
-    /// <summary>
-    /// 「Windows 安全中心」凭据框的窗口类名。这个类名是实测得到的，
-    /// 换系统版本可能变；变了只会导致兜底失效，不影响第 1 条路径。
-    /// </summary>
-    private const string CredentialDialogClassName = "Credential Dialog Xaml Host";
-
-    /// <summary>
-    /// 经典 Win32 凭据对话框的类名。
-    /// </summary>
-    private const string LegacyDialogClassName = "#32770";
-
-    /// <summary>
-    /// 经典对话框靠标题区分，中英文各取一个关键字。
-    /// </summary>
-    private static readonly string[] LegacyDialogTitleKeywords = ["安全", "Security", "凭据", "Credential"];
-
     /// <summary>
     /// Windows 自动登录的配置位置。只读取状态，不读取、不写入密码。
     /// </summary>
@@ -93,20 +60,8 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
     [DllImport("netapi32.dll")]
     private static extern int NetApiBufferFree(IntPtr buffer);
 
-    /// <summary>
-    /// 一次连接最多自动填几次。凭据框反复出现通常意味着密码本身就是错的，
-    /// 继续填只会把账户往锁定策略上推。
-    /// </summary>
-    private const int MaxFillAttempts = 1;
-
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(600);
-    private static readonly TimeSpan WatchDuration = TimeSpan.FromSeconds(60);
-
     private readonly SettingsService _settings;
     private readonly AccountCredentialStore _credentials;
-    private readonly CredentialDialogWatch _watch = new();
-    private IntPtr _lastFilledDialog;
-    private bool _disposed;
 
     /// <summary>
     /// 创建自动登录服务。
@@ -162,14 +117,12 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
     /// <summary>保存当前账户的加密密码；保护失败不修改现有记录。</summary>
     public bool SavePassword(string plainText)
     {
-        ThrowIfDisposed();
         return _credentials.SavePassword(plainText);
     }
 
     /// <summary>清除当前账户密码，保留其它账户和在途读者的快照。</summary>
     public void ClearPassword()
     {
-        ThrowIfDisposed();
         _credentials.ClearPassword();
     }
 
@@ -482,8 +435,7 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
         return (Environment.UserName, Environment.UserDomainName);
     }
 
-    /// <inheritdoc />
-    (string UserName, string Domain, string Password)? ISessionAutoLogin.GetCredential() =>
+    internal (string UserName, string Domain, string Password)? GetCredential() =>
         TryGetCredential(out var credential) ? (credential.UserName, credential.Domain, credential.Password) : null;
 
     /// <summary>取出一组 RDP 凭据；开关关闭或没存密码时返回 false。</summary>
@@ -590,359 +542,7 @@ internal sealed class AutoLoginService : IDisposable, ISessionAutoLogin
         }
     }
 
-    /// <summary>
-    /// 开始监听凭据弹窗。每次连接尝试调用一次。
-    /// </summary>
-    public void StartWatching()
-    {
-        if (_disposed || _watch.IsStarted || !IsEnabled || !HasStoredPassword)
-        {
-            return;
-        }
 
-        _watch.Start(WatchAsync);
-    }
-
-    /// <summary>
-    /// 停止监听。连接结束或失败时调用。
-    /// </summary>
-    public void StopWatching() => _watch.Stop();
-
-    /// <inheritdoc />
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        _watch.Dispose();
-    }
-
-    private async Task WatchAsync(CancellationToken token)
-    {
-        _lastFilledDialog = IntPtr.Zero;
-        var elapsed = Stopwatch.StartNew();
-        var attempts = 0;
-
-        AppLog.Info("自动登录：开始监听 Windows 凭据弹窗。");
-
-        while (!token.IsCancellationRequested
-               && attempts < MaxFillAttempts
-               && elapsed.Elapsed < WatchDuration)
-        {
-            try
-            {
-                await Task.Delay(PollInterval, token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            if (token.IsCancellationRequested || !IsEnabled)
-            {
-                return;
-            }
-
-            if (!TryFillCredentialDialog(token))
-            {
-                continue;
-            }
-
-            attempts++;
-            AppLog.Info($"自动登录：已填写凭据弹窗（第 {attempts} 次，上限 {MaxFillAttempts}）。");
-
-            if (attempts >= MaxFillAttempts)
-            {
-                AppLog.Warn("自动登录：已达到本次连接的重试上限，停止自动填写。");
-            }
-        }
-    }
-
-    /// <summary>
-    /// 找到凭据弹窗就填一次。没有弹窗或填不进去返回 false。
-    /// </summary>
-    private bool TryFillCredentialDialog(CancellationToken token)
-    {
-        var handle = FindCredentialDialog();
-        if (handle == IntPtr.Zero || handle == _lastFilledDialog)
-        {
-            return false;
-        }
-
-        var password = _credentials.ReadPassword();
-        if (string.IsNullOrEmpty(password))
-        {
-            return false;
-        }
-
-        try
-        {
-            var dialog = AutomationElement.FromHandle(handle);
-            if (dialog is null)
-            {
-                return false;
-            }
-
-            var edits = dialog.FindAll(
-                TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
-
-            AutomationElement? passwordField = null;
-            AutomationElement? userNameField = null;
-
-            foreach (AutomationElement edit in edits)
-            {
-                try
-                {
-                    if (!edit.Current.IsEnabled)
-                    {
-                        continue;
-                    }
-
-                    if (edit.Current.IsPassword)
-                    {
-                        passwordField ??= edit;
-                    }
-                    else
-                    {
-                        userNameField ??= edit;
-                    }
-                }
-                catch (ElementNotAvailableException)
-                {
-                    // 界面在遍历过程中重建了，这一轮直接放弃，下次轮询再来。
-                    return false;
-                }
-            }
-
-            if (passwordField is null)
-            {
-                return false;
-            }
-
-            // 用解析出来的登录身份填：微软账户要在凭据框里写邮箱，本地账户写用户名。
-            var (resolvedUserName, resolvedDomain) = ResolveLogonIdentity();
-
-            // 显式配了「域\用户」时，框里也要带域：同名不同域是两个账户，
-            // 只填后半段可能登到别人头上。微软账户例外——框里要的是邮箱。
-            var dialogUserName = resolvedUserName;
-            if (!string.IsNullOrEmpty(resolvedDomain)
-                && !string.Equals(resolvedDomain, "MicrosoftAccount", StringComparison.OrdinalIgnoreCase))
-            {
-                dialogUserName = resolvedDomain + "\\" + resolvedUserName;
-            }
-
-            // 用户名只在字段为空时填，用户自己输过的不覆盖。
-            //
-            // 填错也不要紧：自动登录只有一次机会（MaxFillAttempts = 1），
-            // 这次没成就交给用户手动输入，不会反复试。
-            if (userNameField is not null)
-            {
-                TrySetValue(userNameField, dialogUserName, onlyWhenEmpty: true, token);
-            }
-
-            if (!TrySetValue(passwordField, password, onlyWhenEmpty: false, token))
-            {
-                return false;
-            }
-
-            if (!TryInvokeConfirm(dialog, token))
-            {
-                AppLog.Warn("自动登录：已填入密码，但没找到可点击的确认按钮。");
-                return false;
-            }
-
-            _lastFilledDialog = handle;
-            return true;
-        }
-        catch (ElementNotAvailableException)
-        {
-            return false;
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-                                              or NotSupportedException
-                                              or System.Runtime.InteropServices.COMException)
-        {
-            AppLog.Warn("自动登录：填写凭据弹窗失败。", exception);
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// 找当前存在的凭据弹窗。
-    ///
-    /// 现代系统上是 XAML 版（<c>Credential Dialog Xaml Host</c>），
-    /// 但 <c>CredUIPromptForWindowsCredentials</c> 在部分配置下走的是经典 Win32 对话框
-    /// （<c>#32770</c>）。两种都要认，否则「保存并验证」在某些机器上会填不进去。
-    /// </summary>
-    internal static IntPtr FindCredentialDialog()
-    {
-        // 现代凭据框（XAML 版）在 Windows 10/11 上由 CredentialUIBroker.exe 宿主，
-        // 不是本进程创建的 —— 按本进程过滤会把真正的 RDP 凭据框排除掉，自动填充
-        // 和全屏拉前台都会失效。这个类名本身也只被 CredUI 使用，保留原样。
-        var handle = WindowNativeMethods.FindWindowByClassName(CredentialDialogClassName);
-        if (handle != IntPtr.Zero)
-        {
-            return handle;
-        }
-
-        // 经典 Win32 凭据框走的是 #32770 —— 这是所有对话框的通用类名（UAC、别的
-        // RDP 客户端、各种登录框），必须限定本进程，否则会把密码填进别人的框里。
-        // 经典样式的凭据框是本进程内的 RDP ActiveX 弹的，过滤不会误伤。
-        var ownProcessId = Environment.ProcessId;
-        foreach (var keyword in LegacyDialogTitleKeywords)
-        {
-            handle = WindowNativeMethods.FindWindowByClassName(
-                LegacyDialogClassName,
-                keyword,
-                processId: ownProcessId);
-            if (handle != IntPtr.Zero)
-            {
-                return handle;
-            }
-        }
-
-        return IntPtr.Zero;
-    }
-
-    private bool TrySetValue(AutomationElement element, string value, bool onlyWhenEmpty, CancellationToken token)
-    {
-        try
-        {
-            if (!element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
-                || pattern is not ValuePattern valuePattern)
-            {
-                return false;
-            }
-
-            if (valuePattern.Current.IsReadOnly)
-            {
-                return false;
-            }
-
-            if (onlyWhenEmpty && !string.IsNullOrWhiteSpace(valuePattern.Current.Value))
-            {
-                return true;
-            }
-
-            if (token.IsCancellationRequested || !IsEnabled) return false;
-            valuePattern.SetValue(value);
-            return true;
-        }
-        catch (Exception exception) when (exception is ElementNotAvailableException
-                                              or InvalidOperationException
-                                              or ElementNotEnabledException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// 点凭据框里的确认按钮。
-    ///
-    /// 按钮文案随系统语言变化，不能取「第一个可用按钮」兜底：遇到不认识的语言、
-    /// 框里又有「取消」时，取第一个等于替用户点了取消，而调用方还会把它记成
-    /// 「已经填过」，这一轮就再也不会重试。
-    /// </summary>
-    private bool TryInvokeConfirm(AutomationElement dialog, CancellationToken token)
-    {
-        var buttons = dialog.FindAll(
-            TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-
-        // 按钮文案随系统语言变化，同时按 AutomationId 和常见名称匹配，命中一个即可。
-        // 除中英文外补上繁体、韩、俄、西四语的确认字样：这些语言下原来一个都匹配不上，
-        // 而 RDP 凭据框固定有「确认 / 取消」两个按钮，用「只剩一个按钮」兜底也救不回来，
-        // 结果是密码填了却没提交，看起来像自动登录没生效。
-        string[] preferredNames =
-        [
-            "确定", "確定", "확인", "ОК",
-            "OK", "Aceptar",
-            "继续", "Continue",
-            "登录", "Sign in",
-            "提交", "Submit"
-        ];
-
-        // 取消除外的字样：确认按钮被禁用时，取消会是「唯一可用的按钮」，
-        // 单按钮兜底就会把它点下去——调用方还会记成「已经填过」，这一轮不再重试。
-        string[] cancelNames = ["取消", "取消(&C)", "Cancel", "キャンセル", "취소", "Отмена", "Cancelar"];
-
-        AutomationElement? matched = null;
-        var otherEnabled = new List<AutomationElement>();
-
-        foreach (AutomationElement button in buttons)
-        {
-            try
-            {
-                if (!button.Current.IsEnabled)
-                {
-                    continue;
-                }
-
-                var automationId = button.Current.AutomationId;
-                if (string.Equals(automationId, "OkButton", StringComparison.OrdinalIgnoreCase))
-                {
-                    matched = button;
-                    break;
-                }
-
-                var name = button.Current.Name;
-                if (Array.Exists(preferredNames, candidate => string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase)))
-                {
-                    matched = button;
-                    break;
-                }
-
-                if (Array.Exists(cancelNames, candidate => string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase)))
-                {
-                    // 取消类按钮永远不参与兜底。
-                    continue;
-                }
-
-                otherEnabled.Add(button);
-            }
-            catch (ElementNotAvailableException)
-            {
-                return false;
-            }
-        }
-
-        // 名称没匹配上时，只有「整个对话框就这一个可用按钮」才敢点：
-        // 系统语言不认识、又同时有「取消」时，取第一个等于替用户点了取消，
-        // 而调用方还会把它记成「已经填过」，这一轮就再也不会重试。
-        var target = matched ?? (otherEnabled.Count == 1 ? otherEnabled[0] : null);
-        if (target is null)
-        {
-            return false;
-        }
-
-        try
-        {
-            if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)
-                || pattern is not InvokePattern invokePattern)
-            {
-                return false;
-            }
-
-            if (token.IsCancellationRequested || !IsEnabled) return false;
-            invokePattern.Invoke();
-            return true;
-        }
-        catch (Exception exception) when (exception is ElementNotAvailableException
-                                              or InvalidOperationException
-                                              or ElementNotEnabledException)
-        {
-            return false;
-        }
-    }
-
-    private void ThrowIfDisposed()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-    }
 }
 
 /// <summary>

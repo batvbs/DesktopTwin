@@ -10,6 +10,14 @@ namespace DesktopTwin.Tests;
 public sealed class ArchitectureTests
 {
     [Fact]
+    public void ApplicationDoesNotAutomateCredentialDialogs()
+    {
+        var result = Types.InAssembly(typeof(AppSettings).Assembly).ShouldNot()
+            .HaveDependencyOnAny("System.Windows.Automation").GetResult();
+        Assert.True(result.IsSuccessful, string.Join(", ", result.FailingTypeNames ?? []));
+    }
+
+    [Fact]
     public void PublishedSettingsGraphOnlyContainsImmutableValues()
     {
         var pending = new Queue<Type>([typeof(AppSettings)]);

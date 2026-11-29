@@ -33,7 +33,6 @@ public partial class App : Application
     private const string ActivateEventName = @"Global\DesktopTwin.Activate";
 
     private SettingsService? _settings;
-    private AutoLoginService? _autoLogin;
     private ChildSessionService? _childSessionService;
     private MainWindow? _mainWindow;
     private LocalControlBridge? _controlBridge;
@@ -169,13 +168,13 @@ public partial class App : Application
 
     private ChildSessionService ComposeSession(SettingsService settings)
     {
-        _autoLogin = new AutoLoginService(settings);
+        var autoLogin = new AutoLoginService(settings);
         return new ChildSessionService(settings, service =>
         {
-            _mainWindow = new MainWindow(service, settings, new MainWindowViewModel(service, settings, _autoLogin));
+            _mainWindow = new MainWindow(service, settings, new MainWindowViewModel(service, settings, autoLogin));
             return new WpfDesktopSessionView(_mainWindow);
         }, new WindowsChildSessionPlatform(TimeProvider.System),
-            new WpfSessionDispatcher(Dispatcher), TimeProvider.System, _autoLogin);
+            new WpfSessionDispatcher(Dispatcher), TimeProvider.System, autoLogin.GetCredential);
     }
 
     /// <inheritdoc />
@@ -194,7 +193,6 @@ public partial class App : Application
         _controlBridge = null;
 
         _childSessionService?.Dispose();
-        _autoLogin?.Dispose();
         _settings?.Dispose();
 
         // ReleaseMutex 只能由持有者线程调用，未持有（第二个实例）时调用会抛 ApplicationException。

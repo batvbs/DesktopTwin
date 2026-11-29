@@ -119,12 +119,17 @@ public static partial class ChildSessionEnvironmentCheck
     /// 它不是环境问题，平时带上会把一台干净的系统误标成有问题，也会在启动前的预检里
     /// 多弹一个确认框。
     /// </param>
-    public static IReadOnlyList<Issue> Collect(bool includeCredentialHint = false)
+    public static IReadOnlyList<Issue> Collect(bool includeCredentialHint = false) =>
+        Collect(includeCredentialHint, out _, out _);
+
+    private static List<Issue> Collect(bool includeCredentialHint,
+        out IReadOnlyList<ToolPersistenceHit> persistence, out bool scanIncomplete)
     {
         var issues = new List<Issue>();
 
         CollectConnectionIssues(issues);
-        CollectToolPersistenceIssue(issues);
+        persistence = GetToolPersistenceHits(out scanIncomplete);
+        CollectToolPersistenceIssue(issues, persistence, scanIncomplete);
         CollectTermsrvIssue(issues);
 
         // 运行时结论放在最后：它依赖上面那些项有没有已经能解释失败的原因。
@@ -203,7 +208,8 @@ public static partial class ChildSessionEnvironmentCheck
     public static IReadOnlyList<Issue> CollectAll(bool includeCredentialHint = false)
     {
         var active = new Dictionary<string, Issue>(StringComparer.Ordinal);
-        foreach (var issue in Collect(includeCredentialHint))
+        var issues = Collect(includeCredentialHint, out var persistence, out var scanIncomplete);
+        foreach (var issue in issues)
         {
             active[issue.Id] = issue;
         }
@@ -317,7 +323,7 @@ public static partial class ChildSessionEnvironmentCheck
             CanAutoFix: true);
 
         // RDP 破解工具相关的五项
-        AppendAdvancedSpecs(all, active);
+        AppendAdvancedSpecs(all, active, persistence, scanIncomplete);
 
         // 始终列出（未触发时显示为「未触发」），这样「全部检查项」视图里也能核这条的文案。
         Add(

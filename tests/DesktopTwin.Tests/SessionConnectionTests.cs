@@ -31,7 +31,6 @@ public sealed class SessionConnectionTests
         var task = probe.Connection.Start(false);
         probe.Client.Fail();
         probe.Client.Fail();
-        Assert.True(probe.Connection.SuppressCredentialDialogFill);
         Assert.Single(probe.Retries);
         probe.Advance(3);
         Assert.Single(probe.Client.Connections);
@@ -53,7 +52,6 @@ public sealed class SessionConnectionTests
         foreach (var seconds in new[] { 2, 4, 8 })
         {
             probe.Client.Fail();
-            Assert.False(probe.Connection.SuppressCredentialDialogFill);
             probe.Advance(seconds);
         }
         Assert.Equal(new double[] { 2, 4, 8 }, probe.Retries.Select(retry => retry.TotalSeconds));
