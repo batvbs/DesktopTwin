@@ -19,6 +19,17 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
             typeof(ResponsiveTitleBarBehavior),
             new PropertyMetadata(0));
 
+    /// <summary>
+    /// 互斥组名。同一组里的元素物理上共用一个位置（例如「置顶 / 取消置顶」），
+    /// 计算所需宽度时只按组内最大宽度计一次；未标记的元素仍然各自累加。
+    /// </summary>
+    public static readonly DependencyProperty MutuallyExclusiveGroupProperty =
+        DependencyProperty.RegisterAttached(
+            "MutuallyExclusiveGroup",
+            typeof(string),
+            typeof(ResponsiveTitleBarBehavior),
+            new PropertyMetadata(null));
+
     public static readonly DependencyProperty MinimumGapProperty =
         DependencyProperty.Register(
             nameof(MinimumGap),
@@ -47,6 +58,16 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
     public static void SetCollapseOrder(DependencyObject obj, int value)
     {
         obj.SetValue(CollapseOrderProperty, value);
+    }
+
+    public static string? GetMutuallyExclusiveGroup(DependencyObject obj)
+    {
+        return (string?)obj.GetValue(MutuallyExclusiveGroupProperty);
+    }
+
+    public static void SetMutuallyExclusiveGroup(DependencyObject obj, string? value)
+    {
+        obj.SetValue(MutuallyExclusiveGroupProperty, value);
     }
 
     protected override void OnAttached()
@@ -180,10 +201,8 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
         //
         // 反过来「都算」会多折一个按钮，但那是可接受的方向：少显示一个按钮还能从
         // 「更多」下拉找到，被系统按钮盖住则直接点不到。
-        var requiredWidth = AssociatedObject.Children
-            .OfType<FrameworkElement>()
-            .Sum(GetCachedWidth);
         var collapsedElements = new HashSet<FrameworkElement>();
+        var requiredWidth = CalculateRequiredWidth(collapsedElements);
 
         foreach (var element in collapsibleElements)
         {
@@ -193,7 +212,7 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
             }
 
             collapsedElements.Add(element);
-            requiredWidth -= GetCachedWidth(element);
+            requiredWidth = CalculateRequiredWidth(collapsedElements);
         }
 
         foreach (var element in collapsibleElements)
@@ -212,6 +231,44 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
         AssociatedObject.SetCurrentValue(
             FrameworkElement.MaxWidthProperty,
             stillOverflows ? availableWidth : double.PositiveInfinity);
+    }
+
+    /// <summary>
+    /// 计算标题栏内容所需宽度。
+    ///
+    /// 同一互斥组里的元素物理上共用一个位置，只按组内最大宽度计一次。
+    /// 用最大值而不是「第一个元素的宽度」：组内哪个按钮当前可见取决于状态，
+    /// 取到隐藏成员的 0 宽会少算一个按钮，内容反而会顶掉系统按钮。
+    /// </summary>
+    private double CalculateRequiredWidth(IReadOnlySet<FrameworkElement> collapsedElements)
+    {
+        var total = 0.0;
+        var groupWidths = new Dictionary<string, double>(StringComparer.Ordinal);
+
+        foreach (var element in AssociatedObject.Children.OfType<FrameworkElement>())
+        {
+            if (collapsedElements.Contains(element))
+            {
+                continue;
+            }
+
+            var width = GetCachedWidth(element);
+            var group = GetMutuallyExclusiveGroup(element);
+            if (string.IsNullOrEmpty(group))
+            {
+                total += width;
+                continue;
+            }
+
+            groupWidths[group] = Math.Max(groupWidths.GetValueOrDefault(group), width);
+        }
+
+        foreach (var width in groupWidths.Values)
+        {
+            total += width;
+        }
+
+        return total;
     }
 
     private void CacheMissingElementWidths()
