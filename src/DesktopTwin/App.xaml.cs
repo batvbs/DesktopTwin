@@ -95,6 +95,13 @@ public partial class App : Application
 
         _settings = new SettingsService();
 
+        if (_settings.SettingsFileProtected)
+        {
+            MessageBox.Show(
+                AppLocale.Format("App.SettingsProtected", _settings.SettingsPath),
+                AppLocale.Get("Main.Title"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
         ChildSessionEnvironmentCheck.RestoreDeepScanObligation(
             _settings.Current.PersistenceDeepScanPending);
 

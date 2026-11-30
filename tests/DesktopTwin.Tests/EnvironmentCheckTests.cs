@@ -1,11 +1,22 @@
 using System;
 using System.IO;
+using DesktopTwin.Interop;
 using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
 
 public sealed class EnvironmentCheckTests
 {
+    [Fact]
+    public void ServiceRepairProtectsActiveAndDisconnectedRemoteSessions()
+    {
+        Assert.True(EnvironmentFixer.HasActiveNonConsoleSession([new SessionInfo(7, "RDP-Tcp#1", 0)]));
+        Assert.True(EnvironmentFixer.HasActiveNonConsoleSession([new SessionInfo(7, "RDP-Tcp#1", 4)]));
+        Assert.False(EnvironmentFixer.HasActiveNonConsoleSession([
+            new SessionInfo(0, "Services", 0), new SessionInfo(1, "Console", 4),
+            new SessionInfo(2, "RDP-Tcp", 6)]));
+    }
+
     [Fact]
     public void GenericUpdaterNameDoesNotIdentifyAnRdpTool()
     {

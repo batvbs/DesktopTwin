@@ -21,6 +21,7 @@ public static class ChildSessionProcessLauncher
     private static readonly HashSet<string> PendingTasks = [];
     private static readonly CancellationTokenSource ShutdownCancellation = new();
     private static bool _stopping;
+    private static Task? _stopOperation;
 
     internal const string UserClassesPrefix = @"Software\Classes";
 
@@ -50,7 +51,7 @@ public static class ChildSessionProcessLauncher
             runAsAdministrator, TaskNamePrefix, ChildSessionNativeMethods.TryGetChildSessionId, token), cancellationToken);
     }
 
-    private static Task TrackLaunch(Func<CancellationToken, Task> launch, CancellationToken token)
+    internal static Task TrackLaunch(Func<CancellationToken, Task> launch, CancellationToken token)
     {
         lock (LaunchGate)
         {
@@ -77,21 +78,36 @@ public static class ChildSessionProcessLauncher
             ChildSessionNativeMethods.TryGetChildSessionId, cancel, requireWindow: false), token);
     }
 
-    internal static async Task StopAsync()
+    internal static Task StopAsync() => StopAsync(TimeSpan.FromSeconds(10));
+
+    internal static async Task StopAsync(TimeSpan timeout)
     {
-        Task[] active;
+        Task operation;
         lock (LaunchGate)
         {
             _stopping = true;
-            active = ActiveLaunches.ToArray();
+            if (_stopOperation is null || _stopOperation.IsFaulted || _stopOperation.IsCanceled)
+                _stopOperation = Task.Run(StopCoreAsync);
+            operation = _stopOperation;
         }
+
+        try { await operation.WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException error) when (!operation.IsCompleted)
+        {
+            throw new TimeoutException("启动任务清理尚未完成，请稍候再尝试退出。", error);
+        }
+    }
+
+    private static async Task StopCoreAsync()
+    {
+        Task[] active;
+        lock (LaunchGate) active = ActiveLaunches.ToArray();
         ShutdownCancellation.Cancel();
         try { await Task.WhenAll(active).ConfigureAwait(false); }
         catch (Exception error) { AppLog.Warn("退出时收尾启动操作。", error); }
         string[] pending;
         lock (LaunchGate) pending = PendingTasks.ToArray();
-        foreach (var name in pending)
-            await Task.Run(() => DeleteTemporaryTask(name)).ConfigureAwait(false);
+        foreach (var name in pending) DeleteTemporaryTask(name);
     }
 
     public static string ValidateExecutablePath(string executablePath)

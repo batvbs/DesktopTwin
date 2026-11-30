@@ -125,6 +125,43 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void InvalidOrNewerSettingsAreNeverOverwritten()
+    {
+        var path = Path.Combine(_directory, "settings.json");
+        foreach (var original in new[]
+        {
+            "{ broken JSON", "null",
+            "{\"SettingsVersion\":3,\"Future\":42,\"Session\":{\"FutureNested\":true}}"
+        })
+        {
+            File.WriteAllText(path, original);
+            using (var service = new SettingsService(_directory))
+            {
+                Assert.True(service.SettingsFileProtected);
+                service.Update(s => s with { ChildSessionNoticeAccepted = true });
+                Assert.Throws<IOException>(service.Flush);
+            }
+            Assert.Equal(original, File.ReadAllText(path));
+            Assert.False(File.Exists(path + ".tmp"));
+        }
+    }
+
+    [Fact]
+    public void UnreadableSettingsAreNotReplacedAfterTheReadLockIsReleased()
+    {
+        var path = Path.Combine(_directory, "settings.json");
+        const string original = "{\"SettingsVersion\":2}";
+        File.WriteAllText(path, original);
+        using var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        using var service = new SettingsService(_directory);
+        Assert.True(service.SettingsFileProtected);
+        locked.Dispose();
+        service.Update(s => s with { ChildSessionNoticeAccepted = true });
+        Assert.Throws<IOException>(service.Flush);
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
     public void FailedFlushReportsErrorAndPreservesTheSnapshotForExit()
     {
         using var service = new SettingsService(_directory);

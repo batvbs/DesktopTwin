@@ -7,6 +7,10 @@ internal static class Strings
     public static readonly IReadOnlyList<KeyValuePair<string, string>> All =
     [
         Pair("Main.Title", "桌面分身"),
+        Pair("App.SettingsProtected", "设置文件无法读取、已损坏或来自较新版本。原文件会保留，但本次设置更改无法保存。请关闭程序，修复该文件或使用较新版本后重新启动：\n{0}"),
+        Pair("Startup.TargetChanged.Title", "启动目标已更改"),
+        Pair("Startup.TargetChanged.Message", "确认期间目标或启动设置发生了变化，请重新确认。"),
+        Pair("Startup.ConsentSaveFailed", "无法保存管理员自动启动授权，请检查系统后重试。"),
         Pair("Main.Start", "启动"),
         Pair("Main.Start.ToolTip", "启动并连接桌面分身"),
         Pair("Main.Hide", "隐藏"),
@@ -183,7 +187,7 @@ internal static class Strings
         Pair("Fix.RestoredNative", "已还原为原生 termsrv.dll 并重启远程桌面服务。请自行检查可能重新修改配置的启动项。"),
         Pair("Fix.BackupSaved", "原值已备份到 {0}。"),
         Pair("Fix.ConcurrentGone", "注意：多用户并发远程桌面的能力已随之失效。"),
-        Pair("Fix.SessionsRunning", "检测到还有正在运行的分身（或远程桌面）会话。请先关闭分身再重试，否则重启服务会把里面的程序一起关掉。"),
+        Pair("Fix.SessionsRunning", "检测到仍有已登录的分身或远程桌面会话（包括已断开连接的会话）。请先保存工作并注销这些会话，再重试。"),
         Pair("Fix.StopFailed", "停止远程桌面服务失败：{0}"),
         Pair("Fix.RestartFailed", "服务已停止但重新启动失败：{0}"),
         Pair("Fix.ServiceRestarted", "远程桌面服务已重启。"),

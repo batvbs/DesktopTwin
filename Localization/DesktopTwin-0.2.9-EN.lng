@@ -3,6 +3,10 @@
 # Save as UTF-8 beside the executable with the same base name and .lng extension.
 
 Main.Title=Desktop Twin
+App.SettingsProtected=The settings file could not be read, is damaged, or was created by a newer version. The original file will be preserved, but settings changes cannot be saved in this session. Close the app, repair the file or use a newer version, then restart:\n{0}
+Startup.TargetChanged.Title=Launch target changed
+Startup.TargetChanged.Message=The target or launch settings changed during confirmation. Please confirm again.
+Startup.ConsentSaveFailed=Could not save permission for automatic administrator launch. Check the system and try again.
 Main.Start=Start
 Main.Start.ToolTip=Start and connect the twin desktop
 Main.Hide=Hide
@@ -172,7 +176,7 @@ Fix.RestoreFailed=ServiceDll was restored, but {0}
 Fix.RestoredNative=Restored the stock termsrv.dll and restarted the service. Review startup entries that may change this configuration again.
 Fix.BackupSaved=The original value was backed up to {0}.
 Fix.ConcurrentGone=Note: concurrent multi-user Remote Desktop no longer works.
-Fix.SessionsRunning=A twin (or Remote Desktop) session is still running. Close the twin first; otherwise restarting the service would also close the programs inside it.
+Fix.SessionsRunning=A twin or Remote Desktop session is still signed in, including disconnected sessions. Save your work and sign out of those sessions before trying again.
 Fix.StopFailed=Could not stop the Remote Desktop service: {0}
 Fix.RestartFailed=The service stopped but could not start again: {0}
 Fix.ServiceRestarted=The Remote Desktop service was restarted.

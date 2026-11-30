@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -175,11 +176,15 @@ public static partial class EnvironmentFixer
         return new Result(true, Locale.Get("Fix.ServiceRestarted"));
     }
 
-    private static bool HasActiveNonConsoleSession()
+    private static bool HasActiveNonConsoleSession() =>
+        HasActiveNonConsoleSession(ChildSessionNativeMethods.EnumerateSessions());
+
+    internal static bool HasActiveNonConsoleSession(IEnumerable<SessionInfo> sessions)
     {
-        foreach (var session in ChildSessionNativeMethods.EnumerateSessions())
+        foreach (var session in sessions)
         {
-            if (session.SessionId != 0 && session.State == 0
+            // WTSDisconnected still represents a signed-in session.
+            if (session.SessionId != 0 && session.State is 0 or 4
                 && !string.Equals(session.WinStationName, "Console", StringComparison.OrdinalIgnoreCase))
             {
                 return true;

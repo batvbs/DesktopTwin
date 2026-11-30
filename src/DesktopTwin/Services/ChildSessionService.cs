@@ -199,8 +199,8 @@ public sealed class ChildSessionService : IDisposable
     {
         if (_disposed || _sessionClosing || (expectedGeneration is { } expected && expected != StartGeneration))
             return Task.CompletedTask;
-        if (_nativeLogoffRequest is { IsCompleted: false })
-            return Task.FromException(new InvalidOperationException("上一项注销请求仍在等待 Windows 响应。"));
+        if (HasUnfinishedLogoff())
+            return Task.FromException(new InvalidOperationException("上一项注销尚未完成，请稍后重试。"));
         if (_startOperation is { IsCompleted: false } running && _startOperationGeneration == StartGeneration)
             return running;
         _startOperationGeneration = StartGeneration;
@@ -377,10 +377,9 @@ public sealed class ChildSessionService : IDisposable
             Locale.Format("Svc.Status.ResolutionApplied", width, height));
     }
 
-    public Task LaunchTargetAsync()
+    internal Task LaunchTargetAsync(LaunchSettings launch)
     {
         ThrowIfDisposed();
-        var launch = _settings.Current.Launch;
         if (string.IsNullOrWhiteSpace(launch.TargetPath))
         {
             throw new InvalidOperationException(Locale.Get("Svc.Error.NoTargetProgram"));
@@ -405,8 +404,8 @@ public sealed class ChildSessionService : IDisposable
         if (!_dispatcher.CheckAccess())
             return _dispatcher.InvokeAsync(() => LogoffAndHideAsync(expectedSessionId));
         if (_logoffOperation is { IsCompleted: false } running) return running;
-        if (_nativeLogoffRequest is { IsCompleted: false })
-            return Task.FromException(new InvalidOperationException("上一项注销请求仍在等待 Windows 响应。"));
+        if (HasUnfinishedLogoff())
+            return Task.FromException(new InvalidOperationException("上一项注销尚未完成，请稍后重试。"));
         _logoffRequest = null;
         return _logoffOperation = LogoffCoreAsync(expectedSessionId);
     }
@@ -420,8 +419,17 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
+        if (_logoffOperation is not { IsCompleted: false }
+            && _nativeLogoffRequest is { IsCompletedSuccessfully: true } accepted
+            && accepted.Result is { } acceptedId && _platform.TryGetChildSessionId() == acceptedId)
+        {
+            _exitRequested = true;
+            return;
+        }
         _exitRequested = true;
-        var completion = LogoffAndHideAsync();
+        Task completion;
+        try { completion = LogoffAndHideAsync(); }
+        catch { _exitRequested = false; throw; }
         var observing = ObserveExitLogoffAsync(completion);
         try { await (_logoffRequest is { } request ? request : completion); }
         catch
@@ -466,6 +474,7 @@ public sealed class ChildSessionService : IDisposable
             _logoffRequest = operation.Request;
             await operation.Completion;
             var terminatedSessionId = await operation.Request;
+            _nativeLogoffRequest = null;
             _desktopHost.Current?.Hide();
             RefreshState(terminatedSessionId is null
                 ? Locale.Get("Svc.Status.NoSessionHidden")
@@ -475,6 +484,18 @@ public sealed class ChildSessionService : IDisposable
         {
             _sessionClosing = _exitRequested;
         }
+    }
+
+    private bool HasUnfinishedLogoff()
+    {
+        if (_nativeLogoffRequest is not { } request) return false;
+        if (!request.IsCompleted) return true;
+        if (request.IsCompletedSuccessfully && request.Result is { } id
+            && _platform.TryGetChildSessionId() == id) return true;
+        if (request.IsFaulted)
+            AppLog.Warn("之前的注销请求返回失败。", request.Exception!.GetBaseException());
+        _nativeLogoffRequest = null;
+        return false;
     }
 
     public void DisableChildSessionsFeature()
@@ -571,7 +592,7 @@ public sealed class ChildSessionService : IDisposable
         try
         {
             if ((!_exitRequested || _logoffRequest is not { IsCompletedSuccessfully: true })
-                && _nativeLogoffRequest is not { IsCompleted: false })
+                && !HasUnfinishedLogoff())
             {
                 if (_platform.TryGetChildSessionId() is { } sessionId)
                     _platform.RequestLogoffAsync(sessionId).WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
@@ -640,6 +661,8 @@ public sealed class ChildSessionService : IDisposable
         try
         {
             if (_disposed || _sessionClosing || generation != StartGeneration) return;
+            if (HasUnfinishedLogoff())
+                throw new InvalidOperationException("上一项注销尚未完成，请稍后重试。");
             var childSessionId = GetRequiredChildSessionId();
 
             var fileName = Path.GetFileName(executablePath);

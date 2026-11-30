@@ -25,6 +25,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
+    private readonly Func<string, string, Task<bool>> _confirmElevated;
     private readonly DispatcherTimer _notificationTimer;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
@@ -125,10 +126,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isAudioReconnectPending;
 
     public MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings)
+        : this(childSessionService, settings, (message, title) => Dialogs.ConfirmAsync(message, title))
+    {
+    }
+
+    internal MainWindowViewModel(ChildSessionService childSessionService, SettingsService settings,
+        Func<string, string, Task<bool>> confirmElevated)
     {
         using var timing = new PerformanceTrace("界面服务组装（ViewModel）");
         _childSessionService = childSessionService;
         _settings = settings;
+        _confirmElevated = confirmElevated;
 
         _isTopmost = childSessionService.TopmostEnabled;
         _isAdaptive = childSessionService.SmartSizingEnabled;
@@ -293,11 +301,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task EnsureElevatedAutoLaunchConsentAsync(
+    internal async Task EnsureElevatedAutoLaunchConsentAsync(
         bool revertAutoLaunch,
         bool launchImmediately = false)
     {
         var launch = _settings.Current.Launch;
+        var generation = _childSessionService.StartGeneration;
         if (string.IsNullOrWhiteSpace(launch.TargetPath))
         {
             ShowNotification(
@@ -315,7 +324,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var confirmed = await Dialogs.ConfirmAsync(
+        var confirmed = await _confirmElevated(
             Locale.Format(
                 "Startup.ElevatedConfirm.Message",
                 launch.TargetPath,
@@ -323,6 +332,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     ? string.Empty
                     : Locale.Format("Startup.ElevatedConfirm.Arguments", launch.TargetArguments)),
             Locale.Get("Startup.ElevatedConfirm.Title"));
+
+        if (_disposed) return;
+        var current = _settings.Current.Launch;
+        if (!SameLaunchTarget(launch, current) || !current.AutoLaunchOnConnect)
+        {
+            if (confirmed) NotifyTargetChanged();
+            return;
+        }
 
         if (!confirmed)
         {
@@ -341,15 +358,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var consent = ElevatedLaunchConsent.Issue(
             launch.TargetPath,
             launch.TargetArguments);
-        _settings.Update(s => s.Launch.TargetPath == launch.TargetPath && s.Launch.TargetArguments == launch.TargetArguments
-            ? s with { Launch = s.Launch with { ElevatedAutoLaunchConsent = consent } } : s);
+        if (consent is null)
+        {
+            ShowNotification(Locale.Get("Startup.AutoLaunchSkipped.Title"),
+                Locale.Get("Startup.ConsentSaveFailed"), InfoBarSeverity.Warning);
+            return;
+        }
+
+        var saved = false;
+        _settings.Update(s =>
+        {
+            if (!SameLaunchTarget(launch, s.Launch) || !s.Launch.AutoLaunchOnConnect) return s;
+            saved = true;
+            return s with { Launch = s.Launch with { ElevatedAutoLaunchConsent = consent } };
+        });
+        if (!saved) { NotifyTargetChanged(); return; }
         AppLog.Info($"已授权「自动以管理员权限启动」：{launch.TargetPath}");
 
-        if (launchImmediately)
+        if (launchImmediately && generation == _childSessionService.StartGeneration)
         {
             try
             {
-                await _childSessionService.LaunchTargetAsync();
+                await _childSessionService.LaunchTargetAsync(launch);
             }
             catch (Exception exception) when (exception is InvalidOperationException
                                                   or System.ComponentModel.Win32Exception
@@ -469,9 +499,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private async Task LaunchTargetAsync()
     {
         var launch = _settings.Current.Launch;
+        var generation = _childSessionService.StartGeneration;
         if (launch.RunAsAdministrator && !string.IsNullOrWhiteSpace(launch.TargetPath))
         {
-            var confirmed = await Dialogs.ConfirmAsync(
+            var confirmed = await _confirmElevated(
             Locale.Format(
                 "Startup.ElevatedLaunch.Message",
                 launch.TargetPath,
@@ -483,10 +514,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 return;
             }
+            if (_disposed) return;
+            if (!SameLaunchTarget(launch, _settings.Current.Launch)
+                || generation != _childSessionService.StartGeneration)
+            {
+                NotifyTargetChanged();
+                return;
+            }
         }
 
-        await ExecuteAsync(_childSessionService.LaunchTargetAsync);
+        await ExecuteAsync(() => _childSessionService.LaunchTargetAsync(launch));
     }
+
+    private static bool SameLaunchTarget(LaunchSettings left, LaunchSettings right) =>
+        left.TargetPath == right.TargetPath && left.TargetArguments == right.TargetArguments
+        && left.RunAsAdministrator == right.RunAsAdministrator;
+
+    private void NotifyTargetChanged() => ShowNotification(
+        Locale.Get("Startup.TargetChanged.Title"), Locale.Get("Startup.TargetChanged.Message"), InfoBarSeverity.Warning);
 
     [RelayCommand]
     private void ToggleAutoLaunch()

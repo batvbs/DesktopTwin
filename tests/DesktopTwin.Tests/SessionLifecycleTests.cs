@@ -8,6 +8,27 @@ namespace DesktopTwin.Tests;
 public sealed class SessionLifecycleTests
 {
     [Fact]
+    public async Task ProgramLaunchUsesTheCapturedTargetAndArguments()
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 17;
+        rig.Settings.Update(s => s with { Launch = s.Launch with
+        {
+            TargetPath = @"C:\first.exe", TargetArguments = "--first", RunAsAdministrator = true
+        }});
+        var confirmed = rig.Settings.Current.Launch;
+        rig.Settings.Update(s => s with { Launch = s.Launch with
+        {
+            TargetPath = @"C:\second.exe", TargetArguments = "--second"
+        }});
+        await rig.Service.LaunchTargetAsync(confirmed);
+        var launched = Assert.Single(rig.Platform.Launches);
+        Assert.Equal(@"C:\first.exe", launched.Path);
+        Assert.Equal("--first", launched.Arguments);
+        Assert.True(launched.Elevated);
+    }
+
+    [Fact]
     public async Task SettingsWriteFailureDoesNotPreventExplicitProgramLaunch()
     {
         using var rig = new SessionTestRig();
@@ -286,6 +307,78 @@ public sealed class SessionLifecycleTests
         rig.View.Client.Login();
         await start;
         Assert.Single(rig.View.Client.Connections);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptedLogoffBlocksReuseUntilTheOldSessionDisappears(bool acceptedAfterRequestTimeout)
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 17;
+        var native = new TaskCompletionSource<uint?>();
+        rig.Platform.LogoffRequest = acceptedAfterRequestTimeout ? native.Task : Task.FromResult<uint?>(17);
+        var logoff = rig.Service.LogoffAndHideAsync();
+        rig.Advance(TimeSpan.FromSeconds(15));
+        await Assert.ThrowsAsync<TimeoutException>(() => logoff);
+        if (acceptedAfterRequestTimeout) native.SetResult(17);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.StartAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.LaunchProgramAsync("synthetic.exe", false));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.LogoffAndHideAsync());
+        Assert.Empty(rig.View.Client.Connections);
+        Assert.Empty(rig.Platform.Launches);
+        Assert.Single(rig.Platform.Logoffs);
+
+        rig.Platform.SessionId = null;
+        var start = rig.Service.StartAsync();
+        rig.View.Client.Login();
+        await start;
+        Assert.Single(rig.View.Client.Connections);
+    }
+
+    [Fact]
+    public async Task ExitMayJoinLateAcceptedLogoffWithoutSendingItAgain()
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 17;
+        var native = new TaskCompletionSource<uint?>();
+        rig.Platform.LogoffRequest = native.Task;
+        var logoff = rig.Service.LogoffAndHideAsync();
+        rig.Advance(TimeSpan.FromSeconds(15));
+        await Assert.ThrowsAsync<TimeoutException>(() => logoff);
+        native.SetResult(17);
+        await rig.Service.RequestLogoffForExitAsync();
+        rig.Service.Dispose();
+        Assert.Single(rig.Platform.Logoffs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LateLogoffFailureOrReplacementSessionAllowsAStart(bool replacement)
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 17;
+        var native = new TaskCompletionSource<uint?>();
+        rig.Platform.LogoffRequest = native.Task;
+        var logoff = rig.Service.LogoffAndHideAsync();
+        rig.Advance(TimeSpan.FromSeconds(15));
+        await Assert.ThrowsAsync<TimeoutException>(() => logoff);
+        if (replacement)
+        {
+            rig.Platform.SessionId = 18;
+            native.SetResult(17);
+        }
+        else
+        {
+            native.SetException(new Win32Exception(5));
+        }
+        var start = rig.Service.StartAsync();
+        rig.View.Client.Login();
+        await start;
+        Assert.Single(rig.View.Client.Connections);
+        rig.Platform.SessionId = null;
     }
 
     [Fact]

@@ -97,6 +97,22 @@
       "DesktopTwin.Tests.SettingsServiceTests.FailedDeferredSaveRetainsTheLatestSnapshotForExit"
     ]
   },
+  "SAFE002": {
+    "description": "Protected settings are never overwritten; elevation requires the confirmed target, accepted logoff prevents reuse, shutdown remains bounded, and disconnected sessions block service repair.",
+    "tests": [
+      "DesktopTwin.Tests.SettingsServiceTests.InvalidOrNewerSettingsAreNeverOverwritten",
+      "DesktopTwin.Tests.SettingsServiceTests.UnreadableSettingsAreNotReplacedAfterTheReadLockIsReleased",
+      "DesktopTwin.Tests.PresentationLifecycleTests.ChangedTargetCannotUseAnEarlierAdministratorConfirmation(automatic: False, change: \"target\")",
+      "DesktopTwin.Tests.PresentationLifecycleTests.ChangedTargetCannotUseAnEarlierAdministratorConfirmation(automatic: True, change: \"arguments\")",
+      "DesktopTwin.Tests.PresentationLifecycleTests.UnchangedAutomaticAdministratorConsentIsSaved",
+      "DesktopTwin.Tests.SessionLifecycleTests.ProgramLaunchUsesTheCapturedTargetAndArguments",
+      "DesktopTwin.Tests.SessionLifecycleTests.AcceptedLogoffBlocksReuseUntilTheOldSessionDisappears(acceptedAfterRequestTimeout: False)",
+      "DesktopTwin.Tests.SessionLifecycleTests.AcceptedLogoffBlocksReuseUntilTheOldSessionDisappears(acceptedAfterRequestTimeout: True)",
+      "DesktopTwin.Tests.SessionLifecycleTests.ExitMayJoinLateAcceptedLogoffWithoutSendingItAgain",
+      "DesktopTwin.Tests.PresentationLifecycleTests.LauncherShutdownTimesOutWithoutClaimingCleanupCompleted",
+      "DesktopTwin.Tests.EnvironmentCheckTests.ServiceRepairProtectsActiveAndDisconnectedRemoteSessions"
+    ]
+  },
   "INPUT002": {
     "description": "Reusable input transport preserves ordered frames, rejects invalid replies and keeps timeout, cancellation and stream ownership bounded.",
     "tests": [
