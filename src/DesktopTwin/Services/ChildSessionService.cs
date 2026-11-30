@@ -783,6 +783,9 @@ public sealed class ChildSessionService : IDisposable
 
                 await StartAsync(cancellationToken).ConfigureAwait(true);
 
+                // StartAsync 可能已经重建并释放了旧控件；之后只使用当前控件。
+                host = EnsureDesktopWindow().RdpHost;
+
                 // Connected 属性和会话状态会脱节：断开后属性可能还是 1，
                 // 于是看起来「已连上」，而实际会话停在 Disconnected。两个都要查。
                 connected = host.ConnectedState == 1
@@ -1581,6 +1584,7 @@ public sealed class ChildSessionService : IDisposable
     {
         var generation = _connectionAttemptGeneration;
         var settingsGeneration = _settingsReconnectGeneration;
+        var attemptCompletion = _connectionAttemptCompletionSource;
         var window = _desktopWindow;
         if (window is null)
         {
@@ -1607,6 +1611,7 @@ public sealed class ChildSessionService : IDisposable
             if (_disposed
                 || generation != _connectionAttemptGeneration
                 || settingsGeneration != _settingsReconnectGeneration
+                || !IsOwningStartStillActive(attemptCompletion)
                 || !ReferenceEquals(_desktopWindow, window))
             {
                 return;
@@ -1623,11 +1628,14 @@ public sealed class ChildSessionService : IDisposable
             await Task.Delay(500, _disposeCancellationTokenSource.Token);
             if (_disposed
                 || generation != _connectionAttemptGeneration
-                || settingsGeneration != _settingsReconnectGeneration)
+                || settingsGeneration != _settingsReconnectGeneration
+                || !IsOwningStartStillActive(attemptCompletion))
             {
                 return;
             }
 
+            // 重建和等待已经消耗掉一部分预算；新连接应重新拿完整的单次尝试时间。
+            MarkAttemptStarted();
             window.RdpHost.ReconnectToChildSession(DesktopSize);
         }
         catch (OperationCanceledException) when (_disposed)
@@ -1651,6 +1659,19 @@ public sealed class ChildSessionService : IDisposable
                 SubscribeRdpHostEvents(window);
             }
         }
+    }
+
+    /// <summary>
+    /// 重建任务所属的连接尝试是否仍有效。
+    ///
+    /// 没有关联启动任务（设置重连、后台恢复等）时返回 true，保留原有恢复路径；
+    /// 有关联启动任务时，一旦该启动被取消或已经结束，就不允许重建流程再发起连接。
+    /// </summary>
+    private bool IsOwningStartStillActive(TaskCompletionSource<bool>? attemptCompletion)
+    {
+        return attemptCompletion is null
+               || (ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion)
+                   && !attemptCompletion.Task.IsCompleted);
     }
 
     // RDP 报告连接成功后稍作等待，让新分身会话的桌面初始化完成。
