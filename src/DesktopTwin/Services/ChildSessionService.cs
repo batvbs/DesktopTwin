@@ -313,11 +313,11 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 启动桌面分身：先做一次环境预检，确保 Child Sessions 已启用，然后建立 RDP 连接并等待登录完成。
-    /// 已经处于已连接状态时直接返回。
+    /// 启动桌面分身：环境预检只用于诊断展示，不参与启动决策；随后确保 Child Sessions
+    /// 已启用并建立 RDP 连接。已经处于已连接状态时直接返回。
     /// </summary>
     public Task<bool> StartAsync(CancellationToken cancellationToken) =>
-        StartAsync(cancellationToken, approve: null);
+        StartAsync(cancellationToken, background: true);
 
     internal CancellationTokenSource BeginSessionOperation(CancellationToken cancellationToken = default) =>
         _operations.Begin(cancellationToken);
@@ -327,49 +327,80 @@ public sealed class ChildSessionService : IDisposable
 
     internal async Task<bool> StartAsync(
         CancellationToken cancellationToken,
-        Func<IReadOnlyList<ChildSessionEnvironmentCheck.Issue>, CancellationToken, Task<bool>>? approve)
+        bool background)
     {
         ThrowIfDisposed();
         using var operation = BeginSessionOperation(cancellationToken);
         var token = operation.Token;
         if (_dispatcher.CheckAccess())
         {
-            return await _operations.StartAsync(ct => StartCoreAsync(ct, approve), token);
+            return await _operations.StartAsync(ct => StartCoreAsync(ct, background), token);
         }
 
         return await _dispatcher.InvokeAsync(
-                () => _operations.StartAsync(ct => StartCoreAsync(ct, approve), token),
+                () => _operations.StartAsync(ct => StartCoreAsync(ct, background), token),
                 DispatcherPriority.Normal, token)
             .Task.Unwrap().ConfigureAwait(false);
     }
 
     private async Task<bool> StartCoreAsync(
         CancellationToken cancellationToken,
-        Func<IReadOnlyList<ChildSessionEnvironmentCheck.Issue>, CancellationToken, Task<bool>>? approve)
+        bool background)
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         RefreshState();
         if (ConnectedState == 1) return true;
 
-        // 预检、必要的服务启动和用户确认只执行一次；决策使用本次扫描的局部快照。
-        var issues = await RefreshEnvironmentCheckAsync(cancellationToken);
-        if (ChildSessionEnvironmentCheck.HasBlockingIssue(issues))
+        // 环境预检只负责给诊断面板提供结论，绝不参与「能不能启动」的决策。
+        // 任何检查失败都只记日志，继续往下走；真正的失败由 RDP 连接结果决定。
+        try
         {
-            var started = await Task.Run(() =>
+            await RefreshEnvironmentCheckAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("环境预检失败，继续启动。", exception);
+        }
+
+        // 远程桌面服务没起来时尽力拉起；起不来也继续尝试连接，失败后由诊断面板解释。
+        try
+        {
+            await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return TryStartTermServiceIfStopped(out _);
             }, cancellationToken).WaitAsync(cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (started) issues = await RefreshEnvironmentCheckAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("尝试启动远程桌面服务失败，继续启动。", exception);
         }
 
-        if (approve is not null && !await approve(issues, cancellationToken).WaitAsync(cancellationToken)) return false;
         cancellationToken.ThrowIfCancellationRequested();
-        if (ChildSessionEnvironmentCheck.HasBlockingIssue(issues)) return false;
 
-        EnsureChildSessionsEnabled();
+        // Child Sessions 开关同样是尽力而为：API 失败不拦启动，让后续连接给出真实结果。
+        try
+        {
+            EnsureChildSessionsEnabled();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("启用 Child Session 失败，继续尝试连接。", exception);
+        }
+
         RefreshState();
         if (ConnectedState == 1) return true;
 
@@ -380,7 +411,7 @@ public sealed class ChildSessionService : IDisposable
         MarkAttemptStarted();
         try
         {
-            ConnectCore(Locale.Get("Svc.Status.Starting"), background: approve is null);
+            ConnectCore(Locale.Get("Svc.Status.Starting"), background: background);
             return await WaitForConnectionAttemptAsync(completion, cancellationToken);
         }
         catch

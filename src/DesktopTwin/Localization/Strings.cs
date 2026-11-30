@@ -426,7 +426,7 @@ internal static class Strings
         Pair("Dialog.SelectProgram.Title", "选择要在桌面分身中启动的程序"),
         Pair("Dialog.SelectProgram.Filter", "Windows 程序 (*.exe)|*.exe"),
         Pair("Startup.FirstRun.Title", "首次使用说明"),
-        Pair("Startup.FirstRun.Message", "启动桌面分身之前，请先了解它会做什么：\n\n1. 本程序以管理员权限运行，并会打开 Windows 的「子会话（Child Sessions）」功能。\n   这是一个系统级设置，关闭程序后仍然保留，重启电脑也不会自动恢复。\n2. 你可以在「控制中心 → 诊断 → 关闭 Child Sessions（恢复系统原状）」中随时还原。\n3. 桌面分身会创建一个与当前账户相同的第二个桌面。它不是沙盒：\n   分身里能访问的文件和权限，与主桌面完全一样。\n\n是否继续？"),
+        Pair("Startup.FirstRun.Message", "启动桌面分身之前，请先了解它会做什么：\n\n1. 本程序以管理员权限运行，并会打开 Windows 的「子会话（Child Sessions）」功能。\n   这是一个系统级设置，关闭程序后仍然保留，重启电脑也不会自动恢复。\n2. 你可以在「控制中心 → 诊断 → 关闭 Child Sessions（恢复系统原状）」中随时还原。\n3. 桌面分身会创建一个与当前账户相同的第二个桌面。它不是沙盒：\n   分身里能访问的文件和权限，与主桌面完全一样。\n\n此提示仅用于告知，不会阻止启动；点击启动后会直接开始连接。"),
         Pair("Startup.IssueConfirm.Suffix", "\n\n检测到可能影响桌面分身的环境设置。是否仍要继续？"),
         Pair("Startup.IssueConfirm.Title", "桌面分身环境检查"),
         Pair("Startup.Blocked.Title", "无法启动桌面分身"),

@@ -84,6 +84,16 @@ public static partial class EnvironmentFixer
             return new Result(true, Locale.Get("Fix.ServiceKey.AlreadyOk"));
         }
 
+        // 先确认能重启服务，再动注册表。
+        //
+        // 当前实现原来是「先写、后重启」：在 RDP 会话里重启会被拒绝，但注册表
+        // 已经被改掉，用户下次重启才发现 TermService 配置变了。Server 上尤其危险，
+        // 因为 RDP 往往是唯一入口。不能重启就一个字节都不写。
+        if (HasActiveNonConsoleSession())
+        {
+            return new Result(false, Locale.Get("Fix.SessionsRunning"));
+        }
+
         var backupPath = WriteServiceKeySnapshot(deviations);
         var failures = new List<string>();
 
@@ -94,7 +104,7 @@ public static partial class EnvironmentFixer
                 "ImagePath" => TryWriteString(
                     ChildSessionEnvironmentCheck.TermServiceKeyPath,
                     "ImagePath",
-                    @"%SystemRoot%\System32\svchost.exe -k NetworkService",
+                    ChildSessionEnvironmentCheck.GetDefaultTermServiceImagePath(),
                     RegistryValueKind.ExpandString,
                     out _),
 
@@ -972,9 +982,12 @@ public static partial class EnvironmentFixer
 
             Ensure("RPCSS");
 
-            using (var stateRepository = baseKey.OpenSubKey(
-                       @"SYSTEM\CurrentControlSet\Services\StateRepository"))
+            // StateRepository 是 Win11 客户端的依赖；Server 的 TermService 默认只依赖
+            // RPCSS，不要给 Server 追加一个它本来不需要的依赖。
+            if (!ChildSessionEnvironmentCheck.IsServerSku())
             {
+                using var stateRepository = baseKey.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\StateRepository");
                 if (stateRepository is not null)
                 {
                     Ensure("StateRepository");

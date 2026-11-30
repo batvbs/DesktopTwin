@@ -487,7 +487,11 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 启动桌面分身。启动前依次检查环境阻塞项与风险项，用户选择不继续则中止。
+    /// 启动桌面分身。
+    ///
+    /// 环境预检只用于诊断展示，不参与启动决策：无论预检结论如何，用户点启动都会
+    /// 真正发起连接。诊断与修复面板只在连接失败后由
+    /// <see cref="OnChildSessionConnectionFailed"/> 自动弹出。
     /// </summary>
     [RelayCommand]
     private async Task StartAsync()
@@ -497,25 +501,9 @@ public partial class MainWindowViewModel : ObservableObject
         IsConnectionPromptVisible = false;
         try
         {
-            if (!await EnsureSystemChangeDisclosedAsync()) return;
+            DiscloseSystemChangeOnce();
             operation.Token.ThrowIfCancellationRequested();
-            await _childSessionService.StartAsync(operation.Token, async (issues, token) =>
-            {
-                token.ThrowIfCancellationRequested();
-                if (ChildSessionEnvironmentCheck.HasBlockingIssue(issues))
-                {
-                    ShowDiagnostics(showAll: false, startupFailure: true);
-                    return false;
-                }
-
-                if (issues.Count == 0) return true;
-                var confirmed = await Dialogs.ConfirmAsync(
-                    ChildSessionEnvironmentCheck.BuildSummary(issues)
-                    + Locale.Get("Startup.IssueConfirm.Suffix"),
-                    Locale.Get("Startup.IssueConfirm.Title"));
-                token.ThrowIfCancellationRequested();
-                return confirmed;
-            });
+            await _childSessionService.StartAsync(operation.Token, background: false);
         }
         catch (OperationCanceledException)
         {
@@ -533,30 +521,26 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 首次启动前，把「会修改系统级设置」这件事明确告诉用户。
+    /// 首次启动时，把「会修改系统级设置」这件事明确告诉用户。
     ///
     /// 这一步不能省：`WTSEnableChildSessions(true)` 是持久设置，重启后依然生效，
     /// 用户有权在第一次动手之前就知道，而不是事后从 README 里读到。
+    ///
+    /// 但它只是告知，不是启动条件：弹窗不等待、也没有「取消」，不会以任何理由
+    /// 拦住用户点下的启动。
     /// </summary>
-    /// <returns>用户是否同意继续。</returns>
-    private async Task<bool> EnsureSystemChangeDisclosedAsync()
+    private void DiscloseSystemChangeOnce()
     {
         if (_settings.Current.ChildSessionNoticeAccepted)
         {
-            return true;
-        }
-
-        var accepted = await Dialogs.ConfirmAsync(
-            Locale.Get("Startup.FirstRun.Message"),
-            Locale.Get("Startup.FirstRun.Title"));
-        if (!accepted)
-        {
-            return false;
+            return;
         }
 
         _settings.Current.ChildSessionNoticeAccepted = true;
         _settings.SaveSoon();
-        return true;
+        Dialogs.ShowError(
+            Locale.Get("Startup.FirstRun.Message"),
+            Locale.Get("Startup.FirstRun.Title"));
     }
 
     [RelayCommand]

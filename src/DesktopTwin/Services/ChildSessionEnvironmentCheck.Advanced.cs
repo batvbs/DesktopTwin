@@ -166,12 +166,12 @@ public static partial class ChildSessionEnvironmentCheck
             }
 
             var imagePath = serviceKey.GetValue("ImagePath") as string;
-            if (!string.IsNullOrWhiteSpace(imagePath) && !LooksLikeSvchostNetworkService(imagePath))
+            if (!string.IsNullOrWhiteSpace(imagePath) && !LooksLikeSvchostGroup(imagePath))
             {
                 deviations.Add(new ServiceKeyDeviation(
                     "ImagePath",
                     imagePath,
-                    @"%SystemRoot%\System32\svchost.exe -k NetworkService"));
+                    GetDefaultTermServiceImagePath()));
             }
 
             var objectName = serviceKey.GetValue("ObjectName") as string;
@@ -193,10 +193,13 @@ public static partial class ChildSessionEnvironmentCheck
                         string.Join(",", dependencies),
                         "RPCSS"));
                 }
-                else if (HasServiceKey(baseKey, "StateRepository")
+                else if (!IsServerSku()
+                         && HasServiceKey(baseKey, "StateRepository")
                          && !Contains(dependencies, "StateRepository"))
                 {
                     // Win11 的 TermService 依赖 StateRepository；整键覆盖的 .reg 会把它冲掉。
+                    // Server 2022 虽然也存在 StateRepository 服务键，但 TermService 默认
+                    // 只依赖 RPCSS，不能拿客户端的依赖列表去要求 Server。
                     deviations.Add(new ServiceKeyDeviation(
                         "DependOnService",
                         string.Join(",", dependencies),
@@ -1158,7 +1161,14 @@ public static partial class ChildSessionEnvironmentCheck
         return false;
     }
 
-    private static bool LooksLikeSvchostNetworkService(string imagePath)
+    /// <summary>
+    /// ImagePath 是否指向 svchost 的合法服务组。
+    ///
+    /// 客户端 TermService 默认是 <c>-k NetworkService</c>；Windows Server 默认是
+    /// <c>-k termsvcs</c>（TermService 与 UmRdpService 共用）。两者都是系统默认值，
+    /// 不能只认客户端那一个，否则会把正常的 Server 误判成被 RDP 破解工具改坏。
+    /// </summary>
+    private static bool LooksLikeSvchostGroup(string imagePath)
     {
         var expanded = Environment.ExpandEnvironmentVariables(imagePath);
         if (expanded.IndexOf("svchost.exe", StringComparison.OrdinalIgnoreCase) < 0)
@@ -1166,8 +1176,14 @@ public static partial class ChildSessionEnvironmentCheck
             return false;
         }
 
-        return expanded.IndexOf("-k", StringComparison.OrdinalIgnoreCase) >= 0
-               && expanded.IndexOf("NetworkService", StringComparison.OrdinalIgnoreCase) >= 0;
+        if (expanded.IndexOf("-k", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return false;
+        }
+
+        return expanded.IndexOf("NetworkService", StringComparison.OrdinalIgnoreCase) >= 0
+               || (IsServerSku()
+                   && expanded.IndexOf("termsvcs", StringComparison.OrdinalIgnoreCase) >= 0);
     }
 
     private static bool Contains(string[] values, string expected)

@@ -477,6 +477,39 @@ public static partial class ChildSessionEnvironmentCheck
         "termsrv.dll");
 
     /// <summary>
+    /// 当前系统是否为 Windows Server（含域控制器）。
+    ///
+    /// Server 与客户端在 TermService 的 svchost 组和服务依赖上有不同的默认值，
+    /// 不能拿客户端的值去要求 Server，否则会把正常的 Server 误判成被 RDP 破解工具改坏。
+    /// </summary>
+    internal static bool IsServerSku()
+    {
+        var installationType = ReadString(
+            RegistryHive.LocalMachine,
+            CurrentVersionRegistryPath,
+            "InstallationType");
+        if (!string.IsNullOrWhiteSpace(installationType))
+        {
+            return string.Equals(installationType, "Server", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 旧版本没有 InstallationType；ProductType：1=工作站，2=域控，3=服务器。
+        return ReadInt(
+            RegistryHive.LocalMachine,
+            CurrentVersionRegistryPath,
+            "ProductType") is 2 or 3;
+    }
+
+    /// <summary>
+    /// TermService 在当前系统上的默认可执行映像。
+    /// 客户端在 NetworkService 组，Server 在 termsvcs 组。
+    /// </summary>
+    internal static string GetDefaultTermServiceImagePath() =>
+        IsServerSku()
+            ? @"%SystemRoot%\System32\svchost.exe -k termsvcs"
+            : @"%SystemRoot%\System32\svchost.exe -k NetworkService";
+
+    /// <summary>
     /// 判断 ServiceDll 是否被第三方 DLL 劫持。
     ///
     /// **不能只匹配 rdpwrap.dll**：实际补丁还有 superrdp.dll、RDPWrappers.dll 等，
