@@ -276,6 +276,22 @@ public sealed class ChildSessionService : IDisposable
         int currentGeneration) => capturedGeneration == currentGeneration;
 
     /// <summary>
+    /// 启动失败后是否需要立即恢复启动项隔离。
+    ///
+    /// 只有「本次确实隔离成功、日志仍在、当前没有已连接会话（含 RDP 控件侧）」时才恢复；
+    /// 被注销/释放取消的启动交给注销或 Dispose 恢复，不能把仍在使用的会话的启动项提前打开。
+    /// </summary>
+    internal static bool ShouldRestoreStartupIsolationAfterFailedStart(
+        bool cancelled,
+        bool isolated,
+        bool snoozed,
+        bool sessionConnected,
+        bool hostConnected)
+    {
+        return !cancelled && isolated && snoozed && !sessionConnected && !hostConnected;
+    }
+
+    /// <summary>
     /// 系统组合键是否发送到分身。
     /// </summary>
     public bool SendSystemShortcutsToRemote { get; private set; }
@@ -611,10 +627,12 @@ public sealed class ChildSessionService : IDisposable
                     // ConnectCore 同步失败时连接流程不会再进入会话生命周期；
                     // 这里立即恢复启动项，不能等 20 秒孤儿兜底，更不能让用户
                     // 以为失败后系统仍处于「隔离中」。
-                    if (startupIsolation is { Success: true }
-                        && _startupSnooze.IsSnoozed
-                        && ConnectedState == 0
-                        && (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 0)
+                    if (ShouldRestoreStartupIsolationAfterFailedStart(
+                            cancelled: superseded,
+                            isolated: startupIsolation is { Success: true },
+                            snoozed: _startupSnooze.IsSnoozed,
+                            sessionConnected: ConnectedState != 0,
+                            hostConnected: (_desktopWindow?.RdpHost.ConnectedState ?? 0) != 0))
                     {
                         try
                         {

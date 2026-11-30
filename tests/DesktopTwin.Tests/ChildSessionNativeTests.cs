@@ -132,6 +132,29 @@ public sealed class ChildSessionNativeTests
     }
 
     [Theory]
+    [InlineData(false, true, true, false, false, true)]   // 正常失败：日志仍在且未连接 → 立即恢复
+    [InlineData(true, true, true, false, false, false)]   // 被注销/释放取消：交给对应流程恢复
+    [InlineData(false, false, true, false, false, false)] // 本次没有隔离成功
+    [InlineData(false, true, false, false, false, false)] // 隔离日志已经不在
+    [InlineData(false, true, true, true, false, false)]   // 子会话仍处于已连接
+    [InlineData(false, true, true, false, true, false)]   // RDP 控件仍处于已连接
+    public void 启动失败只在隔离仍在且未连接时恢复启动项(
+        bool cancelled,
+        bool isolated,
+        bool snoozed,
+        bool sessionConnected,
+        bool hostConnected,
+        bool expected)
+    {
+        Assert.Equal(expected, ChildSessionService.ShouldRestoreStartupIsolationAfterFailedStart(
+            cancelled,
+            isolated,
+            snoozed,
+            sessionConnected,
+            hostConnected));
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
     public void 当前初始化或设置重连仍必须接收RDP失败事件(
