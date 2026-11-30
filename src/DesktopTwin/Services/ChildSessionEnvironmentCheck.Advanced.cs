@@ -166,7 +166,8 @@ public static partial class ChildSessionEnvironmentCheck
             }
 
             var imagePath = serviceKey.GetValue("ImagePath") as string;
-            if (!string.IsNullOrWhiteSpace(imagePath) && !LooksLikeSvchostGroup(imagePath))
+            if (!string.IsNullOrWhiteSpace(imagePath)
+                && !IsAcceptableTermServiceImagePath(imagePath, IsServerSku()))
             {
                 deviations.Add(new ServiceKeyDeviation(
                     "ImagePath",
@@ -1167,8 +1168,12 @@ public static partial class ChildSessionEnvironmentCheck
     /// 客户端 TermService 默认是 <c>-k NetworkService</c>；Windows Server 默认是
     /// <c>-k termsvcs</c>（TermService 与 UmRdpService 共用）。两者都是系统默认值，
     /// 不能只认客户端那一个，否则会把正常的 Server 误判成被 RDP 破解工具改坏。
+    ///
+    /// 路径写法有两种都是合法的：<c>%SystemRoot%\System32\svchost.exe</c>（环境变量）
+    /// 与 <c>C:\Windows\System32\svchost.exe</c>（全路径）。这里先展开环境变量再比较，
+    /// 两者得到的结论一致。
     /// </summary>
-    private static bool LooksLikeSvchostGroup(string imagePath)
+    internal static bool IsAcceptableTermServiceImagePath(string imagePath, bool serverSku)
     {
         var expanded = Environment.ExpandEnvironmentVariables(imagePath);
         if (expanded.IndexOf("svchost.exe", StringComparison.OrdinalIgnoreCase) < 0)
@@ -1182,7 +1187,7 @@ public static partial class ChildSessionEnvironmentCheck
         }
 
         return expanded.IndexOf("NetworkService", StringComparison.OrdinalIgnoreCase) >= 0
-               || (IsServerSku()
+               || (serverSku
                    && expanded.IndexOf("termsvcs", StringComparison.OrdinalIgnoreCase) >= 0);
     }
 
