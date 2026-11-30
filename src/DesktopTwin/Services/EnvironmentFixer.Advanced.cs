@@ -50,14 +50,14 @@ public static partial class EnvironmentFixer
                 RegistryValueKind.ExpandString,
                 out var writeError))
         {
-            ClearPendingRestart();
+            HandleFixFailure(wroteAnything: false);
             return new Result(false, writeError);
         }
 
         var after = ChildSessionEnvironmentCheck.GetServiceDllEntry();
         if (!after.Exists || after.Kind != RegistryValueKind.ExpandString)
         {
-            ClearPendingRestart();
+            HandleFixFailure(wroteAnything: true);
             return new Result(false, Locale.Get("Fix.DllType.StillWrong"));
         }
 
@@ -112,6 +112,7 @@ public static partial class EnvironmentFixer
         PreparePendingRestart();
         var backupPath = WriteServiceKeySnapshot(deviations);
         var failures = new List<string>();
+        var wroteAnything = false;
 
         foreach (var deviation in deviations)
         {
@@ -136,7 +137,11 @@ public static partial class EnvironmentFixer
                 _ => true
             };
 
-            if (!ok)
+            if (ok)
+            {
+                wroteAnything = true;
+            }
+            else
             {
                 failures.Add(deviation.Field);
             }
@@ -144,7 +149,7 @@ public static partial class EnvironmentFixer
 
         if (failures.Count > 0)
         {
-            ClearPendingRestart();
+            HandleFixFailure(wroteAnything);
             return new Result(false, Locale.Format("Fix.ServiceKey.PartialFailed", string.Join(", ", failures)));
         }
 

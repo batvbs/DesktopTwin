@@ -35,14 +35,16 @@ public static partial class EnvironmentFixer
     /// </param>
     public sealed record Result(bool Success, string Message, bool PendingRestart = false);
 
+    private static readonly PendingRestartStore PendingStore =
+        new(RepairRestartPaths.Root);
+
     /// <summary>
     /// 是否有已写入、但还没生效的修复。
     ///
     /// 用文件而不是内存标记：重启服务会让当前进程结束，下次打开面板时还要能看到提示。
     /// 重启任务成功或回滚后会删除这个标记。
     /// </summary>
-    internal static bool HasPendingRestart =>
-        File.Exists(RepairRestartPaths.PendingMarker);
+    internal static bool HasPendingRestart => PendingStore.HasPending;
 
     /// <summary>
     /// 在改注册表之前导出旧值，供重启失败时自动回滚。
@@ -50,6 +52,13 @@ public static partial class EnvironmentFixer
     /// </summary>
     private static void PreparePendingRestart()
     {
+        // 已经有一份「最早」的基线时，不要用当前状态覆盖它。
+        // 多项修复连续执行时，回滚应回到第一次修改之前，而不是只回到第二次之前。
+        if (PendingStore.HasPending)
+        {
+            return;
+        }
+
         try
         {
             var root = RepairRestartPaths.EnsureRoot();
@@ -61,17 +70,22 @@ public static partial class EnvironmentFixer
 
             var regBackup = Path.Combine(directory, "TermService.reg");
             var paramsBackup = Path.Combine(directory, "TermService.Parameters.reg");
+            var terminalServerBackup = Path.Combine(directory, "TerminalServer.reg");
             var regExported = TryExportRegistry(
                 @"HKLM\SYSTEM\CurrentControlSet\Services\TermService",
                 regBackup);
             var paramsExported = TryExportRegistry(
                 @"HKLM\SYSTEM\CurrentControlSet\Services\TermService\Parameters",
                 paramsBackup);
+            var terminalServerExported = TryExportRegistry(
+                @"HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server",
+                terminalServerBackup);
 
             var state = new PendingRestartState(
                 DateTime.Now.ToString("o"),
                 regExported ? regBackup : null,
-                paramsExported ? paramsBackup : null);
+                paramsExported ? paramsBackup : null,
+                terminalServerExported ? terminalServerBackup : null);
 
             File.WriteAllText(
                 RepairRestartPaths.PendingCandidate,
@@ -86,32 +100,10 @@ public static partial class EnvironmentFixer
         }
     }
 
-    private static void MarkPendingRestart()
-    {
-        try
-        {
-            if (File.Exists(RepairRestartPaths.PendingCandidate))
-            {
-                File.Move(
-                    RepairRestartPaths.PendingCandidate,
-                    RepairRestartPaths.PendingMarker,
-                    overwrite: true);
-                return;
-            }
+    private static void MarkPendingRestart() => PendingStore.PromoteCandidate();
 
-            // 备份失败时仍然标记待重启；回滚只能退到任务开始时导出的快照。
-            File.WriteAllText(
-                RepairRestartPaths.PendingMarker,
-                JsonSerializer.Serialize(new PendingRestartState(
-                    DateTime.Now.ToString("o"),
-                    null,
-                    null)));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            AppLog.Warn("写入待重启标记失败。", exception);
-        }
-    }
+    private static void HandleFixFailure(bool wroteAnything) =>
+        PendingStore.HandleFailure(wroteAnything);
 
     private static bool TryExportRegistry(string key, string path)
     {
@@ -165,18 +157,7 @@ public static partial class EnvironmentFixer
     }
 
     /// <summary>重启服务/电脑的任务已经接管，恢复提示由任务结果决定。</summary>
-    internal static void ClearPendingRestart()
-    {
-        try
-        {
-            File.Delete(RepairRestartPaths.PendingMarker);
-            File.Delete(RepairRestartPaths.PendingCandidate);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            AppLog.Warn("删除待重启标记失败。", exception);
-        }
-    }
+    internal static void ClearPendingRestart() => PendingStore.Clear();
 
     /// <summary>
     /// 生成「配置已写入，重启后生效」的结果，并记下待生效状态。
@@ -297,7 +278,7 @@ public static partial class EnvironmentFixer
                 0,
                 out var writeError))
         {
-            ClearPendingRestart();
+            HandleFixFailure(wroteAnything: false);
             return new Result(false, writeError);
         }
 
@@ -308,7 +289,7 @@ public static partial class EnvironmentFixer
             "fDenyTSConnections");
         if (after != 0)
         {
-            ClearPendingRestart();
+            HandleFixFailure(wroteAnything: true);
             return new Result(false, Locale.Get("Fix.RegistryReadBackNotZero"));
         }
 
@@ -355,14 +336,14 @@ public static partial class EnvironmentFixer
                 RegistryValueKind.ExpandString,
                 out var writeError))
         {
-            ClearPendingRestart();
+            HandleFixFailure(wroteAnything: false);
             return new Result(false, writeError);
         }
 
         var after = ChildSessionEnvironmentCheck.ReadServiceDll();
         if (ChildSessionEnvironmentCheck.IsServiceDllHijacked(after))
         {
-            ClearPendingRestart();
+            HandleFixFailure(wroteAnything: true);
             return new Result(false, Locale.Get("Fix.RegistryStillForeignDll"));
         }
 

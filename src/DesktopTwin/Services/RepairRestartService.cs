@@ -79,8 +79,10 @@ internal static class RepairRestartService
             Path.Combine(directory, "result.txt"),
             Path.Combine(directory, "TermService.reg"),
             Path.Combine(directory, "TermService.Parameters.reg"),
+            Path.Combine(directory, "TerminalServer.reg"),
             pending?.RegBackupPath,
             pending?.ParamsBackupPath,
+            pending?.TerminalServerBackupPath,
             RepairRestartPaths.PendingMarker,
             repairTermsrv,
             Path.Combine(system32, "termsrv.dll"),
@@ -406,8 +408,10 @@ internal static class RepairRestartService
         string ResultPath,
         string RegBackupPath,
         string ParamsBackupPath,
+        string TerminalServerBackupPath,
         string? RestoreRegBackupPath,
         string? RestoreParamsBackupPath,
+        string? RestoreTerminalServerBackupPath,
         string PendingMarkerPath,
         bool RepairTermsrv,
         string TermsrvPath,
@@ -468,12 +472,24 @@ internal static class RepairRestartService
         function Backup-Registry {
             & reg.exe export 'HKLM\SYSTEM\CurrentControlSet\Services\TermService' $m.RegBackupPath /y | Out-Null
             & reg.exe export 'HKLM\SYSTEM\CurrentControlSet\Services\TermService\Parameters' $m.ParamsBackupPath /y | Out-Null
+            & reg.exe export 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' $m.TerminalServerBackupPath /y | Out-Null
         }
 
         function Restore-Registry {
             # 优先恢复「写入修复之前」导出的旧值；没有就用本次任务开始时导出的快照。
-            $reg = if ($m.RestoreRegBackupPath -and (Test-Path -LiteralPath $m.RestoreRegBackupPath)) { $m.RestoreRegBackupPath } else { $m.RegBackupPath }
-            $params = if ($m.RestoreParamsBackupPath -and (Test-Path -LiteralPath $m.RestoreParamsBackupPath)) { $m.RestoreParamsBackupPath } else { $m.ParamsBackupPath }
+            # 父键导出已经包含 Parameters 子键，不能在用父键恢复后又拿任务开始时的
+            # Parameters 快照覆盖回去，否则两份基线会混用。
+            $hasRestoreReg = $m.RestoreRegBackupPath -and (Test-Path -LiteralPath $m.RestoreRegBackupPath)
+            $hasRestoreParams = $m.RestoreParamsBackupPath -and (Test-Path -LiteralPath $m.RestoreParamsBackupPath)
+            $reg = if ($hasRestoreReg) { $m.RestoreRegBackupPath } else { $m.RegBackupPath }
+            $params = if ($hasRestoreParams) { $m.RestoreParamsBackupPath }
+                      elseif (-not $hasRestoreReg) { $m.ParamsBackupPath }
+                      else { $null }
+            $terminalServer = if ($m.RestoreTerminalServerBackupPath -and (Test-Path -LiteralPath $m.RestoreTerminalServerBackupPath)) {
+                $m.RestoreTerminalServerBackupPath
+            } else {
+                $m.TerminalServerBackupPath
+            }
 
             $failures = @()
             $attempted = $false
@@ -486,6 +502,11 @@ internal static class RepairRestartService
                 $attempted = $true
                 & reg.exe import $params | Out-Null
                 if ($LASTEXITCODE -ne 0) { $failures += 'Parameters' }
+            }
+            if ($terminalServer -and (Test-Path -LiteralPath $terminalServer)) {
+                $attempted = $true
+                & reg.exe import $terminalServer | Out-Null
+                if ($LASTEXITCODE -ne 0) { $failures += 'TerminalServer' }
             }
             if (-not $attempted) { $failures += 'NoBackup' }
             return $failures
@@ -520,8 +541,10 @@ internal static class RepairRestartService
             # 没有任何可用的注册表备份时，宁可不停止服务，避免修坏了却回滚不了。
             $hasBackup = (Test-Path -LiteralPath $m.RegBackupPath) `
                 -or (Test-Path -LiteralPath $m.ParamsBackupPath) `
+                -or (Test-Path -LiteralPath $m.TerminalServerBackupPath) `
                 -or ($m.RestoreRegBackupPath -and (Test-Path -LiteralPath $m.RestoreRegBackupPath)) `
-                -or ($m.RestoreParamsBackupPath -and (Test-Path -LiteralPath $m.RestoreParamsBackupPath))
+                -or ($m.RestoreParamsBackupPath -and (Test-Path -LiteralPath $m.RestoreParamsBackupPath)) `
+                -or ($m.RestoreTerminalServerBackupPath -and (Test-Path -LiteralPath $m.RestoreTerminalServerBackupPath))
             if (-not $hasBackup) { throw 'no registry backup; refuse to stop TermService' }
 
             if (-not (Stop-TermService)) { throw 'TermService did not stop' }
@@ -612,7 +635,8 @@ internal static class RepairRestartService
 internal sealed record PendingRestartState(
     string CreatedAt,
     string? RegBackupPath,
-    string? ParamsBackupPath)
+    string? ParamsBackupPath,
+    string? TerminalServerBackupPath)
 {
     internal static PendingRestartState? TryRead()
     {
@@ -640,7 +664,9 @@ internal sealed record PendingRestartState(
             return state with
             {
                 RegBackupPath = RepairRestartPaths.TrustedPath(state.RegBackupPath),
-                ParamsBackupPath = RepairRestartPaths.TrustedPath(state.ParamsBackupPath)
+                ParamsBackupPath = RepairRestartPaths.TrustedPath(state.ParamsBackupPath),
+                TerminalServerBackupPath = RepairRestartPaths.TrustedPath(
+                    state.TerminalServerBackupPath)
             };
         }
         catch (Exception exception) when (exception is IOException
