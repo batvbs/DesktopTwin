@@ -340,7 +340,6 @@
                                BorderBrush="Transparent"
                                Command="{Binding ToggleTopmostCommand}"
                                CornerRadius="0"
-                               Tag="SharedTopmost"
                                Icon="{ui:SymbolIcon PinOff24}"
                                ToolTip="{Binding TopmostButtonToolTip}"
                                Visibility="{Binding IsTopmost, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
@@ -350,7 +349,6 @@
                                BorderBrush="Transparent"
                                Command="{Binding ToggleTopmostCommand}"
                                CornerRadius="0"
-                               Tag="SharedTopmost"
                                Icon="{ui:SymbolIcon Pin24}"
                                ToolTip="{Binding TopmostButtonToolTip}"
                                Visibility="{Binding IsTopmost, Converter={StaticResource BooleanToVisibilityConverter}}" />
