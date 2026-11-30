@@ -30,6 +30,16 @@ internal static class RepairRestartService
     internal static EnvironmentFixer.Result ScheduleRepairAndReboot(bool repairTermsrv) =>
         Schedule(RebootMode, repairTermsrv);
 
+    /// <summary>
+    /// 是否存在真正触发的 termsrv.dll 文件损坏。
+    /// 必须排除 Inactive：Shift 打开「全部检查项」时，健康机器也会列出这一项。
+    /// </summary>
+    internal static bool RequiresTermsrvFileRepair(
+        IReadOnlyList<ChildSessionEnvironmentCheck.Issue> issues) =>
+        issues.Any(issue =>
+            issue.IssueSeverity != ChildSessionEnvironmentCheck.Severity.Inactive
+            && string.Equals(issue.Id, "termsrv-dll-tampered", StringComparison.Ordinal));
+
     private static EnvironmentFixer.Result Schedule(string mode, bool repairTermsrv)
     {
         string root;
@@ -110,7 +120,7 @@ internal static class RepairRestartService
             {
                 if (!TryRunScheduledTask(taskName, out var runError))
                 {
-                    TryDeleteScheduledTask(taskName);
+                    CleanupScheduledTask(taskName);
                     return new EnvironmentFixer.Result(
                         false,
                         Locale.Format("Diag.Status.RestartScheduleFailed", runError));
@@ -124,7 +134,7 @@ internal static class RepairRestartService
 
             if (!TryRequestReboot(out var rebootError))
             {
-                TryDeleteScheduledTask(taskName);
+                CleanupScheduledTask(taskName);
                 return new EnvironmentFixer.Result(
                     false,
                     Locale.Format("Diag.Status.RebootFailed", rebootError));
@@ -187,7 +197,23 @@ internal static class RepairRestartService
         return TryRunProcess(startInfo, out _, out error);
     }
 
-    private static void TryDeleteScheduledTask(string taskName)
+    /// <summary>
+    /// 任务安排失败时尽量删掉；删不掉就禁用，避免 /ONCE 的定时触发器在之后自行运行。
+    /// </summary>
+    private static void CleanupScheduledTask(string taskName)
+    {
+        if (TryDeleteScheduledTask(taskName))
+        {
+            return;
+        }
+
+        if (!TryDisableScheduledTask(taskName))
+        {
+            AppLog.Warn($"重启任务 {taskName} 既无法删除也无法禁用，请手动检查计划任务。");
+        }
+    }
+
+    private static bool TryDeleteScheduledTask(string taskName)
     {
         try
         {
@@ -196,12 +222,45 @@ internal static class RepairRestartService
             startInfo.ArgumentList.Add("/TN");
             startInfo.ArgumentList.Add(taskName);
             startInfo.ArgumentList.Add("/F");
-            TryRunProcess(startInfo, out _, out _);
+            if (TryRunProcess(startInfo, out _, out var error))
+            {
+                return true;
+            }
+
+            AppLog.Warn($"删除重启计划任务失败：{error}");
+            return false;
         }
         catch (Exception exception) when (exception is InvalidOperationException
                                               or System.ComponentModel.Win32Exception)
         {
             AppLog.Warn("删除重启计划任务失败。", exception);
+            return false;
+        }
+    }
+
+    private static bool TryDisableScheduledTask(string taskName)
+    {
+        try
+        {
+            var startInfo = CreateSchtasksStartInfo();
+            startInfo.ArgumentList.Add("/Change");
+            startInfo.ArgumentList.Add("/TN");
+            startInfo.ArgumentList.Add(taskName);
+            startInfo.ArgumentList.Add("/DISABLE");
+            if (TryRunProcess(startInfo, out _, out var error))
+            {
+                AppLog.Warn($"已禁用残留的重启计划任务：{taskName}");
+                return true;
+            }
+
+            AppLog.Warn($"禁用重启计划任务失败：{error}");
+            return false;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException
+                                              or System.ComponentModel.Win32Exception)
+        {
+            AppLog.Warn("禁用重启计划任务失败。", exception);
+            return false;
         }
     }
 
@@ -216,6 +275,8 @@ internal static class RepairRestartService
                     "shutdown.exe"),
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 ArgumentList =
                 {
                     "/r",
@@ -226,8 +287,43 @@ internal static class RepairRestartService
                 }
             });
 
-            error = string.Empty;
-            return process is not null;
+            if (process is null)
+            {
+                error = "无法启动 shutdown.exe。";
+                return false;
+            }
+
+            var output = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(15_000))
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException
+                                                      or System.ComponentModel.Win32Exception)
+                {
+                    // 已退出。
+                }
+
+                error = "shutdown.exe 超时。";
+                return false;
+            }
+
+            if (process.ExitCode == 0)
+            {
+                error = string.Empty;
+                return true;
+            }
+
+            error = string.IsNullOrWhiteSpace(stderr) ? output.Trim() : stderr.Trim();
+            if (string.IsNullOrWhiteSpace(error))
+            {
+                error = $"shutdown.exe 退出码 {process.ExitCode}。";
+            }
+
+            return false;
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception
                                               or InvalidOperationException
@@ -321,8 +417,12 @@ internal static class RepairRestartService
         $m = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
 
         function Write-Log([string]$Message) {
-            $line = "{0} {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
-            Add-Content -LiteralPath $m.LogPath -Value $line -Encoding UTF8
+            # 日志是尽力而为：磁盘满/权限异常时不能让恢复流程也中断。
+            try {
+                $line = "{0} {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+                Add-Content -LiteralPath $m.LogPath -Value $line -Encoding UTF8
+            } catch {
+            }
         }
 
         function Get-TermServiceState {
@@ -364,8 +464,21 @@ internal static class RepairRestartService
             # 优先恢复「写入修复之前」导出的旧值；没有就用本次任务开始时导出的快照。
             $reg = if ($m.RestoreRegBackupPath -and (Test-Path -LiteralPath $m.RestoreRegBackupPath)) { $m.RestoreRegBackupPath } else { $m.RegBackupPath }
             $params = if ($m.RestoreParamsBackupPath -and (Test-Path -LiteralPath $m.RestoreParamsBackupPath)) { $m.RestoreParamsBackupPath } else { $m.ParamsBackupPath }
-            if (Test-Path -LiteralPath $reg) { & reg.exe import $reg | Out-Null }
-            if (Test-Path -LiteralPath $params) { & reg.exe import $params | Out-Null }
+
+            $failures = @()
+            $attempted = $false
+            if ($reg -and (Test-Path -LiteralPath $reg)) {
+                $attempted = $true
+                & reg.exe import $reg | Out-Null
+                if ($LASTEXITCODE -ne 0) { $failures += 'TermService' }
+            }
+            if ($params -and (Test-Path -LiteralPath $params)) {
+                $attempted = $true
+                & reg.exe import $params | Out-Null
+                if ($LASTEXITCODE -ne 0) { $failures += 'Parameters' }
+            }
+            if (-not $attempted) { $failures += 'NoBackup' }
+            return $failures
         }
 
         function Remove-PendingMarker {
@@ -401,7 +514,15 @@ internal static class RepairRestartService
                 foreach ($candidate in @($m.BackupCandidates)) {
                     if (-not $candidate -or -not (Test-Path -LiteralPath $candidate)) { continue }
                     Write-Log "try backup $candidate"
-                    Copy-Item -LiteralPath $candidate -Destination $m.TermsrvPath -Force
+                    try {
+                        Copy-Item -LiteralPath $candidate -Destination $m.TermsrvPath -Force
+                    } catch {
+                        Write-Log ("backup copy failed: {0}" -f $_.Exception.Message)
+                        if (Test-Path -LiteralPath $m.SafetyDllPath) {
+                            Copy-Item -LiteralPath $m.SafetyDllPath -Destination $m.TermsrvPath -Force -ErrorAction SilentlyContinue
+                        }
+                        continue
+                    }
                     $verify = & sfc.exe "/verifyfile=$($m.TermsrvPath)" 2>&1 | Out-String
                     if ($LASTEXITCODE -eq 0) {
                         Write-Log 'backup verified'
@@ -446,11 +567,18 @@ internal static class RepairRestartService
                 Copy-Item -LiteralPath $m.SafetyDllPath -Destination $m.TermsrvPath -Force -ErrorAction SilentlyContinue
             }
 
-            Restore-Registry
+            $restoreFailures = @(Restore-Registry)
             $started = Start-TermService
-            Write-Log ("rollback started={0}" -f $started)
-            Remove-PendingMarker
-            Write-Result ("ROLLBACK started=$started")
+            Write-Log ("rollback started={0} regFailures={1}" -f $started, ($restoreFailures -join ','))
+
+            if ($started -and $restoreFailures.Count -eq 0) {
+                Remove-PendingMarker
+                Write-Result 'ROLLBACK started=True'
+            } else {
+                # 注册表没恢复或服务没起来：保留标记和备份，用户下次还能重试。
+                # 任务本身在 finally 删除，避免开机任务反复停服。
+                Write-Result ("FAILED started={0} reg={1}" -f $started, ($restoreFailures -join ','))
+            }
         } finally {
             & schtasks.exe /Delete /TN $m.TaskName /F | Out-Null
         }
@@ -581,6 +709,7 @@ internal static class RepairRestartPaths
 
         const FileSystemRights dangerous = FileSystemRights.Write
                                             | FileSystemRights.Delete
+                                            | FileSystemRights.DeleteSubdirectoriesAndFiles
                                             | FileSystemRights.ChangePermissions
                                             | FileSystemRights.TakeOwnership;
 

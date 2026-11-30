@@ -69,6 +69,29 @@ public sealed class RepairRestartServiceTests
         Assert.Contains("reg.exe import", script, StringComparison.Ordinal);
         Assert.Contains("sfc.exe", script, StringComparison.Ordinal);
         Assert.Contains("Remove-PendingMarker", script, StringComparison.Ordinal);
+        Assert.Contains("backup copy failed", script, StringComparison.Ordinal);
+        Assert.Contains("$restoreFailures", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void 只有真正触发的termsrv问题才安排文件修复()
+    {
+        var inactive = new ChildSessionEnvironmentCheck.Issue(
+            "termsrv-dll-tampered",
+            "title",
+            "summary",
+            "detail",
+            ChildSessionEnvironmentCheck.Severity.Inactive,
+            IsBlocking: true,
+            CanAutoFix: true);
+        var active = inactive with
+        {
+            IssueSeverity = ChildSessionEnvironmentCheck.Severity.Warning
+        };
+
+        Assert.False(RepairRestartService.RequiresTermsrvFileRepair([inactive]));
+        Assert.True(RepairRestartService.RequiresTermsrvFileRepair([active]));
+        Assert.False(RepairRestartService.RequiresTermsrvFileRepair([]));
     }
 
     private static string ReadRepairScript()
