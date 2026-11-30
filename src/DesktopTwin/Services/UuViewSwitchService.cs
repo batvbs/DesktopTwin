@@ -381,7 +381,7 @@ internal sealed class UuViewSwitchService : IDisposable
         if (childSession is { } sessionId)
         {
             var disconnected = await WaitUntilAsync(
-                () => !ChildSessionNativeMethods.IsSessionActive(sessionId),
+                () => IsChildSessionReleased(sessionId),
                 DisconnectWait,
                 cancellationToken).ConfigureAwait(false);
 
@@ -390,7 +390,7 @@ internal sealed class UuViewSwitchService : IDisposable
                 // 客户端断开没生效时，从 WTS 层面补一刀。
                 _ = ChildSessionNativeMethods.DisconnectSession(sessionId);
                 disconnected = await WaitUntilAsync(
-                    () => !ChildSessionNativeMethods.IsSessionActive(sessionId),
+                    () => IsChildSessionReleased(sessionId),
                     DisconnectWait,
                     cancellationToken).ConfigureAwait(false);
 
@@ -672,6 +672,25 @@ internal sealed class UuViewSwitchService : IDisposable
         }
 
         return killed;
+    }
+
+    /// <summary>
+    /// 捕获的子会话是否已经不需要再断开。
+    ///
+    /// 除了「查到旧会话已非 Active」，还要认「当前已经没有任何子会话」：
+    /// 会话自行注销后，再查旧会话号只会失败，不能让它一直等到超时。
+    /// 查询失败一律按「还没断开」处理，避免把失败误判成已释放。
+    /// </summary>
+    private static bool IsChildSessionReleased(uint sessionId)
+    {
+        if (ChildSessionNativeMethods.TryQueryChildSessionId(out var currentSessionId)
+            && currentSessionId is null)
+        {
+            return true;
+        }
+
+        return ChildSessionNativeMethods.TryQuerySessionActive(sessionId, out var active)
+               && !active;
     }
 
     private static async Task<bool> WaitUntilAsync(

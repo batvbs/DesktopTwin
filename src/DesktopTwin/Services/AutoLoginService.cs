@@ -51,12 +51,6 @@ internal sealed class AutoLoginService : IDisposable
     private const string WinlogonRegistryPath =
         @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
 
-    /// <summary>
-    /// 微软账户在本机的身份信息。子键名就是账户邮箱，用于 UPN 形式的登录。
-    /// </summary>
-    private const string MicrosoftAccountPropertiesPath =
-        @"Software\Microsoft\IdentityCRL\UserExtendedProperties";
-
     private const int Logon32LogonInteractive = 2;
     private const int Logon32ProviderDefault = 0;
 
@@ -139,10 +133,7 @@ internal sealed class AutoLoginService : IDisposable
         }
     }
 
-    /// <summary>
-    /// 当前账户在密码表里的键。用户名不区分大小写。
-    /// </summary>
-    public string AccountKey => UserName.ToLowerInvariant();
+    private const string CredentialTargetPrefix = "DesktopTwin:ChildSession:AutoLogin:";
 
     /// <summary>
     /// 已经存过密码的账户列表（用于设置界面展示，不含任何密码信息）。
@@ -151,13 +142,18 @@ internal sealed class AutoLoginService : IDisposable
     {
         get
         {
-            var passwords = _settings.Current.Automation.AutoLoginPasswords;
-            var names = new List<string>(passwords.Count);
-            foreach (var pair in passwords)
+            var names = new List<string>();
+            foreach (var target in CredentialManagerHelper.EnumerateTargets(CredentialTargetPrefix + "*"))
             {
-                if (!string.IsNullOrWhiteSpace(pair.Key))
+                if (target.Length <= CredentialTargetPrefix.Length)
                 {
-                    names.Add(pair.Key);
+                    continue;
+                }
+
+                var name = target[CredentialTargetPrefix.Length..];
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    names.Add(name);
                 }
             }
 
@@ -172,69 +168,53 @@ internal sealed class AutoLoginService : IDisposable
     /// <param name="userName">账户名（不区分大小写）。</param>
     public bool HasStoredPasswordFor(string userName)
     {
-        return FindAccountKey(userName) is not null;
+        return CredentialManagerHelper.ReadCredential(GetCredentialTargetName(userName)) is not null;
     }
 
     /// <summary>
-    /// 保存密码（DPAPI 加密后写进设置）。只影响当前账户，不动其它账户的记录。
+    /// 保存密码到 Windows 凭据管理器。只影响当前账户，不动其它账户的记录。
     /// </summary>
-    /// <returns>加密失败时返回 false。</returns>
+    /// <returns>写入失败时返回 false。</returns>
     public bool SavePassword(string plainText)
     {
         ThrowIfDisposed();
-        var protectedValue = DpapiProtector.Protect(plainText);
-        if (protectedValue is null)
+        if (string.IsNullOrEmpty(plainText))
         {
             return false;
         }
 
-        var passwords = _settings.Current.Automation.AutoLoginPasswords;
-
-        // 同一个账户可能以不同大小写存在过（账户名改过大小写、或从旧文件读回来），
-        // 先删掉忽略大小写等价的那一条，避免同一个账户堆出两份密码。
-        var existing = FindAccountKey(AccountKey);
-        if (existing is not null)
-        {
-            passwords.Remove(existing);
-        }
-
-        passwords[UserName] = protectedValue;
-        _settings.SaveSoon();
-        return true;
+        return CredentialManagerHelper.SaveCredential(
+            GetCredentialTargetName(UserName),
+            UserName,
+            plainText,
+            "DesktopTwin 桌面分身自动登录");
     }
 
     /// <summary>
     /// 清除「当前账户」已保存的密码；其它账户的记录保留。
     /// </summary>
-    public void ClearPassword()
+    /// <returns>密码已删除或本来就不存在时返回 true；删除失败返回 false。</returns>
+    public bool ClearPassword()
     {
         ThrowIfDisposed();
-        var existing = FindAccountKey(AccountKey);
-        if (existing is not null && _settings.Current.Automation.AutoLoginPasswords.Remove(existing))
+        var deleted = CredentialManagerHelper.DeleteCredential(
+            GetCredentialTargetName(UserName));
+
+        // 删除 API 失败时不一定抛异常；把结果交给调用方，避免界面显示已清除但下次仍静默登录。
+        if (!deleted)
         {
-            _settings.SaveSoon();
+            AppLog.Warn("自动登录：清除已保存的密码失败，凭据管理器里仍有该账户的记录。");
         }
+
+        return deleted;
     }
 
-    /// <summary>
-    /// 在密码表里找与给定账户名忽略大小写相等的键。
-    /// </summary>
-    private string? FindAccountKey(string userName)
+    private static string GetCredentialTargetName(string userName)
     {
-        if (string.IsNullOrWhiteSpace(userName))
-        {
-            return null;
-        }
-
-        foreach (var key in _settings.Current.Automation.AutoLoginPasswords.Keys)
-        {
-            if (string.Equals(key, userName.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                return key;
-            }
-        }
-
-        return null;
+        var key = string.IsNullOrWhiteSpace(userName)
+            ? Environment.UserName
+            : userName.Trim();
+        return CredentialTargetPrefix + key.ToLowerInvariant();
     }
 
     /// <summary>
@@ -443,34 +423,6 @@ internal sealed class AutoLoginService : IDisposable
         }
     }
 
-    private static bool IsKnownMicrosoftAccount(string name)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(MicrosoftAccountPropertiesPath);
-            if (key is null)
-            {
-                return false;
-            }
-
-            foreach (var candidate in key.GetSubKeyNames())
-            {
-                if (string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-        catch (Exception exception) when (exception is SecurityException
-                                              or UnauthorizedAccessException
-                                              or IOException)
-        {
-            AppLog.Warn("读取微软账户列表失败。", exception);
-        }
-
-        return false;
-    }
-
     /// <summary>
     /// 决定 <c>LogonUser</c> 用哪个用户名/域：微软账户用 UPN + MicrosoftAccount，本地账户用机器名。
     /// </summary>
@@ -483,16 +435,11 @@ internal sealed class AutoLoginService : IDisposable
             var configured = raw.Trim();
 
             // 解析规则不依赖「是否与当前用户同名」；所有裸名称共用当前 Windows 域。
-            // UPN 的现有兼容处理只用于 UPN，显式的 域\用户 始终优先。
-            string? upnDomain = null;
-            if (configured.Contains('@') && !configured.Contains('\\'))
-            {
-                upnDomain = IsKnownMicrosoftAccount(configured) || (!IsDomainJoined() && !IsEntraJoined())
-                    ? "MicrosoftAccount"
-                    : null;
-            }
-
-            var identity = LogonIdentity.ParseConfigured(configured, Environment.UserDomainName, upnDomain);
+            // UPN 按 LogonUserW 文档必须配 NULL 域；显式的 域\用户 始终优先。
+            var identity = LogonIdentity.ParseConfigured(
+                configured,
+                Environment.UserDomainName,
+                upnDomain: null);
             return (identity.UserName, identity.Domain);
         }
 
@@ -510,7 +457,8 @@ internal sealed class AutoLoginService : IDisposable
             && !IsDomainJoined()
             && !IsEntraJoined())
         {
-            return (upn, "MicrosoftAccount");
+            // LogonUserW 文档规定：用户名用 UPN 格式时，domain 必须为 NULL。
+            return (upn, null);
         }
 
         // 域成员机器上 UserDomainName 是域、本地账户时是机器名，
@@ -535,9 +483,12 @@ internal sealed class AutoLoginService : IDisposable
             return false;
         }
 
-        // 用与校验完全相同的身份：之前凭据走 Domain 属性（Environment.UserDomainName），
-        // 校验走的却是机器名或 MicrosoftAccount，域成员机器上会验过却连不上。
-        var (userName, domain) = ResolveLogonIdentity();
+        // RDP 登录和密码校验是两条路：校验微软账户用 UPN + NULL 域，
+        // 但 RDP 静默登录要用本地身份（本地用户名 + 机器名/域），否则会验过却连不上。
+        var configured = _settings.Current.Automation.AutoLoginUserName;
+        var (userName, domain) = string.IsNullOrWhiteSpace(configured)
+            ? (Environment.UserName, Environment.UserDomainName)
+            : ResolveLogonIdentity();
         credential = new RdpCredential(userName, domain ?? string.Empty, password);
         return true;
     }
@@ -1007,18 +958,8 @@ internal sealed class AutoLoginService : IDisposable
         }
     }
 
-    private string? ReadPassword()
-    {
-        var passwords = _settings.Current.Automation.AutoLoginPasswords;
-        var key = FindAccountKey(AccountKey);
-        if (key is null || !passwords.TryGetValue(key, out var protectedValue)
-            || string.IsNullOrWhiteSpace(protectedValue))
-        {
-            return null;
-        }
-
-        return DpapiProtector.Unprotect(protectedValue);
-    }
+    private string? ReadPassword() =>
+        CredentialManagerHelper.ReadCredential(GetCredentialTargetName(UserName))?.Password;
 
     private void ThrowIfDisposed()
     {

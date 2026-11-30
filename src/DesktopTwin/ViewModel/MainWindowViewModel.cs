@@ -1141,15 +1141,20 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void ClearAutoLoginPassword()
     {
-        _childSessionService.AutoLogin?.ClearPassword();
-        HasAutoLoginPassword = false;
+        var autoLogin = _childSessionService.AutoLogin;
+        var cleared = autoLogin?.ClearPassword() ?? true;
+
+        // 关闭自动登录和删除凭据是两件事：删除失败也要关掉开关，
+        // 但不能对用户谎报「已清除」，否则下次启用时旧密码又会被静默使用。
+        HasAutoLoginPassword = autoLogin?.HasStoredPassword == true;
         AutoLoginEnabled = false;
         _settings.Current.Automation.AutoLoginEnabled = false;
         _settings.SaveSoon();
+
         ShowNotification(
-                Locale.Get("AutoLogin.Cleared.Title"),
-                Locale.Get("AutoLogin.Cleared.Message"),
-            InfoBarSeverity.Informational);
+            Locale.Get(cleared ? "AutoLogin.Cleared.Title" : "AutoLogin.ClearFailed.Title"),
+            Locale.Get(cleared ? "AutoLogin.Cleared.Message" : "AutoLogin.ClearFailed.Message"),
+            cleared ? InfoBarSeverity.Informational : InfoBarSeverity.Warning);
     }
 
     /// <summary>

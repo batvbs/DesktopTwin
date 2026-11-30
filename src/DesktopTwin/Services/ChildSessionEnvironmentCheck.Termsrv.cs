@@ -314,8 +314,16 @@ public static partial class ChildSessionEnvironmentCheck
 
     /// <summary>
     /// 是否已经有 sfc 进程在跑（不区分是谁启动的）。
+    ///
+    /// 查询失败时按「在运行」处理：枚举失败无法排除有扫描正在进行，
+    /// 多等一轮只是延迟，误放行会让两个 sfc 争同一个文件。
     /// </summary>
-    internal static bool IsSfcProcessRunning()
+    internal static bool IsSfcProcessRunning() => TryQuerySfcProcessRunning() != false;
+
+    /// <summary>
+    /// 三态查询 sfc 进程：true 明确在跑、false 明确没在跑、null 查不到。
+    /// </summary>
+    internal static bool? TryQuerySfcProcessRunning()
     {
         Process[] processes;
         try
@@ -325,8 +333,8 @@ public static partial class ChildSessionEnvironmentCheck
         catch (Exception exception) when (exception is InvalidOperationException
                                               or System.ComponentModel.Win32Exception)
         {
-            AppLog.Warn("无法枚举 sfc 进程，按「没有在运行」处理。", exception);
-            return false;
+            AppLog.Warn("无法枚举 sfc 进程，本次无法判定。", exception);
+            return null;
         }
 
         try

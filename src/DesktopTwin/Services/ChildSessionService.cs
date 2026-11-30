@@ -37,6 +37,7 @@ public sealed class ChildSessionService : IDisposable
     /// 4 秒给用户留出看清提示、重新输入的时间。
     /// </summary>
     private static readonly TimeSpan ConnectionRetryDelay = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan HostRecreationDelay = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// 一次启动最多再重试几次。
@@ -89,6 +90,12 @@ public sealed class ChildSessionService : IDisposable
     private ChildSessionConnectionFailedEventArgs? _lastConnectionFailure;
     private int _initialConnectionRetriesRemaining;
     private bool _connectionRetryInProgress;
+
+    /// <summary>本轮连接是否已经尝试重建过 RDP 控件；每次新连接重置。</summary>
+    private bool _controlRecreatedForAttempt;
+
+    /// <summary>连接尝试代次，防止旧重建任务覆盖新连接。</summary>
+    private int _connectionAttemptGeneration;
 
     /// <summary>
     /// 当前这一次连接尝试的超时截止时刻（<see cref="Environment.TickCount64"/>）。
@@ -349,6 +356,8 @@ public sealed class ChildSessionService : IDisposable
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
+        _connectionAttemptGeneration++;
+        _controlRecreatedForAttempt = false;
         RefreshState();
         if (ConnectedState == 1) return true;
 
@@ -471,11 +480,22 @@ public sealed class ChildSessionService : IDisposable
             var remainingMilliseconds = _attemptDeadlineTick - Environment.TickCount64;
             if (remainingMilliseconds <= 0)
             {
-                _autoLaunchPending = false;
-                _initialConnectionRetriesRemaining = 0;
-                CompleteConnectionFailure(CreateConnectionTimeoutFailure());
-                TryDisconnectRdpHost();
-                return false;
+                // ActiveX 已经弹出交互式登录界面，说明连接是通的，只是在等用户输入。
+                // 这时按超时失败会把用户正在输入的界面直接掐掉。
+                if (_desktopWindow?.RdpHost.LastConnectionDiagnostic?.IsInteractiveLogon == true)
+                {
+                    _attemptDeadlineTick = Environment.TickCount64
+                                           + (long)ConnectionTimeout.TotalMilliseconds;
+                    remainingMilliseconds = _attemptDeadlineTick - Environment.TickCount64;
+                }
+                else
+                {
+                    _autoLaunchPending = false;
+                    _initialConnectionRetriesRemaining = 0;
+                    CompleteConnectionFailure(CreateConnectionTimeoutFailure());
+                    TryDisconnectRdpHost();
+                    return false;
+                }
             }
 
             try
@@ -630,8 +650,15 @@ public sealed class ChildSessionService : IDisposable
         // ActiveX 的 Connected 可能滞后于 WTS：会话层面已经断开时，
         // 不能把「看起来连着」当成真的——强制走重连。
         var childSessionNow = ChildSessionNativeMethods.TryGetChildSessionId();
-        var sessionUsable = childSessionNow is null
-            || ChildSessionNativeMethods.IsSessionActive(childSessionNow.Value);
+        var sessionUsable = true;
+        if (childSessionNow is { } currentSessionId
+            && ChildSessionNativeMethods.TryQuerySessionActive(currentSessionId, out var active))
+        {
+            // 复用这次查到的 active：再查一次若失败，会把本来活动的桌面误判成不可用。
+            // 用户名查询失败按「未知」处理，只有明确为空（例如停在改密界面）才判未登录。
+            sessionUsable = active
+                            && ChildSessionNativeMethods.IsSessionLoggedOn(currentSessionId);
+        }
 
         if (window.RdpHost.ConnectedState != 1 || !sessionUsable)
         {
@@ -754,7 +781,17 @@ public sealed class ChildSessionService : IDisposable
                     return false;
                 }
 
-                await StartAsync(cancellationToken).ConfigureAwait(true);
+                var started = await StartAsync(cancellationToken).ConfigureAwait(true);
+
+                // StartAsync 可能已经重建并释放了旧控件；之后只使用当前控件。
+                host = EnsureDesktopWindow().RdpHost;
+
+                // 凭据被拒时重试没有意义，后台恢复也不该绕开这条策略。
+                if (!started && _lastConnectionFailure?.IsLogonFailure == true)
+                {
+                    AppLog.Warn("后台重连分身：凭据被拒，停止自动重试。");
+                    break;
+                }
 
                 // Connected 属性和会话状态会脱节：断开后属性可能还是 1，
                 // 于是看起来「已连上」，而实际会话停在 Disconnected。两个都要查。
@@ -1032,6 +1069,9 @@ public sealed class ChildSessionService : IDisposable
                 _initialConnectionRetriesRemaining = 0;
                 _pendingRdpSettingChanges = RdpSettingChange.None;
                 _rdpSettingsReconnectRetriesRemaining = 0;
+
+                // 注销也是主动断开：作废还在延时里的控件重建，别让它把刚注销的会话又连回来。
+                _settingsReconnectGeneration++;
                 _connectionAttemptCompletionSource?.TrySetResult(false);
 
                 TryDisconnectRdpHost();
@@ -1296,13 +1336,26 @@ public sealed class ChildSessionService : IDisposable
 
         _desktopWindow = new MainWindow(this, _settings);
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
-        _desktopWindow.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
-        _desktopWindow.RdpHost.LoginCompleted += OnRdpLoginCompleted;
-        _desktopWindow.RdpHost.SetCredentialProvider(ProvideAutoLoginCredential);
-        _desktopWindow.RdpHost.SetSmartSizing(_settings.Current.Session.SmartSizing);
-        _desktopWindow.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
-        _desktopWindow.RdpHost.SetAudioMuted(AudioMuted);
+        AttachRdpHost(_desktopWindow);
         return _desktopWindow;
+    }
+
+    private void AttachRdpHost(MainWindow window)
+    {
+        window.RdpHost.SetCredentialProvider(ProvideAutoLoginCredential);
+        window.RdpHost.SetSmartSizing(_settings.Current.Session.SmartSizing);
+        window.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
+        window.RdpHost.SetAudioMuted(AudioMuted);
+        window.RdpHost.SetInputBlocked(WatchModeEnabled);
+
+        // 配置完再订阅：配置中途抛异常时，重建流程才能安全地把订阅补回去。
+        SubscribeRdpHostEvents(window);
+    }
+
+    private void SubscribeRdpHostEvents(MainWindow window)
+    {
+        window.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
+        window.RdpHost.LoginCompleted += OnRdpLoginCompleted;
     }
 
     /// <summary>
@@ -1480,30 +1533,157 @@ public sealed class ChildSessionService : IDisposable
         // 这一轮连接结束了，停止盯凭据弹窗；下一次连接会重新开始计数。
         _autoLogin?.StopWatching();
 
-        if (_pendingRdpSettingChanges != RdpSettingChange.None)
+        // 凭据错误重试没有意义，还会把账户往锁定策略上推。
+        // 这个判断必须在设置重连之前：否则改音频/分辨率触发的重连会先走设置重试，
+        // 用同一个错误密码再撞三次。
+        if (e.IsLogonFailure)
         {
-            if (_rdpSettingsReconnectRetryInProgress)
-            {
-                return;
-            }
+            _initialConnectionRetriesRemaining = 0;
 
-            if (_rdpSettingsReconnectRetriesRemaining > 0)
-            {
-                RetryRdpSettingsReconnectAsync(e);
-                return;
-            }
-
+            // 作废排队中的设置重连，以及它还在等待/延时里的那次尝试。
+            _settingsReconnectGeneration++;
             _pendingRdpSettingChanges = RdpSettingChange.None;
+            _rdpSettingsReconnectRetriesRemaining = 0;
+            _rdpSettingsReconnectRetryInProgress = false;
+        }
+        else
+        {
+            if (_pendingRdpSettingChanges != RdpSettingChange.None)
+            {
+                if (_rdpSettingsReconnectRetryInProgress)
+                {
+                    return;
+                }
+
+                if (_rdpSettingsReconnectRetriesRemaining > 0)
+                {
+                    RetryRdpSettingsReconnectAsync(e);
+                    return;
+                }
+
+                _pendingRdpSettingChanges = RdpSettingChange.None;
+            }
+
+            // 明确要靠换控件才能恢复的失败，在旧控件上重试没有意义，直接进重建。
+            if (!e.RecoverableByRecreatingHost
+                && _initialConnectionRetriesRemaining > 0
+                && !_connectionRetryInProgress)
+            {
+                RetryInitialConnectionAsync(e);
+                return;
+            }
         }
 
-        if (_initialConnectionRetriesRemaining > 0
-            && !_connectionRetryInProgress)
+        // 重试都失败后，试着换一个全新的 ActiveX 控件。控件内部状态卡死时，
+        // 原控件重试多少次都一样；每次连接只重建一次。
+        if (!e.IsLogonFailure && !_controlRecreatedForAttempt && !_disposed)
         {
-            RetryInitialConnectionAsync(e);
+            _controlRecreatedForAttempt = true;
+            RecreateRdpHostAndRetryAsync(e);
             return;
         }
 
         CompleteConnectionFailure(e);
+    }
+
+    /// <summary>
+    /// 重建 RDP ActiveX 控件并重连一次。用于控件内部状态卡死、普通重试无效的情况。
+    /// </summary>
+    private async void RecreateRdpHostAndRetryAsync(ChildSessionConnectionFailedEventArgs failure)
+    {
+        var generation = _connectionAttemptGeneration;
+        var settingsGeneration = _settingsReconnectGeneration;
+        var attemptCompletion = _connectionAttemptCompletionSource;
+        var window = _desktopWindow;
+        if (window is null)
+        {
+            CompleteConnectionFailure(failure);
+            return;
+        }
+
+        var eventsDetached = false;
+
+        try
+        {
+            // 重建要等两秒，别让原来的连接超时先把这次尝试判死。
+            _attemptDeadlineTick = Math.Max(
+                _attemptDeadlineTick,
+                Environment.TickCount64 + (long)HostRecreationDelay.TotalMilliseconds + 20_000);
+
+            RefreshState(Locale.Get("Svc.Status.Reconnecting"));
+
+            await Task.Delay(HostRecreationDelay, _disposeCancellationTokenSource.Token);
+            if (_disposed
+                || generation != _connectionAttemptGeneration
+                || settingsGeneration != _settingsReconnectGeneration
+                || !IsOwningStartStillActive(attemptCompletion)
+                || !ReferenceEquals(_desktopWindow, window))
+            {
+                return;
+            }
+
+            // 延迟期间不要解绑：用户可能取消这次启动后马上重新开始，
+            // 新启动会复用尚未替换的控件，提前解绑会让它收不到登录/失败通知。
+            // 等确认所有权后，再紧挨着替换控件解绑。
+            window.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
+            window.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
+            eventsDetached = true;
+
+            await window.Dispatcher.InvokeAsync(window.RecreateRdpHost);
+            AttachRdpHost(window);
+            eventsDetached = false;
+
+            // 全屏时 AttachRdpHost 会按持久设置恢复 SmartSizing，
+            // 覆盖掉全屏临时启用的自适应缩放；这里按当前显示器重新算一次。
+            window.ReapplyFullscreenScaling();
+
+            await Task.Delay(500, _disposeCancellationTokenSource.Token);
+            if (_disposed
+                || generation != _connectionAttemptGeneration
+                || settingsGeneration != _settingsReconnectGeneration
+                || !IsOwningStartStillActive(attemptCompletion))
+            {
+                return;
+            }
+
+            // 重建和等待已经消耗掉一部分预算；新连接应重新拿完整的单次尝试时间。
+            MarkAttemptStarted();
+            window.RdpHost.ReconnectToChildSession(DesktopSize);
+        }
+        catch (OperationCanceledException) when (_disposed)
+        {
+        }
+        catch (Exception exception) when (IsExpectedChildSessionException(exception))
+        {
+            var actual = exception.GetBaseException();
+            var errorCode = actual is COMException comException ? comException.ErrorCode : 0;
+            AppLog.Warn("重建 RDP 控件后重连失败。", exception);
+            CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
+                $"重建 RDP 连接控件后仍然失败：{actual.Message}",
+                errorCode));
+        }
+        finally
+        {
+            // 取消发生在重新挂载之前时，旧控件还活着，要把事件补回去，
+            // 否则下一次登录/失败通知就丢了。
+            if (eventsDetached && !_disposed && ReferenceEquals(_desktopWindow, window))
+            {
+                SubscribeRdpHostEvents(window);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 重建任务所属的连接尝试是否仍有效。
+    ///
+    /// 没有关联启动任务（设置重连、后台恢复等）时返回 true，保留原有恢复路径；
+    /// 有关联启动任务时，一旦该启动被取消或已经结束，就不允许重建流程再发起连接。
+    /// </summary>
+    private bool IsOwningStartStillActive(TaskCompletionSource<bool>? attemptCompletion)
+    {
+        return attemptCompletion is null
+               || (ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion)
+                   && !attemptCompletion.Task.IsCompleted);
     }
 
     // RDP 报告连接成功后稍作等待，让新分身会话的桌面初始化完成。
@@ -1771,11 +1951,16 @@ public sealed class ChildSessionService : IDisposable
         var diagnosed = new ChildSessionConnectionFailedEventArgs(
             $"{e.Message}{BuildFailureDiagnosis()}",
             e.ErrorCode,
-            e.ExtendedErrorCode);
+            e.ExtendedErrorCode)
+        {
+            IsLogonFailure = e.IsLogonFailure,
+            RecoverableByRecreatingHost = e.RecoverableByRecreatingHost,
+            IsInteractiveLogon = e.IsInteractiveLogon
+        };
         _lastConnectionFailure = diagnosed;
         _autoLaunchPending = false;
         _initialConnectionRetriesRemaining = 0;
-        _credentialFailureSuspected = IsLikelyCredentialFailure(diagnosed);
+        _credentialFailureSuspected = e.IsLogonFailure || IsLikelyCredentialFailure(diagnosed);
 
         // 留给「复制环境信息」：环境全绿却连不上时，这一行通常才是关键。
         // 用 e.Message 而不是 diagnosed.Message：后者带上了整段环境诊断，不适合塞进一行。
