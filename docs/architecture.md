@@ -14,6 +14,8 @@ ViewModel               MainWindowViewModel（状态映射、命令、通知）
 Services                ChildSessionService      会话生命周期与状态机
                         ChildSessionProcessLauncher  跨会话启动进程
                         ChildSessionEnvironmentCheck 只读环境预检
+                        StartupSnoozeService        启动项隔离与按日志恢复
+                        StartupGuardService         子会话启动程序守卫
                         McpLoopbackServer            MCP 环回 HTTP 端点
                         McpProtocolHandler           JSON-RPC / MCP 工具分发
                         SessionAgentControlClient    命名管道客户端
@@ -36,6 +38,7 @@ Interop                 ChildSessionNativeMethods  wtsapi32 / user32
 StartAsync
   ├─ RefreshEnvironmentCheck()        只读预检，结论缓存给界面与失败诊断
   ├─ EnsureChildSessionsEnabled()     WTSIsChildSessionsEnabled → WTSEnableChildSessions(true)
+  ├─ PrepareStartupIsolationAsync()   按日志隔离启动项，见「启动项隔离」
   └─ ConnectCore()
        ├─ TryGetChildSessionId()      已有会话就复用，不重复创建
        ├─ 创建并显示窗口
@@ -66,7 +69,35 @@ LaunchProgramCoreAsync
 `RunLevel` 由设置决定：默认「普通权限」，这样能减少与反作弊/账号安全机制的冲突；
 需要时可在控制中心勾选「以管理员权限启动目标程序」。
 
-### 3. MCP 控制
+### 3. 启动项隔离
+
+分身会话用同一个账户登录，Windows 会把这个账户的开机自启动项在子会话里再跑一遍；
+单实例程序还会把窗口交回主桌面，看起来就是「主桌面又冒出来一个窗口」。连接前因此
+先隔离启动入口，同时保留可见的标准 Explorer 桌面：
+
+```
+PrepareStartupIsolationAsync(startupAppsEnabled)
+  ├─ StartupSnoozeService.EnsureSnoozed(ExplorerRunPolicies)
+  │    ├─ 枚举 HKCU/HKLM Run/RunOnce、StartupApproved、计划任务与 UWP State
+  │    ├─ StartupSnoozeJournal 先落盘原值（是否存在 / REG_DWORD / 值）
+  │    ├─ 四处固定的 Explorer Run/RunOnce 策略写入 REG_DWORD 1
+  │    ├─ 启动文件夹、计划任务、商店应用逐项关停并回读确认
+  │    └─ 任一步失败按日志写回；日志读不出来就保留日志等下次恢复
+  ├─ StartStartupGuard(已确认关闭的启动程序)
+  └─ 连接（见上一节）
+```
+
+- 只改 Explorer 的 Run/RunOnce 策略，不直接改写 `Run`、`Run32` 或受安全软件保护的
+  原始值；日志没写成功就一条也不动。
+- 恢复按原值写回，只删除本次确认写入的值；值被外部改动时失败关闭，不猜造。
+- 恢复失败会保留日志：下次启动先补恢复，恢复成功前不允许连接。
+- `StartupGuardService` 处理绕过启动入口的副本（例如 Session 0 服务重新拉起）：
+  按子会话、规范化后的完整路径和启动时间核对，无法证明来源时失败关闭并结束该子会话。
+- 连接期间不使用隐藏外壳；登录后必须确认本次子会话里的 `%WINDIR%\explorer.exe`
+  可见桌面，否则判定连接失败并注销该会话。
+- 注销、退出和异常退出都会触发 `RestoreStartupIsolationCore`，按日志逐项恢复启动项。
+
+### 4. MCP 控制
 
 MCP 端点只监听 IPv4 环回地址。主进程本身不调用 `SendInput` 控制分身，而是把工具请求转发给子会话里的
 `SessionAgent`：
@@ -85,7 +116,7 @@ MCP client
 这条链路没有主会话输入回退：如果命名管道不可用，工具返回 `agent_unavailable`；如果子会话拒绝注入，
 工具失败而不是改向主桌面发送输入。详细配置与工具清单见 [MCP 桌面控制](mcp.md)。
 
-### 4. 注销
+### 5. 注销
 
 ```
 LogoffAndHideAsync
