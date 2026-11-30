@@ -513,8 +513,19 @@ internal static class RepairRestartService
         }
 
         function Remove-PendingMarker {
-            if ($m.PendingMarkerPath -and (Test-Path -LiteralPath $m.PendingMarkerPath)) {
-                Remove-Item -LiteralPath $m.PendingMarkerPath -Force -ErrorAction SilentlyContinue
+            if (-not $m.PendingMarkerPath) { return $true }
+            if (-not (Test-Path -LiteralPath $m.PendingMarkerPath)) { return $true }
+
+            try {
+                Remove-Item -LiteralPath $m.PendingMarkerPath -Force -ErrorAction Stop
+                if (Test-Path -LiteralPath $m.PendingMarkerPath) {
+                    Write-Log 'pending marker still exists after delete'
+                    return $false
+                }
+                return $true
+            } catch {
+                Write-Log ("pending marker cleanup failed: {0}" -f $_.Exception.Message)
+                return $false
             }
         }
 
@@ -535,6 +546,7 @@ internal static class RepairRestartService
             return
         }
 
+        $dllBackupTaken = $false
         try {
             Backup-Registry
 
@@ -553,6 +565,7 @@ internal static class RepairRestartService
                 $restored = $false
                 if (Test-Path -LiteralPath $m.TermsrvPath) {
                     Copy-Item -LiteralPath $m.TermsrvPath -Destination $m.SafetyDllPath -Force
+                    $dllBackupTaken = $true
                 }
 
                 foreach ($candidate in @($m.BackupCandidates)) {
@@ -599,7 +612,9 @@ internal static class RepairRestartService
 
             if (Start-TermService) {
                 Write-Log 'TermService running'
-                Remove-PendingMarker
+                if (-not (Remove-PendingMarker)) {
+                    Write-Log 'pending marker cleanup failed; banner will remain'
+                }
                 Write-Result 'SUCCESS'
             } else {
                 throw 'TermService did not start'
@@ -607,21 +622,34 @@ internal static class RepairRestartService
         } catch {
             Write-Log ("failure: {0}" -f $_.Exception.Message)
 
-            if ($m.Mode -eq 'reboot' -and $m.RepairTermsrv -and (Test-Path -LiteralPath $m.SafetyDllPath)) {
-                Copy-Item -LiteralPath $m.SafetyDllPath -Destination $m.TermsrvPath -Force -ErrorAction SilentlyContinue
+            $dllRestored = $true
+            if ($m.Mode -eq 'reboot' -and $m.RepairTermsrv -and $dllBackupTaken) {
+                if (Test-Path -LiteralPath $m.SafetyDllPath) {
+                    try {
+                        Copy-Item -LiteralPath $m.SafetyDllPath -Destination $m.TermsrvPath -Force -ErrorAction Stop
+                    } catch {
+                        $dllRestored = $false
+                        Write-Log ("dll rollback failed: {0}" -f $_.Exception.Message)
+                    }
+                } else {
+                    $dllRestored = $false
+                    Write-Log 'dll rollback failed: safety copy is missing'
+                }
             }
 
             $restoreFailures = @(Restore-Registry)
             $started = Start-TermService
-            Write-Log ("rollback started={0} regFailures={1}" -f $started, ($restoreFailures -join ','))
+            Write-Log ("rollback started={0} regFailures={1} dllRestored={2}" -f $started, ($restoreFailures -join ','), $dllRestored)
 
-            if ($started -and $restoreFailures.Count -eq 0) {
-                Remove-PendingMarker
+            if ($started -and $restoreFailures.Count -eq 0 -and $dllRestored) {
+                if (-not (Remove-PendingMarker)) {
+                    Write-Log 'pending marker cleanup failed; banner will remain'
+                }
                 Write-Result 'ROLLBACK started=True'
             } else {
-                # 注册表没恢复或服务没起来：保留标记和备份，用户下次还能重试。
+                # 文件/注册表没恢复或服务没起来：保留标记和备份，用户下次还能重试。
                 # 任务本身在 finally 删除，避免开机任务反复停服。
-                Write-Result ("FAILED started={0} reg={1}" -f $started, ($restoreFailures -join ','))
+                Write-Result ("FAILED started={0} reg={1} dll={2}" -f $started, ($restoreFailures -join ','), $dllRestored)
             }
         } finally {
             & schtasks.exe /Delete /TN $m.TaskName /F | Out-Null
@@ -714,8 +742,10 @@ internal static class RepairRestartPaths
     {
         try
         {
-            return File.Exists(path)
-                   && HasTrustedSecurity(new FileInfo(path).GetAccessControl());
+            var info = new FileInfo(path);
+            return info.Exists
+                   && (info.Attributes & FileAttributes.ReparsePoint) == 0
+                   && HasTrustedSecurity(info.GetAccessControl());
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
@@ -941,8 +971,6 @@ internal static class RepairRestartPaths
             throw new IOException($"无法启动 takeown.exe：{path}");
         }
 
-        process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
         if (!process.WaitForExit(15_000))
         {
             try
@@ -958,6 +986,8 @@ internal static class RepairRestartPaths
             throw new IOException($"接管目录所有者超时：{path}");
         }
 
+        _ = process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
         if (process.ExitCode != 0)
         {
             throw new IOException(

@@ -156,6 +156,12 @@ internal sealed class DiagnosticsWindow : FluentWindow
         };
         pendingClear.Click += (_, _) =>
         {
+            // 修复/重启进行中不能删基线，否则正在写入的回滚备份会失去关联。
+            if (_fixInProgress || _restartInProgress)
+            {
+                return;
+            }
+
             EnvironmentFixer.ClearPendingRestart();
             Refresh();
         };
@@ -840,6 +846,12 @@ internal sealed class DiagnosticsWindow : FluentWindow
             return;
         }
 
+        if (_closed)
+        {
+            _restartInProgress = false;
+            return;
+        }
+
         if (choice == DialogChoice.Cancel)
         {
             _restartInProgress = false;
@@ -850,6 +862,28 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         // 等用户选完再取一次：打开弹窗期间后台检查可能已有新结论。
         var repairTermsrvNow = RepairRestartService.RequiresTermsrvFileRepair(_lastIssues);
+
+        // 提示里展示的修复范围和实际要执行的范围不一致时，必须重新确认。
+        if (repairTermsrvNow != repairTermsrv)
+        {
+            var updated = Locale.Get("Diag.Restart.Message");
+            if (repairTermsrvNow)
+            {
+                updated = Locale.Get("Diag.Restart.FileRepair") + "\n\n" + updated;
+            }
+
+            updated = Locale.Get("Diag.Restart.ScopeChanged") + "\n\n" + updated;
+            var confirmed = await Dialogs.ConfirmAsync(
+                updated,
+                Locale.Get("Diag.Restart.Title"),
+                Locale.Get("Diag.Restart.Continue"));
+
+            if (!confirmed || _closed)
+            {
+                _restartInProgress = false;
+                return;
+            }
+        }
 
         try
         {

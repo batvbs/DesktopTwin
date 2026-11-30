@@ -217,6 +217,8 @@ internal static class Strings
         Pair("Diag.Restart.Message", "请选择重启的范围：\n\n• 重启远程桌面服务：应用已写入的注册表修复，会断开当前远程桌面连接；服务起不来时会自动回滚。\n• 重启电脑：在下次开机时先完成 termsrv.dll 等文件级修复，再让系统正常启动；如果服务无法恢复，可能失去远程访问。\n\n不确定时，先选「重启远程桌面服务」。"),
         Pair("Diag.Restart.Service", "重启远程桌面服务"),
         Pair("Diag.Restart.Computer", "重启电脑"),
+        Pair("Diag.Restart.ScopeChanged", "重启前重新检测到 termsrv.dll 的修复需求发生了变化，请再确认一次。"),
+        Pair("Diag.Restart.Continue", "继续重启"),
         Pair("Diag.Button.Fix", "修复"),
         Pair("Diag.Button.SetPassword", "设置自动登录…"),
         Pair("Diag.Button.Feedback", "反馈问题…"),
