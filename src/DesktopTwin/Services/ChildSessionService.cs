@@ -370,11 +370,17 @@ public sealed class ChildSessionService : IDisposable
         // 远程桌面服务没起来时尽力拉起；起不来也继续尝试连接，失败后由诊断面板解释。
         try
         {
-            await Task.Run(() =>
+            var termServiceStarted = await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return TryStartTermServiceIfStopped(out _);
             }, cancellationToken).WaitAsync(cancellationToken);
+
+            // 刚拉起服务后重新采集诊断快照，避免连接失败时仍引用「服务未运行」的旧结论。
+            if (termServiceStarted)
+            {
+                await RefreshEnvironmentCheckAsync(cancellationToken);
+            }
         }
         catch (OperationCanceledException)
         {

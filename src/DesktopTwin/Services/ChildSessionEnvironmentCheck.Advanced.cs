@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security;
 using System.Text;
+using System.Text.RegularExpressions;
 using DesktopTwin.Interop;
 using DesktopTwin.Localization;
 using Microsoft.Win32;
@@ -1181,14 +1182,16 @@ public static partial class ChildSessionEnvironmentCheck
             return false;
         }
 
-        if (expanded.IndexOf("-k", StringComparison.OrdinalIgnoreCase) < 0)
+        // -k 后面的参数是服务组名，必须整体比较；不能用子串，否则 termsvcs-broken 也会通过。
+        var group = Regex.Match(expanded, @"(?:^|\s)-k\s+(\S+)", RegexOptions.IgnoreCase);
+        if (!group.Success)
         {
             return false;
         }
 
-        return expanded.IndexOf("NetworkService", StringComparison.OrdinalIgnoreCase) >= 0
-               || (serverSku
-                   && expanded.IndexOf("termsvcs", StringComparison.OrdinalIgnoreCase) >= 0);
+        var serviceGroup = group.Groups[1].Value;
+        return string.Equals(serviceGroup, "NetworkService", StringComparison.OrdinalIgnoreCase)
+               || (serverSku && string.Equals(serviceGroup, "termsvcs", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool Contains(string[] values, string expected)

@@ -46,6 +46,8 @@ public sealed class EnvironmentCheckTests
     [Theory]
     [InlineData(@"C:\tools\rdpwrap.exe -k termsvcs")]
     [InlineData(@"C:\Windows\System32\svchost.exe -k LocalService")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k termsvcs-broken")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k NetworkServiceX")]
     [InlineData(@"C:\Windows\System32\svchost.exe")]
     public void 非svchost或服务组不对的映像路径被判定为异常(string imagePath)
     {
