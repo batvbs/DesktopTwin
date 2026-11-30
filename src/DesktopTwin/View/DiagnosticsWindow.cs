@@ -848,15 +848,17 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         _statusText.Text = Locale.Get("Diag.Status.SchedulingRestart");
 
+        // 等用户选完再取一次：打开弹窗期间后台检查可能已有新结论。
+        var repairTermsrvNow = RepairRestartService.RequiresTermsrvFileRepair(_lastIssues);
+
         try
         {
             var result = await Task.Run(() => choice == DialogChoice.Primary
                 ? RepairRestartService.ScheduleServiceRestart()
-                : RepairRestartService.ScheduleRepairAndReboot(repairTermsrv));
+                : RepairRestartService.ScheduleRepairAndReboot(repairTermsrvNow));
 
-            _statusText.Text = result.Success
-                ? result.Message
-                : Locale.Format("Diag.Status.RestartScheduleFailed", result.Message);
+            // Schedule 返回的失败消息已经带前缀，这里不要再包一层。
+            _statusText.Text = result.Message;
 
             if (result.Success)
             {

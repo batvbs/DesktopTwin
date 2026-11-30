@@ -49,8 +49,8 @@ public sealed class RepairRestartServiceTests
             using var process = Process.Start(startInfo);
             Assert.NotNull(process);
 
-            var stderr = process!.StandardError.ReadToEnd();
-            Assert.True(process.WaitForExit(30_000), "PowerShell 解析超时。");
+            Assert.True(process!.WaitForExit(30_000), "PowerShell 解析超时。");
+            var stderr = process.StandardError.ReadToEnd();
             Assert.True(process.ExitCode == 0, stderr);
         }
         finally

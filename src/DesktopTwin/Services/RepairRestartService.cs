@@ -44,6 +44,7 @@ internal static class RepairRestartService
     {
         string root;
         string directory;
+        var taskCreated = false;
         try
         {
             root = RepairRestartPaths.EnsureRoot();
@@ -116,6 +117,8 @@ internal static class RepairRestartService
                     Locale.Format("Diag.Status.RestartScheduleFailed", createError));
             }
 
+            taskCreated = true;
+
             if (mode == ServiceMode)
             {
                 if (!TryRunScheduledTask(taskName, out var runError))
@@ -150,6 +153,11 @@ internal static class RepairRestartService
                                               or InvalidOperationException
                                               or System.ComponentModel.Win32Exception)
         {
+            if (taskCreated)
+            {
+                CleanupScheduledTask(taskName);
+            }
+
             AppLog.Warn("安排重启任务失败。", exception);
             return new EnvironmentFixer.Result(
                 false,
@@ -293,8 +301,6 @@ internal static class RepairRestartService
                 return false;
             }
 
-            var output = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
             if (!process.WaitForExit(15_000))
             {
                 try
@@ -310,6 +316,9 @@ internal static class RepairRestartService
                 error = "shutdown.exe 超时。";
                 return false;
             }
+
+            var output = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
 
             if (process.ExitCode == 0)
             {
@@ -357,8 +366,6 @@ internal static class RepairRestartService
             return false;
         }
 
-        output = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
         if (!process.WaitForExit(30_000))
         {
             try
@@ -374,6 +381,9 @@ internal static class RepairRestartService
             error = "schtasks.exe 超时。";
             return false;
         }
+
+        output = process.StandardOutput.ReadToEnd();
+        var stderr = process.StandardError.ReadToEnd();
 
         if (process.ExitCode != 0)
         {
@@ -488,7 +498,11 @@ internal static class RepairRestartService
         }
 
         function Write-Result([string]$Text) {
-            Set-Content -LiteralPath $m.ResultPath -Value $Text -Encoding UTF8
+            # 结果文件写入失败不能让已经成功的修复进入回滚分支。
+            try {
+                Set-Content -LiteralPath $m.ResultPath -Value $Text -Encoding UTF8
+            } catch {
+            }
         }
 
         Write-Log ("begin mode={0} task={1}" -f $m.Mode, $m.TaskName)
@@ -502,6 +516,13 @@ internal static class RepairRestartService
 
         try {
             Backup-Registry
+
+            # 没有任何可用的注册表备份时，宁可不停止服务，避免修坏了却回滚不了。
+            $hasBackup = (Test-Path -LiteralPath $m.RegBackupPath) `
+                -or (Test-Path -LiteralPath $m.ParamsBackupPath) `
+                -or ($m.RestoreRegBackupPath -and (Test-Path -LiteralPath $m.RestoreRegBackupPath)) `
+                -or ($m.RestoreParamsBackupPath -and (Test-Path -LiteralPath $m.RestoreParamsBackupPath))
+            if (-not $hasBackup) { throw 'no registry backup; refuse to stop TermService' }
 
             if (-not (Stop-TermService)) { throw 'TermService did not stop' }
 
