@@ -52,6 +52,10 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     /// <summary>「启动失败」横幅：说明这次是被启动失败带进来的。</summary>
     private readonly StackPanel _startupBanner;
+
+    /// <summary>「有修复待重启生效」横幅。</summary>
+    private readonly StackPanel _pendingBanner;
+
     private readonly TextBlock _statusText;
     private readonly DispatcherTimer _refreshTimer;
 
@@ -71,6 +75,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
     private string? _renderedSignature;
 
     private bool _fixInProgress;
+    private bool _restartInProgress;
     private bool _closed;
 
     /// <summary>
@@ -130,6 +135,45 @@ internal sealed class DiagnosticsWindow : FluentWindow
             Foreground = new SolidColorBrush(WarningColor),
             TextWrapping = TextWrapping.Wrap
         });
+
+        var pendingText = new TextBlock
+        {
+            Text = Locale.Get("Diag.Pending.Banner"),
+            FontSize = 12.5,
+            Foreground = new SolidColorBrush(WarningColor),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var pendingClear = new Wpf.Ui.Controls.Button
+        {
+            Content = Locale.Get("Diag.Pending.Clear"),
+            Appearance = ControlAppearance.Secondary,
+            FontSize = 12,
+            Padding = new Thickness(8, 2, 8, 2),
+            Margin = new Thickness(10, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        pendingClear.Click += (_, _) =>
+        {
+            // 修复/重启进行中不能删基线，否则正在写入的回滚备份会失去关联。
+            if (_fixInProgress || _restartInProgress)
+            {
+                return;
+            }
+
+            EnvironmentFixer.ClearPendingRestart();
+            Refresh();
+        };
+
+        _pendingBanner = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 0, 0, 10),
+            Visibility = Visibility.Collapsed
+        };
+        _pendingBanner.Children.Add(pendingText);
+        _pendingBanner.Children.Add(pendingClear);
 
         _statusText = new TextBlock
         {
@@ -214,6 +258,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         header.Children.Add(_startupBanner);
+        header.Children.Add(_pendingBanner);
         header.Children.Add(new TextBlock
         {
             Text = Locale.Get("Diag.Intro"),
@@ -307,7 +352,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
             Appearance = ControlAppearance.Primary,
             MinWidth = 92
         };
-        restartButton.Click += async (_, _) => await RestartComputerAsync();
+        restartButton.Click += async (_, _) => await ShowRestartOptionsAsync();
 
         var feedbackButton = new Wpf.Ui.Controls.Button
         {
@@ -501,16 +546,23 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// </summary>
     private void UpdateStatus(int warningCount, int noticeCount, int inactiveCount)
     {
-        if (_fixInProgress)
+        var pending = EnvironmentFixer.HasPendingRestart;
+        _pendingBanner.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_fixInProgress || _restartInProgress)
         {
             return;
         }
 
-        _statusText.Text = _showAll
+        var summary = _showAll
             ? Locale.Format("Diag.Status.SummaryAll", warningCount + noticeCount, inactiveCount)
             : warningCount == 0
                 ? Locale.Get("Diag.Status.Clean")
                 : Locale.Format("Diag.Status.Summary", warningCount, noticeCount);
+
+        _statusText.Text = pending
+            ? Locale.Get("Diag.Status.PendingRestart") + "\n" + summary
+            : summary;
     }
 
     /// <summary>
@@ -687,7 +739,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// </summary>
     private async Task RunFixAsync(ChildSessionEnvironmentCheck.Issue issue, Wpf.Ui.Controls.Button button)
     {
-        if (_fixInProgress)
+        if (_fixInProgress || _restartInProgress)
         {
             return;
         }
@@ -701,24 +753,26 @@ internal sealed class DiagnosticsWindow : FluentWindow
             return;
         }
 
-        var confirmed = await Dialogs.ConfirmAsync(
-            Locale.Format("Diag.Confirm.Fix", issue.Title, BuildConfirmHint(issue.Id)),
-            Locale.Get("Diag.Confirm.FixButton"));
-
-        if (!confirmed)
-        {
-            return;
-        }
-
+        // 确认框也是非模态的：先占住互斥标志，避免连点两次同时开始两次修复。
         _fixInProgress = true;
-        button.IsEnabled = false;
-        _statusText.Text = Locale.Get("Diag.Status.Fixing");
-
         try
         {
+            var confirmed = await Dialogs.ConfirmAsync(
+                Locale.Format("Diag.Confirm.Fix", issue.Title, BuildConfirmHint(issue.Id)),
+                Locale.Get("Diag.Confirm.FixButton"));
+
+            if (!confirmed)
+            {
+                return;
+            }
+
+            button.IsEnabled = false;
+            _statusText.Text = Locale.Get("Diag.Status.Fixing");
+
             var result = await EnvironmentFixer.FixAsync(issue.Id, CancellationToken.None);
             _statusText.Text = result.Message;
-            AppLog.Info($"诊断修复 {issue.Id}：{(result.Success ? "成功" : "失败")}，{result.Message}");
+            var state = result.PendingRestart ? "待生效" : result.Success ? "成功" : "失败";
+            AppLog.Info($"诊断修复 {issue.Id}：{state}，{result.Message}");
         }
         catch (Exception exception) when (exception is InvalidOperationException
                                               or System.ComponentModel.Win32Exception
@@ -754,39 +808,126 @@ internal sealed class DiagnosticsWindow : FluentWindow
         _ => Locale.Get("Diag.FixHint.Default")
     };
 
-    private async Task RestartComputerAsync()
+    private async Task ShowRestartOptionsAsync()
     {
-        var confirmed = await Dialogs.ConfirmAsync(
-            Locale.Get("Diag.Reboot.Message"),
-            Locale.Get("Diag.Button.Reboot"),
-            Locale.Get("Diag.Button.RebootNow"));
-
-        if (!confirmed)
+        if (_fixInProgress || _restartInProgress)
         {
             return;
         }
 
-        var shutdown = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.System),
-            "shutdown.exe");
+        // 弹窗是非模态的：先占住标志，避免连点两次打开两个窗口、注册两个 SYSTEM 任务。
+        _restartInProgress = true;
+
+        // termsrv.dll 是文件级修复：只重启服务不会替换文件，必须走「重启电脑」。
+        var repairTermsrv = RepairRestartService.RequiresTermsrvFileRepair(_lastIssues);
+
+        var message = Locale.Get("Diag.Restart.Message");
+        if (repairTermsrv)
+        {
+            message = Locale.Get("Diag.Restart.FileRepair") + "\n\n" + message;
+        }
+
+        DialogChoice choice;
+        try
+        {
+            choice = await Dialogs.ChooseAsync(
+                message,
+                Locale.Get("Diag.Restart.Title"),
+                Locale.Get("Diag.Restart.Service"),
+                Locale.Get("Diag.Restart.Computer"));
+        }
+        catch (Exception exception)
+        {
+            _restartInProgress = false;
+            _statusText.Text = Locale.Format(
+                "Diag.Status.RestartScheduleFailed",
+                exception.GetBaseException().Message);
+            AppLog.Warn("打开重启选项失败。", exception);
+            return;
+        }
+
+        if (_closed)
+        {
+            _restartInProgress = false;
+            return;
+        }
+
+        if (choice == DialogChoice.Cancel)
+        {
+            _restartInProgress = false;
+            return;
+        }
+
+        _statusText.Text = Locale.Get("Diag.Status.SchedulingRestart");
+
+        // 等用户选完再取一次：打开弹窗期间后台检查可能已有新结论。
+        var repairTermsrvNow = RepairRestartService.RequiresTermsrvFileRepair(_lastIssues);
+
+        // 提示里展示的修复范围和实际要执行的范围不一致时，必须重新确认。
+        if (repairTermsrvNow != repairTermsrv)
+        {
+            var updated = Locale.Get("Diag.Restart.Message");
+            if (repairTermsrvNow)
+            {
+                updated = Locale.Get("Diag.Restart.FileRepair") + "\n\n" + updated;
+            }
+
+            updated = Locale.Get("Diag.Restart.ScopeChanged") + "\n\n" + updated;
+
+            bool confirmed;
+            try
+            {
+                confirmed = await Dialogs.ConfirmAsync(
+                    updated,
+                    Locale.Get("Diag.Restart.Title"),
+                    Locale.Get("Diag.Restart.Continue"));
+            }
+            catch (Exception exception)
+            {
+                _restartInProgress = false;
+                _statusText.Text = Locale.Format(
+                    "Diag.Status.RestartScheduleFailed",
+                    exception.GetBaseException().Message);
+                AppLog.Warn("打开重启范围确认失败。", exception);
+                return;
+            }
+
+            if (!confirmed || _closed)
+            {
+                _restartInProgress = false;
+                return;
+            }
+        }
 
         try
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = shutdown,
-                Arguments = "/r /t 5 /c \"" + Locale.Get("Diag.Reboot.Comment") + "\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
+            var result = await Task.Run(() => choice == DialogChoice.Primary
+                ? RepairRestartService.ScheduleServiceRestart()
+                : RepairRestartService.ScheduleRepairAndReboot(repairTermsrvNow));
 
-            _statusText.Text = Locale.Get("Diag.Status.RebootRequested");
+            // Schedule 返回的失败消息已经带前缀，这里不要再包一层。
+            _statusText.Text = result.Message;
+
+            if (result.Success)
+            {
+                // 任务已受理：保持占用，直到窗口关闭或系统重启，避免重复提交。
+                Refresh();
+            }
+            else
+            {
+                _restartInProgress = false;
+            }
         }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception
-                                              or InvalidOperationException
+        catch (Exception exception) when (exception is InvalidOperationException
+                                              or System.ComponentModel.Win32Exception
+                                              or UnauthorizedAccessException
                                               or IOException)
         {
-            _statusText.Text = Locale.Format("Diag.Status.RebootFailed", exception.GetBaseException().Message);
+            _restartInProgress = false;
+            _statusText.Text = Locale.Format(
+                "Diag.Status.RestartScheduleFailed",
+                exception.GetBaseException().Message);
+            AppLog.Warn("安排重启任务时抛出异常。", exception);
         }
     }
 

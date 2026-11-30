@@ -477,6 +477,52 @@ public static partial class ChildSessionEnvironmentCheck
         "termsrv.dll");
 
     /// <summary>
+    /// 当前系统是否为 Windows Server（含域控制器）。
+    ///
+    /// Server 与客户端在 TermService 的 svchost 组和服务依赖上有不同的默认值，
+    /// 不能拿客户端的值去要求 Server，否则会把正常的 Server 误判成被 RDP 破解工具改坏。
+    /// </summary>
+    internal static bool IsServerSku()
+    {
+        var installationType = ReadString(
+            RegistryHive.LocalMachine,
+            CurrentVersionRegistryPath,
+            "InstallationType");
+        if (!string.IsNullOrWhiteSpace(installationType))
+        {
+            return IsServerInstallationType(installationType);
+        }
+
+        // 旧版本没有 InstallationType；改读内核产品类型：
+        // ServerNT=成员服务器，LanmanNT=域控制器，WinNT=工作站。
+        var productType = ReadString(
+            RegistryHive.LocalMachine,
+            @"SYSTEM\CurrentControlSet\Control\ProductOptions",
+            "ProductType");
+        return string.Equals(productType, "ServerNT", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(productType, "LanmanNT", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// InstallationType 是否表示 Windows Server。
+    ///
+    /// Server Core 安装报告的是 <c>Server Core</c> 而不是 <c>Server</c>，
+    /// 两者都必须算作 Server，否则 Core 版会拿到客户端的 TermService 默认值。
+    /// </summary>
+    internal static bool IsServerInstallationType(string? installationType) =>
+        string.Equals(installationType, "Server", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(installationType, "Server Core", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// TermService 在当前系统上的默认可执行映像。
+    /// 客户端在 NetworkService 组，Server 在 termsvcs 组。
+    /// </summary>
+    internal static string GetDefaultTermServiceImagePath() =>
+        IsServerSku()
+            ? @"%SystemRoot%\System32\svchost.exe -k termsvcs"
+            : @"%SystemRoot%\System32\svchost.exe -k NetworkService";
+
+    /// <summary>
     /// 判断 ServiceDll 是否被第三方 DLL 劫持。
     ///
     /// **不能只匹配 rdpwrap.dll**：实际补丁还有 superrdp.dll、RDPWrappers.dll 等，
