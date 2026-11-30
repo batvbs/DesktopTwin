@@ -15,7 +15,8 @@ namespace DesktopTwin.Services;
 /// <summary>
 /// 环境修复的第二组：处理 RDP 破解工具留下的残渣，以及 termsrv.dll 本体被改的情况。
 ///
-/// 与主实现一致的三条约束：改前备份、改后回读、重启服务前检查有没有活动会话。
+/// 与主实现一致的三条约束：改前备份、改后回读、重启服务前检查有没有活动会话
+/// （有活动会话时只写配置并标记待重启，不停止服务）。
 /// 额外两条针对本组的约束：
 /// 4. 依赖服务只**追加**不覆盖（整键覆盖的还原脚本就是在这里把 Win11 的 StateRepository 冲掉的）；
 /// 5. 安全参数只**补到默认**，绝不下调（已经加固到 3/4 的保持原样）。
@@ -39,6 +40,7 @@ public static partial class EnvironmentFixer
             return new Result(true, Locale.Get("Fix.DllType.AlreadyOk"));
         }
 
+        PreparePendingRestart();
         var backupPath = WriteServiceDllState(entry);
 
         if (!TryWriteString(
@@ -48,22 +50,39 @@ public static partial class EnvironmentFixer
                 RegistryValueKind.ExpandString,
                 out var writeError))
         {
+            ClearPendingRestart();
             return new Result(false, writeError);
         }
 
         var after = ChildSessionEnvironmentCheck.GetServiceDllEntry();
         if (!after.Exists || after.Kind != RegistryValueKind.ExpandString)
         {
+            ClearPendingRestart();
             return new Result(false, Locale.Get("Fix.DllType.StillWrong"));
         }
 
         // 模块在服务启动时加载，改完必须重启服务才生效。
+        // 活动会话里不能重启服务（会把用户自己的 RDP 一起断掉），
+        // 但注册表已经改对了：先标记待生效，由面板上的「重启」按钮接管。
+        if (HasActiveNonConsoleSession())
+        {
+            return PendingRestartResult("Fix.PendingRestart.ServiceDll", backupPath);
+        }
+
         var restart = RestartTermService(cancellationToken);
         if (!restart.Success)
         {
+            if (HasActiveNonConsoleSession())
+            {
+                return PendingRestartResult("Fix.PendingRestart.ServiceDll", backupPath);
+            }
+
+            // 服务没起来：保留旧值备份和待重启标记，用户可以再用「重启…」重试/回滚。
+            MarkPendingRestart();
             return new Result(false, Locale.Format("Fix.DllType.NeedRestart", restart.Message));
         }
 
+        ClearPendingRestart();
         var message = Locale.Get("Fix.DllType.Restored");
         if (backupPath is not null)
         {
@@ -84,16 +103,13 @@ public static partial class EnvironmentFixer
             return new Result(true, Locale.Get("Fix.ServiceKey.AlreadyOk"));
         }
 
-        // 先确认能重启服务，再动注册表。
+        // 先写配置，不在这里重启服务。
         //
-        // 当前实现原来是「先写、后重启」：在 RDP 会话里重启会被拒绝，但注册表
-        // 已经被改掉，用户下次重启才发现 TermService 配置变了。Server 上尤其危险，
-        // 因为 RDP 往往是唯一入口。不能重启就一个字节都不写。
-        if (HasActiveNonConsoleSession())
-        {
-            return new Result(false, Locale.Get("Fix.SessionsRunning"));
-        }
-
+        // ImagePath / ObjectName / DependOnService 都只在服务启动时读取，运行中写入
+        // 不会影响当前会话；写完由面板上的「重启」按钮决定何时重启服务或电脑。
+        // 这样 headless Server 上（只能靠 RDP 操作）也能先把坏配置修好，
+        // 不会把问题留到下一次开机。
+        PreparePendingRestart();
         var backupPath = WriteServiceKeySnapshot(deviations);
         var failures = new List<string>();
 
@@ -128,15 +144,29 @@ public static partial class EnvironmentFixer
 
         if (failures.Count > 0)
         {
+            ClearPendingRestart();
             return new Result(false, Locale.Format("Fix.ServiceKey.PartialFailed", string.Join(", ", failures)));
+        }
+
+        if (HasActiveNonConsoleSession())
+        {
+            return PendingRestartResult("Fix.PendingRestart.ServiceKey", backupPath);
         }
 
         var restart = RestartTermService(cancellationToken);
         if (!restart.Success)
         {
+            if (HasActiveNonConsoleSession())
+            {
+                return PendingRestartResult("Fix.PendingRestart.ServiceKey", backupPath);
+            }
+
+            // 服务没起来：保留旧值备份和待重启标记，用户可以再用「重启…」重试/回滚。
+            MarkPendingRestart();
             return new Result(false, Locale.Format("Fix.ServiceKey.NeedRestart", restart.Message));
         }
 
+        ClearPendingRestart();
         var message = Locale.Get("Fix.ServiceKey.Restored");
         if (backupPath is not null)
         {

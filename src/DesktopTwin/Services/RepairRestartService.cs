@@ -1,0 +1,492 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using DesktopTwin.Localization;
+
+namespace DesktopTwin.Services;
+
+/// <summary>
+/// 需要停掉 TermService 的重启动作。
+///
+/// 这些动作不能由主程序自己执行：停止 TermService 会断开当前 RDP 会话，
+/// 主程序通常也会随之结束。因此统一写成一个一次性 SYSTEM 计划任务：
+/// - 重启服务：立即执行，失败时恢复注册表并重新拉起服务；
+/// - 重启电脑：在下次开机时执行，先完成 termsrv.dll 等文件级修复，再让系统正常启动。
+/// </summary>
+internal static class RepairRestartService
+{
+    private const string ServiceMode = "service";
+    private const string RebootMode = "reboot";
+
+    internal static EnvironmentFixer.Result ScheduleServiceRestart() =>
+        Schedule(ServiceMode, repairTermsrv: false);
+
+    internal static EnvironmentFixer.Result ScheduleRepairAndReboot(bool repairTermsrv) =>
+        Schedule(RebootMode, repairTermsrv);
+
+    private static EnvironmentFixer.Result Schedule(string mode, bool repairTermsrv)
+    {
+        var root = RepairRestartPaths.EnsureRoot();
+        var directory = Path.Combine(
+            root,
+            DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(directory);
+
+        var taskName = "DesktopTwin-Repair-" + Guid.NewGuid().ToString("N")[..8];
+        var scriptPath = Path.Combine(directory, "repair.ps1");
+        var commandPath = Path.Combine(directory, "repair.cmd");
+        var manifestPath = Path.Combine(directory, "manifest.json");
+        var system32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var pending = PendingRestartState.TryRead();
+
+        var manifest = new Manifest(
+            mode,
+            taskName,
+            Path.Combine(directory, "repair.log"),
+            Path.Combine(directory, "result.txt"),
+            Path.Combine(directory, "TermService.reg"),
+            Path.Combine(directory, "TermService.Parameters.reg"),
+            pending?.RegBackupPath,
+            pending?.ParamsBackupPath,
+            RepairRestartPaths.PendingMarker,
+            repairTermsrv,
+            Path.Combine(system32, "termsrv.dll"),
+            Path.Combine(directory, "termsrv.dll.before-repair"),
+            repairTermsrv
+                ? ChildSessionEnvironmentCheck.CollectBackupsNow()
+                    .Select(name => Path.Combine(system32, name))
+                    .Where(File.Exists)
+                    .ToArray()
+                : []);
+
+        try
+        {
+            File.WriteAllText(
+                scriptPath,
+                RepairScript,
+                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            File.WriteAllText(
+                commandPath,
+                "@echo off\r\n"
+                + "\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
+                + "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden "
+                + "-File \"%~dp0repair.ps1\" \"%~dp0manifest.json\"\r\n",
+                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.WriteAllText(
+                manifestPath,
+                JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            if (!TryCreateScheduledTask(taskName, commandPath, mode, out var createError))
+            {
+                return new EnvironmentFixer.Result(
+                    false,
+                    Locale.Format("Diag.Status.RestartScheduleFailed", createError));
+            }
+
+            if (mode == ServiceMode)
+            {
+                if (!TryRunScheduledTask(taskName, out var runError))
+                {
+                    TryDeleteScheduledTask(taskName);
+                    return new EnvironmentFixer.Result(
+                        false,
+                        Locale.Format("Diag.Status.RestartScheduleFailed", runError));
+                }
+
+                AppLog.Info($"已安排重启远程桌面服务：任务 {taskName}，脚本 {scriptPath}。");
+                return new EnvironmentFixer.Result(
+                    true,
+                    Locale.Get("Diag.Status.ServiceRestartScheduled"));
+            }
+
+            if (!TryRequestReboot(out var rebootError))
+            {
+                TryDeleteScheduledTask(taskName);
+                return new EnvironmentFixer.Result(
+                    false,
+                    Locale.Format("Diag.Status.RebootFailed", rebootError));
+            }
+
+            AppLog.Info($"已安排重启电脑并在下次开机修复：任务 {taskName}，脚本 {scriptPath}。");
+            return new EnvironmentFixer.Result(
+                true,
+                Locale.Get("Diag.Status.ComputerRestartScheduled"));
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or InvalidOperationException
+                                              or System.ComponentModel.Win32Exception)
+        {
+            AppLog.Warn("安排重启任务失败。", exception);
+            return new EnvironmentFixer.Result(
+                false,
+                Locale.Format("Diag.Status.RestartScheduleFailed", exception.GetBaseException().Message));
+        }
+    }
+
+    private static bool TryCreateScheduledTask(
+        string taskName,
+        string commandPath,
+        string mode,
+        out string error)
+    {
+        var startInfo = CreateSchtasksStartInfo();
+        startInfo.ArgumentList.Add("/Create");
+        startInfo.ArgumentList.Add("/TN");
+        startInfo.ArgumentList.Add(taskName);
+        startInfo.ArgumentList.Add("/TR");
+        startInfo.ArgumentList.Add(commandPath);
+        startInfo.ArgumentList.Add("/SC");
+        startInfo.ArgumentList.Add(mode == ServiceMode ? "ONCE" : "ONSTART");
+
+        if (mode == ServiceMode)
+        {
+            // 具体时间不重要：创建后马上用 /Run 触发一次。
+            startInfo.ArgumentList.Add("/ST");
+            startInfo.ArgumentList.Add(DateTime.Now.AddMinutes(2).ToString("HH:mm"));
+        }
+
+        startInfo.ArgumentList.Add("/RU");
+        startInfo.ArgumentList.Add("SYSTEM");
+        startInfo.ArgumentList.Add("/RL");
+        startInfo.ArgumentList.Add("HIGHEST");
+        startInfo.ArgumentList.Add("/F");
+
+        return TryRunProcess(startInfo, out _, out error);
+    }
+
+    private static bool TryRunScheduledTask(string taskName, out string error)
+    {
+        var startInfo = CreateSchtasksStartInfo();
+        startInfo.ArgumentList.Add("/Run");
+        startInfo.ArgumentList.Add("/TN");
+        startInfo.ArgumentList.Add(taskName);
+        return TryRunProcess(startInfo, out _, out error);
+    }
+
+    private static void TryDeleteScheduledTask(string taskName)
+    {
+        try
+        {
+            var startInfo = CreateSchtasksStartInfo();
+            startInfo.ArgumentList.Add("/Delete");
+            startInfo.ArgumentList.Add("/TN");
+            startInfo.ArgumentList.Add(taskName);
+            startInfo.ArgumentList.Add("/F");
+            TryRunProcess(startInfo, out _, out _);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException
+                                              or System.ComponentModel.Win32Exception)
+        {
+            AppLog.Warn("删除重启计划任务失败。", exception);
+        }
+    }
+
+    private static bool TryRequestReboot(out string error)
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    "shutdown.exe"),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                ArgumentList =
+                {
+                    "/r",
+                    "/t",
+                    "10",
+                    "/c",
+                    Locale.Get("Diag.Reboot.Comment")
+                }
+            });
+
+            error = string.Empty;
+            return process is not null;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception
+                                              or InvalidOperationException
+                                              or IOException)
+        {
+            error = exception.GetBaseException().Message;
+            return false;
+        }
+    }
+
+    private static ProcessStartInfo CreateSchtasksStartInfo() => new()
+    {
+        FileName = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "schtasks.exe"),
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true
+    };
+
+    private static bool TryRunProcess(ProcessStartInfo startInfo, out string output, out string error)
+    {
+        output = string.Empty;
+        error = string.Empty;
+
+        using var process = Process.Start(startInfo);
+        if (process is null)
+        {
+            error = "无法启动 schtasks.exe。";
+            return false;
+        }
+
+        output = process.StandardOutput.ReadToEnd();
+        var stderr = process.StandardError.ReadToEnd();
+        if (!process.WaitForExit(30_000))
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                                                  or System.ComponentModel.Win32Exception)
+            {
+                // 进程已经退出。
+            }
+
+            error = "schtasks.exe 超时。";
+            return false;
+        }
+
+        if (process.ExitCode != 0)
+        {
+            error = string.IsNullOrWhiteSpace(stderr) ? output.Trim() : stderr.Trim();
+            if (string.IsNullOrWhiteSpace(error))
+            {
+                error = $"schtasks.exe 退出码 {process.ExitCode}。";
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private sealed record Manifest(
+        string Mode,
+        string TaskName,
+        string LogPath,
+        string ResultPath,
+        string RegBackupPath,
+        string ParamsBackupPath,
+        string? RestoreRegBackupPath,
+        string? RestoreParamsBackupPath,
+        string PendingMarkerPath,
+        bool RepairTermsrv,
+        string TermsrvPath,
+        string SafetyDllPath,
+        IReadOnlyList<string> BackupCandidates);
+
+    /// <summary>
+    /// 计划任务实际执行的脚本。
+    ///
+    /// 它是独立进程，所以服务停止、当前 RDP 会话断开都不会影响它；
+    /// 失败时按「先回滚文件和注册表，再拉起服务」处理，尽量减少失联风险。
+    /// </summary>
+    private const string RepairScript = """
+        $ErrorActionPreference = 'Stop'
+
+        $manifestPath = $args[0]
+        $m = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+
+        function Write-Log([string]$Message) {
+            $line = "{0} {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+            Add-Content -LiteralPath $m.LogPath -Value $line -Encoding UTF8
+        }
+
+        function Get-TermServiceState {
+            $service = Get-Service -Name TermService -ErrorAction SilentlyContinue
+            if (-not $service) { return 'MISSING' }
+            return [string]$service.Status
+        }
+
+        function Wait-TermServiceState([string]$Wanted, [int]$Seconds) {
+            for ($i = 0; $i -lt $Seconds; $i++) {
+                if ((Get-TermServiceState) -eq $Wanted) { return $true }
+                Start-Sleep -Seconds 1
+            }
+            return $false
+        }
+
+        function Stop-TermService {
+            if ((Get-TermServiceState) -eq 'Stopped') { return $true }
+            # -Force 会一并停掉依赖服务（UmRdpService），否则 SCM 可能拒绝停止。
+            Stop-Service -Name TermService -Force -ErrorAction SilentlyContinue
+            return (Wait-TermServiceState 'Stopped' 40)
+        }
+
+        function Start-TermService {
+            Start-Service -Name TermService -ErrorAction SilentlyContinue
+            if (-not (Wait-TermServiceState 'Running' 40)) { return $false }
+
+            # 依赖服务不会随 TermService 自动启动，补一次；不存在则忽略。
+            Start-Service -Name UmRdpService -ErrorAction SilentlyContinue
+            return $true
+        }
+
+        function Backup-Registry {
+            & reg.exe export 'HKLM\SYSTEM\CurrentControlSet\Services\TermService' $m.RegBackupPath /y | Out-Null
+            & reg.exe export 'HKLM\SYSTEM\CurrentControlSet\Services\TermService\Parameters' $m.ParamsBackupPath /y | Out-Null
+        }
+
+        function Restore-Registry {
+            # 优先恢复「写入修复之前」导出的旧值；没有就用本次任务开始时导出的快照。
+            $reg = if ($m.RestoreRegBackupPath -and (Test-Path -LiteralPath $m.RestoreRegBackupPath)) { $m.RestoreRegBackupPath } else { $m.RegBackupPath }
+            $params = if ($m.RestoreParamsBackupPath -and (Test-Path -LiteralPath $m.RestoreParamsBackupPath)) { $m.RestoreParamsBackupPath } else { $m.ParamsBackupPath }
+            if (Test-Path -LiteralPath $reg) { & reg.exe import $reg | Out-Null }
+            if (Test-Path -LiteralPath $params) { & reg.exe import $params | Out-Null }
+        }
+
+        function Remove-PendingMarker {
+            if ($m.PendingMarkerPath -and (Test-Path -LiteralPath $m.PendingMarkerPath)) {
+                Remove-Item -LiteralPath $m.PendingMarkerPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        function Write-Result([string]$Text) {
+            Set-Content -LiteralPath $m.ResultPath -Value $Text -Encoding UTF8
+        }
+
+        Write-Log ("begin mode={0} task={1}" -f $m.Mode, $m.TaskName)
+
+        # 计划任务如果没删掉（例如上次脚本被强制结束），不要在每次开机重复停/启服务。
+        if (Test-Path -LiteralPath $m.ResultPath) {
+            Write-Log 'result already exists; skip'
+            & schtasks.exe /Delete /TN $m.TaskName /F | Out-Null
+            return
+        }
+
+        try {
+            Backup-Registry
+
+            if (-not (Stop-TermService)) { throw 'TermService did not stop' }
+
+            if ($m.Mode -eq 'reboot' -and $m.RepairTermsrv) {
+                $restored = $false
+                if (Test-Path -LiteralPath $m.TermsrvPath) {
+                    Copy-Item -LiteralPath $m.TermsrvPath -Destination $m.SafetyDllPath -Force
+                }
+
+                foreach ($candidate in @($m.BackupCandidates)) {
+                    if (-not $candidate -or -not (Test-Path -LiteralPath $candidate)) { continue }
+                    Write-Log "try backup $candidate"
+                    Copy-Item -LiteralPath $candidate -Destination $m.TermsrvPath -Force
+                    $verify = & sfc.exe "/verifyfile=$($m.TermsrvPath)" 2>&1 | Out-String
+                    if ($LASTEXITCODE -eq 0) {
+                        Write-Log 'backup verified'
+                        $restored = $true
+                        break
+                    }
+
+                    Write-Log "backup verify failed: $verify"
+                    if (Test-Path -LiteralPath $m.SafetyDllPath) {
+                        Copy-Item -LiteralPath $m.SafetyDllPath -Destination $m.TermsrvPath -Force
+                    }
+                }
+
+                if (-not $restored) {
+                    Write-Log 'run sfc /scanfile'
+                    $scan = & sfc.exe "/scanfile=$($m.TermsrvPath)" 2>&1 | Out-String
+                    if ($LASTEXITCODE -eq 0) {
+                        Write-Log 'scanfile ok'
+                        $restored = $true
+                    } else {
+                        Write-Log "scanfile failed: $scan"
+                        if (Test-Path -LiteralPath $m.SafetyDllPath) {
+                            Copy-Item -LiteralPath $m.SafetyDllPath -Destination $m.TermsrvPath -Force
+                        }
+                    }
+                }
+
+                if (-not $restored) { throw 'termsrv.dll repair failed' }
+            }
+
+            if (Start-TermService) {
+                Write-Log 'TermService running'
+                Remove-PendingMarker
+                Write-Result 'SUCCESS'
+            } else {
+                throw 'TermService did not start'
+            }
+        } catch {
+            Write-Log ("failure: {0}" -f $_.Exception.Message)
+
+            if ($m.Mode -eq 'reboot' -and $m.RepairTermsrv -and (Test-Path -LiteralPath $m.SafetyDllPath)) {
+                Copy-Item -LiteralPath $m.SafetyDllPath -Destination $m.TermsrvPath -Force -ErrorAction SilentlyContinue
+            }
+
+            Restore-Registry
+            $started = Start-TermService
+            Write-Log ("rollback started={0}" -f $started)
+            Remove-PendingMarker
+            Write-Result ("ROLLBACK started=$started")
+        } finally {
+            & schtasks.exe /Delete /TN $m.TaskName /F | Out-Null
+        }
+        """;
+}
+
+/// <summary>
+/// 待重启修复的现场：写入前导出的旧注册表备份。
+/// </summary>
+internal sealed record PendingRestartState(
+    string CreatedAt,
+    string? RegBackupPath,
+    string? ParamsBackupPath)
+{
+    internal static PendingRestartState? TryRead()
+    {
+        try
+        {
+            var path = RepairRestartPaths.PendingMarker;
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<PendingRestartState>(File.ReadAllText(path));
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or JsonException)
+        {
+            AppLog.Warn("读取待重启标记失败。", exception);
+            return null;
+        }
+    }
+}
+
+/// <summary>
+/// 修复任务与主程序共享的路径。
+/// </summary>
+internal static class RepairRestartPaths
+{
+    internal static string Root => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "DesktopTwin",
+        "repair");
+
+    internal static string PendingMarker => Path.Combine(Root, "pending-restart.flag");
+
+    /// <summary>先备份、后写入；确认需要重启时才提升为 <see cref="PendingMarker"/>。</summary>
+    internal static string PendingCandidate => Path.Combine(Root, "pending-restart.candidate");
+
+    internal static string EnsureRoot()
+    {
+        Directory.CreateDirectory(Root);
+        return Root;
+    }
+}
