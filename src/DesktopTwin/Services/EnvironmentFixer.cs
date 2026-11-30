@@ -57,6 +57,7 @@ public static partial class EnvironmentFixer
                 root,
                 "pending-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
             Directory.CreateDirectory(directory);
+            RepairRestartPaths.Harden(directory);
 
             var regBackup = Path.Combine(directory, "TermService.reg");
             var paramsBackup = Path.Combine(directory, "TermService.Parameters.reg");

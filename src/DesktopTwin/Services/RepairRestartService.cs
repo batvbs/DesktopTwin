@@ -539,45 +539,8 @@ internal static class RepairRestartPaths
     {
         try
         {
-            if (!File.Exists(path))
-            {
-                return false;
-            }
-
-            var security = new FileInfo(path).GetAccessControl();
-            var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-            if (!IsTrustedSid(owner))
-            {
-                return false;
-            }
-
-            const FileSystemRights dangerous = FileSystemRights.Write
-                                                | FileSystemRights.Delete
-                                                | FileSystemRights.ChangePermissions
-                                                | FileSystemRights.TakeOwnership;
-
-            foreach (FileSystemAccessRule rule in security.GetAccessRules(
-                         includeExplicit: true,
-                         includeInherited: true,
-                         targetType: typeof(SecurityIdentifier)))
-            {
-                if (rule.AccessControlType != AccessControlType.Allow)
-                {
-                    continue;
-                }
-
-                if (rule.IdentityReference is SecurityIdentifier sid && IsTrustedSid(sid))
-                {
-                    continue;
-                }
-
-                if ((rule.FileSystemRights & dangerous) != 0)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            return File.Exists(path)
+                   && HasTrustedSecurity(new FileInfo(path).GetAccessControl());
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
@@ -587,6 +550,62 @@ internal static class RepairRestartPaths
             AppLog.Warn($"检查修复文件权限失败：{path}", exception);
             return false;
         }
+    }
+
+    internal static bool IsTrustedDirectory(string path)
+    {
+        try
+        {
+            var info = new DirectoryInfo(path);
+            return info.Exists
+                   && (info.Attributes & FileAttributes.ReparsePoint) == 0
+                   && HasTrustedSecurity(info.GetAccessControl());
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or PlatformNotSupportedException
+                                              or PrivilegeNotHeldException)
+        {
+            AppLog.Warn($"检查修复目录权限失败：{path}", exception);
+            return false;
+        }
+    }
+
+    private static bool HasTrustedSecurity(FileSystemSecurity security)
+    {
+        var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (!IsTrustedSid(owner))
+        {
+            return false;
+        }
+
+        const FileSystemRights dangerous = FileSystemRights.Write
+                                            | FileSystemRights.Delete
+                                            | FileSystemRights.ChangePermissions
+                                            | FileSystemRights.TakeOwnership;
+
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(
+                     includeExplicit: true,
+                     includeInherited: true,
+                     targetType: typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType != AccessControlType.Allow)
+            {
+                continue;
+            }
+
+            if (rule.IdentityReference is SecurityIdentifier sid && IsTrustedSid(sid))
+            {
+                continue;
+            }
+
+            if ((rule.FileSystemRights & dangerous) != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static string? TrustedPath(string? path)
@@ -608,11 +627,38 @@ internal static class RepairRestartPaths
             return null;
         }
 
-        var root = Root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)
-               && IsTrustedFile(fullPath)
-            ? fullPath
-            : null;
+        var root = Root.TrimEnd(Path.DirectorySeparatorChar);
+        if (!fullPath.StartsWith(
+                root + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (!IsTrustedFile(fullPath))
+        {
+            return null;
+        }
+
+        // 文件可信还不够：SYSTEM 任务稍后会按路径重新打开它，
+        // 从上到 repair 根目录的每一层都必须不可被普通用户替换。
+        var directory = Path.GetDirectoryName(fullPath);
+        while (!string.IsNullOrEmpty(directory))
+        {
+            if (!IsTrustedDirectory(directory))
+            {
+                return null;
+            }
+
+            if (string.Equals(directory, root, StringComparison.OrdinalIgnoreCase))
+            {
+                return fullPath;
+            }
+
+            directory = Path.GetDirectoryName(directory);
+        }
+
+        return null;
     }
 
     private static bool IsTrustedSid(SecurityIdentifier? sid)
