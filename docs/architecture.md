@@ -38,7 +38,7 @@ Interop                 ChildSessionNativeMethods  wtsapi32 / user32
 StartAsync
   ├─ RefreshEnvironmentCheck()        只读预检，结论缓存给界面与失败诊断
   ├─ EnsureChildSessionsEnabled()     WTSIsChildSessionsEnabled → WTSEnableChildSessions(true)
-  ├─ PrepareStartupIsolationAsync()   按日志隔离启动项，见「启动项隔离」
+  ├─ PrepareStartupIsolationAsync()  按日志隔离启动项（默认关闭），见「启动项隔离」
   └─ ConnectCore()
        ├─ TryGetChildSessionId()      已有会话就复用，不重复创建
        ├─ 创建并显示窗口
@@ -72,8 +72,9 @@ LaunchProgramCoreAsync
 ### 3. 启动项隔离
 
 分身会话用同一个账户登录，Windows 会把这个账户的开机自启动项在子会话里再跑一遍；
-单实例程序还会把窗口交回主桌面，看起来就是「主桌面又冒出来一个窗口」。连接前因此
-先隔离启动入口，同时保留可见的标准 Explorer 桌面：
+单实例程序还会把窗口交回主桌面，看起来就是「主桌面又冒出来一个窗口」。这个流程默认不启用
+（用户让启动项照常在分身里运行）；只有在设置里关掉「允许开机自启动项在分身里运行」后，
+连接前才会先隔离启动入口，同时保留可见的标准 Explorer 桌面：
 
 ```
 PrepareStartupIsolationAsync(startupAppsEnabled)

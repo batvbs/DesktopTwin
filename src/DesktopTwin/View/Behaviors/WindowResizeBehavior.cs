@@ -64,6 +64,16 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             new PropertyMetadata(false));
 
     /// <summary>
+    /// 暂停记录窗口位置。全屏时窗口会被挪到显示器原点，那个坐标不是用户摆的位置。
+    /// </summary>
+    public static readonly DependencyProperty PauseSavingProperty =
+        DependencyProperty.Register(
+            nameof(PauseSaving),
+            typeof(bool),
+            typeof(WindowResizeBehavior),
+            new PropertyMetadata(false));
+
+    /// <summary>
     /// 普通窗口模式下的记忆位置。
     /// </summary>
     public static readonly DependencyProperty NormalWindowPositionProperty =
@@ -120,6 +130,12 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
     {
         get => (bool)GetValue(IsSmallWindowModeProperty);
         set => SetValue(IsSmallWindowModeProperty, value);
+    }
+
+    public bool PauseSaving
+    {
+        get => (bool)GetValue(PauseSavingProperty);
+        set => SetValue(PauseSavingProperty, value);
     }
 
     /// <summary>
@@ -344,7 +360,8 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
 
     private void SaveWindowPosition(bool isSmallWindowMode)
     {
-        if (_isApplyingPlacement ||
+        if (PauseSaving ||
+            _isApplyingPlacement ||
             _window?.WindowState != WindowState.Normal ||
             !TryGetWindowBounds(out var bounds))
         {

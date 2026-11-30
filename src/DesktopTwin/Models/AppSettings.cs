@@ -11,7 +11,7 @@ public sealed class AppSettings
     /// <summary>
     /// 当前设置文件的结构版本。新增需要迁移的默认值变更时递增。
     /// </summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 
     /// <summary>
     /// 设置文件写入时的结构版本。旧文件里没有这一项，反序列化后为 0。
@@ -138,11 +138,12 @@ public sealed class SessionSettings
     /// <summary>
     /// 是否允许开机自启动项在分身会话里运行。
     ///
-    /// 默认关闭：分身在同一个账户下登录，Windows 会把用户和公共启动项在子会话里再跑一遍；
+    /// 默认开启：分身在同一个账户下登录，Windows 会把用户和公共启动项在子会话里再跑一遍；
     /// 单实例程序还会通过协议 / IPC 把窗口拉回主桌面，用户看到的就是「主桌面又冒出来一堆」。
-    /// 关掉之后连接前临时禁用、断开时按原样恢复（见 <c>StartupSnoozeService</c>）。
+    /// 需要隔离时把这一项关掉：连接前临时禁用、断开时按原样恢复（见 <c>StartupSnoozeService</c>）。
+    /// 启动项隔离属于新功能，默认不启用，避免升级后行为悄然变化。
     /// </summary>
-    public bool StartupAppsEnabled { get; set; }
+    public bool StartupAppsEnabled { get; set; } = true;
 }
 
 /// <summary>
@@ -239,6 +240,14 @@ public sealed class AutomationSettings
     public string UuViewSwitchHotkey { get; set; } = "Ctrl+Alt+U";
 
     /// <summary>
+    /// 是否启用 UU 视角锁定：定时检查串流端是否还在记录的会话里，跑掉了就自动切回。
+    ///
+    /// 与「UU 视角切换」相互独立。只开锁定时不注册热键、不安装分身内代理，
+    /// 记录值固定为电脑主机。
+    /// </summary>
+    public bool UuViewLockEnabled { get; set; }
+
+    /// <summary>
     /// 是否启用分身自动登录。默认开启：没存密码时只尝试 RDP 记住的上一次凭据，
     /// 失败或没有就退回手动输入，不会静默改变任何东西。
     /// </summary>
@@ -249,27 +258,6 @@ public sealed class AutomationSettings
     /// </summary>
     public string? AutoLoginUserName { get; set; }
 
-    /// <summary>
-    /// 各账户的自动登录密码：键是用户名（不区分大小写），值是 DPAPI 加密后的 Base64。
-    ///
-    /// 为什么是字典而不是单个密码：本机的「桌面分身」可以换不同账户登录
-    /// （例如主号挂游戏、小号跑脚本）。每个账户的密码都要单独存一份，
-    /// 连接时按「当前要登录的账户」取对应那一份——否则换账户后要么登录失败，
-    /// 要么被迫把上一个账户的密码覆盖掉。
-    ///
-    /// DPAPI 是 CurrentUser 作用域：这份数据只有当前 Windows 账户能解开，
-    /// 拷到别的机器或别的账户下都无效。
-    /// </summary>
-    public Dictionary<string, string> AutoLoginPasswords { get; set; } =
-        new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// 仅用于把 0.2.3 测试版的「单账户密码」搬到 <see cref="AutoLoginPasswords"/>。
-    ///
-    /// 读出来就立刻迁移并清空，之后不再写。测试版用户升级时不必重新输入一次密码。
-    /// </summary>
-    [System.Text.Json.Serialization.JsonPropertyName("AutoLoginPassword")]
-    public string? LegacyAutoLoginPassword { get; set; }
 }
 
 /// <summary>

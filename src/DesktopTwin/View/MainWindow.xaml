@@ -1,4 +1,5 @@
 <ui:FluentWindow x:Class="DesktopTwin.View.MainWindow"
+                 x:Name="RootWindow"
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
@@ -252,15 +253,23 @@
                                     <ui:MenuItem Command="{Binding ShowTaskViewCommand}"
                                                  Header="{loc:Loc Menu.SendWinTab}" />
                                     <Separator />
+                                    <ui:MenuItem Command="{Binding ToggleUuViewLockCommand}"
+                                                 Header="{loc:Loc Menu.UuViewLock}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding UuViewLockEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.UuViewLock.ToolTip}" />
                                     <ui:MenuItem Command="{Binding ToggleUuViewSwitchCommand}"
                                                  Header="{Binding UuViewSwitchMenuHeader}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding UuViewSwitchEnabled, Mode=OneWay}"
                                                  ToolTip="{loc:Loc Menu.UuSwitch.ToolTip}" />
+                                    <!-- 快捷键与手动切换只在「视角切换」开启时有意义；只开锁定时不显示。 -->
                                     <ui:MenuItem Command="{Binding ConfigureUuHotkeyCommand}"
-                                                 Header="{Binding UuHotkeyText, StringFormat={loc:Loc Menu.UuHotkey}}" />
+                                                 Header="{Binding UuHotkeyText, StringFormat={loc:Loc Menu.UuHotkey}}"
+                                                 Visibility="{Binding UuViewSwitchEnabled, Converter={StaticResource BooleanToVisibilityConverter}}" />
                                     <ui:MenuItem Command="{Binding TriggerUuViewSwitchCommand}"
-                                                 Header="{loc:Loc Menu.UuTrigger}" />
+                                                 Header="{loc:Loc Menu.UuTrigger}"
+                                                 Visibility="{Binding UuViewSwitchEnabled, Converter={StaticResource BooleanToVisibilityConverter}}" />
                                     <ui:MenuItem Command="{Binding RepairUuStreamingCommand}"
                                                  Header="{loc:Loc Menu.UuRepair}"
                                                  ToolTip="{loc:Loc Menu.UuRepair.ToolTip}" />
@@ -351,6 +360,7 @@
                                Background="Transparent"
                                BorderBrush="Transparent"
                                Command="{Binding ToggleTopmostCommand}"
+                               behaviors:ResponsiveTitleBarBehavior.MutuallyExclusiveGroup="Topmost"
                                CornerRadius="0"
                                Icon="{ui:SymbolIcon PinOff24}"
                                ToolTip="{Binding TopmostButtonToolTip}"
@@ -360,6 +370,7 @@
                                Background="Transparent"
                                BorderBrush="Transparent"
                                Command="{Binding ToggleTopmostCommand}"
+                               behaviors:ResponsiveTitleBarBehavior.MutuallyExclusiveGroup="Topmost"
                                CornerRadius="0"
                                Icon="{ui:SymbolIcon Pin24}"
                                ToolTip="{Binding TopmostButtonToolTip}"
@@ -402,6 +413,7 @@
               Background="Black">
             <b:Interaction.Behaviors>
                 <behaviors:WindowResizeBehavior AspectRatio="1.7777777777777777"
+                                               PauseSaving="{Binding IsFullscreen, ElementName=RootWindow}"
                                                IsSmallWindowMode="{Binding IsSmallWindowMode}"
                                                NormalWindowPosition="{Binding NormalWindowPosition, Mode=TwoWay}"
                                                ResizeRequest="{Binding SmallWindowResizeRequest}"

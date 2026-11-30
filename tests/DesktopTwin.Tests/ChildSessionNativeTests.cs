@@ -131,27 +131,6 @@ public sealed class ChildSessionNativeTests
             currentGeneration: 5));
     }
 
-    [Fact]
-    public void 新启动已接手时旧启动失败不得恢复启动项()
-    {
-        Assert.True(ChildSessionService.ShouldTreatStartAsSuperseded(
-            startGeneration: 4,
-            activeStartGeneration: 5,
-            activeStartOperationExists: true));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void 同一代际的启动不得误判为被新启动取代(
-        bool activeStartOperationExists)
-    {
-        Assert.False(ChildSessionService.ShouldTreatStartAsSuperseded(
-            startGeneration: 5,
-            activeStartGeneration: 5,
-            activeStartOperationExists));
-    }
-
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]

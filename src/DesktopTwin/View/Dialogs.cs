@@ -12,6 +12,14 @@ using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace DesktopTwin.View;
 
+/// <summary>三选一对话框的结果。</summary>
+internal enum DialogChoice
+{
+    Cancel,
+    Primary,
+    Secondary
+}
+
 /// <summary>
 /// 统一的对话框入口。
 ///
@@ -76,6 +84,73 @@ internal static class Dialogs
 
         // 用户直接点右上角关闭时按「取消」处理。
         window.Closed += (_, _) => completion.TrySetResult(false);
+
+        Show(window);
+        return completion.Task;
+    }
+
+    /// <summary>
+    /// 三选一：主操作、次操作、取消。
+    ///
+    /// 用于「重启服务 / 重启电脑」这种两个都算继续、但风险不同的场景。
+    /// </summary>
+    internal static Task<DialogChoice> ChooseAsync(
+        string message,
+        string title,
+        string primaryText,
+        string secondaryText,
+        string? cancelText = null)
+    {
+        cancelText ??= Locale.Get("Common.Cancel");
+
+        var completion = new TaskCompletionSource<DialogChoice>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var primary = new Wpf.Ui.Controls.Button
+        {
+            Content = primaryText,
+            Appearance = ControlAppearance.Primary,
+            MinWidth = 132
+        };
+
+        var secondary = new Wpf.Ui.Controls.Button
+        {
+            Content = secondaryText,
+            Appearance = ControlAppearance.Danger,
+            MinWidth = 132,
+            Margin = new Thickness(8, 0, 0, 0)
+        };
+
+        var cancel = new Wpf.Ui.Controls.Button
+        {
+            Content = cancelText,
+            MinWidth = 84,
+            Margin = new Thickness(0, 0, 8, 0),
+            IsCancel = true
+        };
+
+        var window = CreateWindow(title, 540);
+        window.Content = BuildLayout(message, cancel, secondary, primary);
+
+        primary.Click += (_, _) =>
+        {
+            completion.TrySetResult(DialogChoice.Primary);
+            window.Close();
+        };
+
+        secondary.Click += (_, _) =>
+        {
+            completion.TrySetResult(DialogChoice.Secondary);
+            window.Close();
+        };
+
+        cancel.Click += (_, _) =>
+        {
+            completion.TrySetResult(DialogChoice.Cancel);
+            window.Close();
+        };
+
+        window.Closed += (_, _) => completion.TrySetResult(DialogChoice.Cancel);
 
         Show(window);
         return completion.Task;

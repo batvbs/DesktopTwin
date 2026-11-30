@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security;
 using System.Text;
+using System.Text.RegularExpressions;
 using DesktopTwin.Interop;
 using DesktopTwin.Localization;
 using Microsoft.Win32;
@@ -166,12 +167,13 @@ public static partial class ChildSessionEnvironmentCheck
             }
 
             var imagePath = serviceKey.GetValue("ImagePath") as string;
-            if (!string.IsNullOrWhiteSpace(imagePath) && !LooksLikeSvchostNetworkService(imagePath))
+            if (!string.IsNullOrWhiteSpace(imagePath)
+                && !IsAcceptableTermServiceImagePath(imagePath, IsServerSku()))
             {
                 deviations.Add(new ServiceKeyDeviation(
                     "ImagePath",
                     imagePath,
-                    @"%SystemRoot%\System32\svchost.exe -k NetworkService"));
+                    GetDefaultTermServiceImagePath()));
             }
 
             var objectName = serviceKey.GetValue("ObjectName") as string;
@@ -193,10 +195,13 @@ public static partial class ChildSessionEnvironmentCheck
                         string.Join(",", dependencies),
                         "RPCSS"));
                 }
-                else if (HasServiceKey(baseKey, "StateRepository")
+                else if (!IsServerSku()
+                         && HasServiceKey(baseKey, "StateRepository")
                          && !Contains(dependencies, "StateRepository"))
                 {
                     // Win11 的 TermService 依赖 StateRepository；整键覆盖的 .reg 会把它冲掉。
+                    // Server 2022 虽然也存在 StateRepository 服务键，但 TermService 默认
+                    // 只依赖 RPCSS，不能拿客户端的依赖列表去要求 Server。
                     deviations.Add(new ServiceKeyDeviation(
                         "DependOnService",
                         string.Join(",", dependencies),
@@ -1158,16 +1163,41 @@ public static partial class ChildSessionEnvironmentCheck
         return false;
     }
 
-    private static bool LooksLikeSvchostNetworkService(string imagePath)
+    /// <summary>
+    /// ImagePath 是否指向 svchost 的合法服务组。
+    ///
+    /// 客户端 TermService 默认是 <c>-k NetworkService</c>；Windows Server 默认是
+    /// <c>-k termsvcs</c>（TermService 与 UmRdpService 共用）。两者都是系统默认值，
+    /// 不能只认客户端那一个，否则会把正常的 Server 误判成被 RDP 破解工具改坏。
+    ///
+    /// 路径写法有两种都是合法的：<c>%SystemRoot%\System32\svchost.exe</c>（环境变量）
+    /// 与 <c>C:\Windows\System32\svchost.exe</c>（全路径）。这里先展开环境变量再比较，
+    /// 两者得到的结论一致。
+    /// </summary>
+    internal static bool IsAcceptableTermServiceImagePath(string imagePath, bool serverSku)
     {
         var expanded = Environment.ExpandEnvironmentVariables(imagePath);
-        if (expanded.IndexOf("svchost.exe", StringComparison.OrdinalIgnoreCase) < 0)
+
+        // 可执行文件必须就是系统目录下的 svchost.exe；C:\evil\svchost.exe 同名但不合法。
+        var match = Regex.Match(
+            expanded,
+            @"^\s*""?(?<exe>[^""]+?)""?\s+-k\s+(?<group>\S+)",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
         {
             return false;
         }
 
-        return expanded.IndexOf("-k", StringComparison.OrdinalIgnoreCase) >= 0
-               && expanded.IndexOf("NetworkService", StringComparison.OrdinalIgnoreCase) >= 0;
+        var expectedExe = Path.Combine(Environment.SystemDirectory, "svchost.exe");
+        if (!string.Equals(match.Groups["exe"].Value, expectedExe, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // -k 后面的参数是服务组名，必须整体比较；不能用子串，否则 termsvcs-broken 也会通过。
+        var serviceGroup = match.Groups["group"].Value;
+        return string.Equals(serviceGroup, "NetworkService", StringComparison.OrdinalIgnoreCase)
+               || (serverSku && string.Equals(serviceGroup, "termsvcs", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool Contains(string[] values, string expected)

@@ -1637,6 +1637,30 @@ internal sealed class SessionAgentService : IDisposable
             return true;
         }
 
+        // 完全卸载时结束本安装拉起的 agent：它占着全局热键，按下还会弹「正在切换视角」
+        // 提示，而此时主程序已经忽略了它的请求——留着只会让用户以为功能坏了。
+        // 只按可执行文件全路径比对，别的用户装的同名进程即使落在同号会话里也不能动。
+        var agentProcessName = Path.GetFileNameWithoutExtension(AgentFileName);
+        foreach (var process in Process.GetProcessesByName(agentProcessName))
+        {
+            try
+            {
+                var imagePath = process.MainModule?.FileName;
+                if (!string.Equals(imagePath, AgentPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                process.Kill();
+                process.WaitForExit(3000);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                                                  or SystemException)
+            {
+                AppLog.Warn("结束分身端 agent 进程失败。", exception);
+            }
+        }
+
         if (_manageLegacyDefaultInstallation)
         {
             if (!_startupRegistration.TryDeleteLogonTask(out var taskError))

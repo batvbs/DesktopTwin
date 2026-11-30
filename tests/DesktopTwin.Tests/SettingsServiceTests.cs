@@ -50,17 +50,11 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Empty(settings.Mcp.AccessToken);
         Assert.Empty(settings.Mcp.PipeName);
 
-        // 密码表默认是空的，且按键不区分大小写（多账户各存一份）
-        Assert.Empty(settings.Automation.AutoLoginPasswords);
-        settings.Automation.AutoLoginPasswords["SomeUser"] = "x";
-        Assert.True(settings.Automation.AutoLoginPasswords.ContainsKey("someuser"));
-
         // 全屏顶栏默认不固定：只在鼠标到顶端时出现
         Assert.False(settings.Window.FullscreenBarPinned);
 
-        // 开机自启动项默认不在分身里跑：分身在同一个账户下登录，启动项会跟着再跑一遍，
-        // 单实例程序还会把窗口拉回主桌面
-        Assert.False(settings.Session.StartupAppsEnabled);
+        // 开机自启动项隔离默认不启用：允许启动项照常在分身里运行，避免升级后行为悄然变化
+        Assert.True(settings.Session.StartupAppsEnabled);
         Assert.False(settings.Session.Topmost);
     }
 
@@ -125,6 +119,23 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void 旧设置升级后启动项隔离默认不启用()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 1,
+              "Session": { "StartupAppsEnabled": false }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        Assert.True(service.Current.Session.StartupAppsEnabled);
+    }
+
+    [Fact]
     public void 设置文件损坏时回退到默认值()
     {
         File.WriteAllText(Path.Combine(_directory, "settings.json"), "{ 这不是合法 JSON");
@@ -151,28 +162,6 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public void 自动登录密码表按账户分别保存且不区分大小写()
-    {
-        using (var writer = new SettingsService(_directory))
-        {
-            writer.Current.Automation.AutoLoginPasswords["batvb"] = "enc-1";
-            writer.Current.Automation.AutoLoginPasswords["OtherUser"] = "enc-2";
-            writer.Flush();
-        }
-
-        using var reader = new SettingsService(_directory);
-        var passwords = reader.Current.Automation.AutoLoginPasswords;
-
-        // 两个账户各存一份，互不覆盖
-        Assert.Equal(2, passwords.Count);
-
-        // 从文件读回来后仍然是忽略大小写的字典（反序列化会重建字典，比较器要补回来）
-        Assert.True(passwords.ContainsKey("BATVB"));
-        Assert.True(passwords.ContainsKey("otheruser"));
-        Assert.Equal("enc-2", passwords["OTHERUSER"]);
-    }
-
-    [Fact]
     public void 提权自动启动的授权与目标程序绑定()
     {
         var path = @"C:\Games\game.exe";
@@ -188,38 +177,6 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.False(ElevatedLaunchConsent.IsValid(consent, @"C:\Games\other.exe", "--windowed"));
         Assert.False(ElevatedLaunchConsent.IsValid(consent, path, "--fullscreen"));
         Assert.False(ElevatedLaunchConsent.IsValid(null, path, "--windowed"));
-    }
-
-    [Fact]
-    public void 旧版单账户密码会迁移到多账户表()
-    {
-        // 模拟 0.2.3 测试版写下的设置：只有一个 AutoLoginPassword 字段
-        File.WriteAllText(
-            Path.Combine(_directory, "settings.json"),
-            """
-            {
-              "SettingsVersion": 1,
-              "Automation": {
-                "AutoLoginEnabled": true,
-                "AutoLoginPassword": "enc-legacy"
-              }
-            }
-            """);
-
-        using var service = new SettingsService(_directory);
-        var passwords = service.Current.Automation.AutoLoginPasswords;
-
-        // 迁移到「当前账户」名下，值保持不变（仍是 DPAPI 密文）
-        Assert.Single(passwords);
-        Assert.True(passwords.TryGetValue(Environment.UserName, out var migrated));
-        Assert.Equal("enc-legacy", migrated);
-
-        // 旧字段清空，不再写回
-        Assert.Null(service.Current.Automation.LegacyAutoLoginPassword);
-        service.Flush();
-
-        var json = File.ReadAllText(Path.Combine(_directory, "settings.json"));
-        Assert.DoesNotContain("enc-legacy\",\n    \"AutoLoginPassword", json);
     }
 
     public void Dispose()

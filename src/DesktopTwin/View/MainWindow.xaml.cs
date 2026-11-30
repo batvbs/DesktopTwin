@@ -101,9 +101,48 @@ public partial class MainWindow : FluentWindow
     private HwndSource? _windowSource;
 
     /// <summary>
+    /// 是否处于全屏。供 WindowResizeBehavior 暂停记录窗口位置。
+    /// </summary>
+    public static readonly DependencyProperty IsFullscreenProperty =
+        DependencyProperty.Register(
+            nameof(IsFullscreen),
+            typeof(bool),
+            typeof(MainWindow),
+            new PropertyMetadata(false));
+
+    public bool IsFullscreen
+    {
+        get => (bool)GetValue(IsFullscreenProperty);
+        private set => SetValue(IsFullscreenProperty, value);
+    }
+
+    /// <summary>
     /// 承载 RDP ActiveX 的宿主控件。
     /// </summary>
-    internal RdpActiveXHost RdpHost { get; } = new();
+    internal RdpActiveXHost RdpHost { get; private set; } = new();
+
+    /// <summary>
+    /// 重建 RDP ActiveX 控件。用于控件内部状态卡死、重连多次仍失败的情况。
+    /// 只替换控件，不重建主窗口。
+    /// </summary>
+    internal void RecreateRdpHost()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(RecreateRdpHost);
+            return;
+        }
+
+        // 先构造新控件：构造失败时旧控件还挂在窗口上，下一次启动仍能继续用，
+        // 不会留下「RdpHost 指向已释放实例、Child 为空」的死状态。
+        var replacement = new RdpActiveXHost();
+
+        var old = RdpHost;
+        RdpFormsHost.Child = null;
+        old.Dispose();
+        RdpHost = replacement;
+        RdpFormsHost.Child = RdpHost;
+    }
 
     /// <summary>
     /// 是否允许直接关闭窗口（应用退出或服务主动关闭时为 true）。
@@ -421,6 +460,7 @@ public partial class MainWindow : FluentWindow
         _smartSizingBeforeFullscreen = _settings.Current.Session.SmartSizing;
 
         _isFullscreen = true;
+        IsFullscreen = true;
 
         _suppressStateChange = true;
         try
@@ -535,6 +575,7 @@ public partial class MainWindow : FluentWindow
         }
 
         _childSessionService.SetSmartSizing(_smartSizingBeforeFullscreen, persist: false);
+        IsFullscreen = false;
     }
 
     /// <summary>
@@ -586,6 +627,36 @@ public partial class MainWindow : FluentWindow
     }
 
     /// <summary>
+    /// 重建 RDP 控件后重新应用当前全屏缩放规则。
+    ///
+    /// AttachRdpHost 会按持久设置恢复 SmartSizing，而全屏时这里可能被临时改成别的值；
+    /// 不重算的话，重建后会退回 1:1，画面显示不全。
+    /// </summary>
+    internal void ReapplyFullscreenScaling()
+    {
+        if (!_isFullscreen)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(ReapplyFullscreenScaling);
+            return;
+        }
+
+        if (!WindowNativeMethods.TryGetMonitorRect(new WindowInteropHelper(this).Handle, out var monitor))
+        {
+            return;
+        }
+
+        UpdateFullscreenScaling(
+            monitor.Right - monitor.Left,
+            monitor.Bottom - monitor.Top,
+            notifyResolutionMismatch: false);
+    }
+
+    /// <summary>
     /// 全屏时决定缩放模式与黑边，三条规则按顺序判定：
     ///
     /// 1. 屏幕正好等于分身分辨率 → 1:1 铺满，两项设置都不看；
@@ -595,7 +666,10 @@ public partial class MainWindow : FluentWindow
     /// 都只改运行时行为，不写设置，退出全屏时还原用户原本的选择。
     /// 这里用传进来的显示器尺寸算，不读窗口的 Width/Height——调用方是先定缩放再改窗口尺寸的。
     /// </summary>
-    private void UpdateFullscreenScaling(int monitorWidth, int monitorHeight)
+    private void UpdateFullscreenScaling(
+        int monitorWidth,
+        int monitorHeight,
+        bool notifyResolutionMismatch = true)
     {
         if (monitorWidth <= 0 || monitorHeight <= 0)
         {
@@ -640,7 +714,11 @@ public partial class MainWindow : FluentWindow
 
         // 只有真的退到自适应缩放时才提示模糊——这是唯一会让人察觉画面变差的场景。
         // 提示走 Popup（独立窗口），所以画在外层桌面、浮在分身画面之上，不会被 RDP 画面盖住。
-        NotifyResolutionMismatch();
+        // 重建控件后的重算不再重复弹提示。
+        if (notifyResolutionMismatch)
+        {
+            NotifyResolutionMismatch();
+        }
     }
 
     /// <summary>

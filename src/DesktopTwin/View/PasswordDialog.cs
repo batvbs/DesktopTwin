@@ -16,7 +16,7 @@ namespace DesktopTwin.View;
 /// 输入 Windows 登录密码的对话框。
 ///
 /// 用 <see cref="PasswordBox"/> 而不是普通输入框：至少不会在录屏、截图、输入法候选里露出来。
-/// 密码本身不在这里落盘，交给调用方用 DPAPI 加密后写进设置。
+/// 密码本身不在这里落盘，交给调用方写入 Windows 凭据管理器。
 ///
 /// 非模态：打开时分身窗口仍可操作（见 <see cref="Dialogs"/>）。
 /// </summary>

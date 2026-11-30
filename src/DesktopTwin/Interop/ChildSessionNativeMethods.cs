@@ -28,6 +28,15 @@ internal static class ChildSessionNativeMethods
         @"SYSTEM\CurrentControlSet\Services\TermService\Parameters";
     private const string RdpWrapperLibraryName = "rdpwrap.dll";
     private const uint NoChildSessionId = uint.MaxValue;
+
+    /// <summary>WTS_INFO_CLASS.WTSConnectState。</summary>
+    private const int WtsConnectState = 8;
+
+    /// <summary>WTS_CONNECTSTATE_CLASS.WTSActive。</summary>
+    private const int WtsActive = 0;
+
+    /// <summary>WTS_INFO_CLASS.WTSUserName。</summary>
+    private const int WtsUserName = 5;
     private static readonly IntPtr CurrentServerHandle = IntPtr.Zero;
     private static readonly ConcurrentDictionary<IntPtr, IntPtr> RdpInputWindows = new();
 
@@ -324,19 +333,22 @@ internal static class ChildSessionNativeMethods
     ///
     /// 失败时返回空数组而不是抛异常：调用方（UU 视角切换）在切换过程中会被别的进程
     /// 反复改变会话状态，查询失败是常态，不该让一次查询失败打断整个切换流程。
+    ///
+    /// 需要区分「没有会话」和「查询失败」的调用方请用 <see cref="TryEnumerateSessions"/>。
     /// </summary>
-    internal static IReadOnlyList<SessionInfo> EnumerateSessions()
-    {
-        return TryEnumerateSessions(out var sessions) ? sessions : [];
-    }
+    internal static IReadOnlyList<SessionInfo> EnumerateSessions() =>
+        TryEnumerateSessions(out var sessions) ? sessions : [];
 
     /// <summary>
-    /// 三态枚举本机会话。返回 false 表示 WTS 查询失败，调用方不得把空结果
-    /// 当成「本机没有任何会话」。
+    /// 枚举本机全部会话，并明确报告查询是否成功。
+    ///
+    /// 修复流程要靠它决定「能不能安全重启 TermService」：查询失败时不能当成
+    /// 「没有远程会话」，否则可能直接把正在使用的远程桌面踢掉。
     /// </summary>
-    private static bool TryEnumerateSessions(out IReadOnlyList<SessionInfo> result)
+    internal static bool TryEnumerateSessions(out IReadOnlyList<SessionInfo> sessions)
     {
-        result = Array.Empty<SessionInfo>();
+        sessions = [];
+
         if (!WTSEnumerateSessionsW(CurrentServerHandle, 0, 1, out var buffer, out var count))
         {
             return false;
@@ -347,7 +359,7 @@ internal static class ChildSessionNativeMethods
             return count == 0;
         }
 
-        var sessions = new List<SessionInfo>(count);
+        var list = new List<SessionInfo>(count);
         try
         {
             var size = Marshal.SizeOf<WtsSessionInfo>();
@@ -362,7 +374,7 @@ internal static class ChildSessionNativeMethods
                     continue;
                 }
 
-                sessions.Add(new SessionInfo(
+                list.Add(new SessionInfo(
                     (uint)item.SessionId,
                     item.WinStationName == IntPtr.Zero
                         ? string.Empty
@@ -376,7 +388,7 @@ internal static class ChildSessionNativeMethods
             WTSFreeMemory(buffer);
         }
 
-        result = sessions;
+        sessions = list;
         return true;
     }
 
@@ -386,9 +398,15 @@ internal static class ChildSessionNativeMethods
     /// 先按 WinStation 名找 Console：<c>WTSGetActiveConsoleSessionId</c> 在会话切换的瞬间
     /// 会短暂返回别的值（甚至 0xFFFFFFFF），只靠它会认错会话。
     /// </summary>
-    internal static uint? TryGetConsoleSessionId()
+    internal static uint? TryGetConsoleSessionId() =>
+        TryGetConsoleSessionId(EnumerateSessions());
+
+    /// <summary>
+    /// 在已枚举的会话快照里找 Console 会话，避免重复枚举导致两次结果不一致。
+    /// </summary>
+    internal static uint? TryGetConsoleSessionId(IReadOnlyList<SessionInfo> sessions)
     {
-        foreach (var session in EnumerateSessions())
+        foreach (var session in sessions)
         {
             if (string.Equals(session.WinStationName, "Console", StringComparison.OrdinalIgnoreCase))
             {
@@ -443,9 +461,68 @@ internal static class ChildSessionNativeMethods
     }
 
     /// <summary>
-    /// 会话状态码是否为「已连接（Active）」，即桌面上真的有人。
+    /// 查询会话是否 Active，并区分「查询失败」。
+    /// 返回值是查询本身是否成功；成功时 <paramref name="active"/> 给出真实状态。
     /// </summary>
-    internal static bool IsSessionActive(uint sessionId) => GetSessionState(sessionId) == 0;
+    internal static bool TryQuerySessionActive(uint sessionId, out bool active)
+    {
+        active = false;
+        var buffer = IntPtr.Zero;
+
+        try
+        {
+            if (!WTSQuerySessionInformationW(
+                    CurrentServerHandle,
+                    sessionId,
+                    WtsConnectState,
+                    out buffer,
+                    out var bytesReturned)
+                || buffer == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            active = bytesReturned >= sizeof(int) && Marshal.ReadInt32(buffer) == WtsActive;
+            return true;
+        }
+        catch (Exception exception) when (exception is DllNotFoundException
+                                              or EntryPointNotFoundException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                try
+                {
+                    WTSFreeMemory(buffer);
+                }
+                catch (DllNotFoundException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 会话状态码是否为「已连接（Active）」，即桌面上真的有人。
+    /// 查询失败时按「不活跃」处理；需要区分失败请用 <see cref="TryQuerySessionActive"/>。
+    /// </summary>
+    internal static bool IsSessionActive(uint sessionId) =>
+        TryQuerySessionActive(sessionId, out var active) && active;
+
+    /// <summary>
+    /// 会话是否已经完成登录（用户名非空）。
+    ///
+    /// 只有明确查到空用户名才返回 false；查询本身失败时按「未知但仍可能已登录」处理，
+    /// 避免一次 WTS 查询失败就把本来正常的桌面判成未登录并强制重连。
+    /// </summary>
+    internal static bool IsSessionLoggedOn(uint sessionId)
+    {
+        return !TryQuerySessionUserName(sessionId, out var userName)
+               || !string.IsNullOrWhiteSpace(userName);
+    }
 
     /// <summary>
     /// 读子会话本次登录的时间。WTS 可能会复用同一个会话号；登录时间是区分
@@ -523,28 +600,50 @@ internal static class ChildSessionNativeMethods
     /// <summary>
     /// 读会话的登录用户名。取不到时返回空串。
     /// </summary>
-    private static string QuerySessionUserName(uint sessionId)
-    {
-        const int userNameInfoClass = 5;
+    private static string QuerySessionUserName(uint sessionId) =>
+        TryQuerySessionUserName(sessionId, out var userName) ? userName : string.Empty;
 
-        if (!WTSQuerySessionInformationW(
-                CurrentServerHandle,
-                sessionId,
-                userNameInfoClass,
-                out var buffer,
-                out _)
-            || buffer == IntPtr.Zero)
-        {
-            return string.Empty;
-        }
+    /// <summary>
+    /// 读会话的登录用户名，并区分「查询失败」和「明确为空」。
+    /// </summary>
+    internal static bool TryQuerySessionUserName(uint sessionId, out string userName)
+    {
+        userName = string.Empty;
+        var buffer = IntPtr.Zero;
 
         try
         {
-            return Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            if (!WTSQuerySessionInformationW(
+                    CurrentServerHandle,
+                    sessionId,
+                    WtsUserName,
+                    out buffer,
+                    out _)
+                || buffer == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            userName = Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is DllNotFoundException
+                                              or EntryPointNotFoundException)
+        {
+            return false;
         }
         finally
         {
-            WTSFreeMemory(buffer);
+            if (buffer != IntPtr.Zero)
+            {
+                try
+                {
+                    WTSFreeMemory(buffer);
+                }
+                catch (DllNotFoundException)
+                {
+                }
+            }
         }
     }
 

@@ -17,6 +17,58 @@ public sealed class EnvironmentCheckTests
     private static string NativePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "termsrv.dll");
 
+    [Theory]
+    [InlineData("Server", true)]
+    [InlineData("server", true)]
+    [InlineData("Server Core", true)]
+    [InlineData("server core", true)]
+    [InlineData("Client", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void 只有Server与ServerCore才算服务器安装类型(string? installationType, bool expected)
+    {
+        Assert.Equal(expected, ChildSessionEnvironmentCheck.IsServerInstallationType(installationType));
+    }
+
+    [Theory]
+    [InlineData(@"%SystemRoot%\System32\svchost.exe -k NetworkService")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k NetworkService")]
+    [InlineData(@"%SystemRoot%\System32\svchost.exe -k termsvcs")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k termsvcs")]
+    public void 客户端和服务器的合法映像路径_环境变量与全路径写法都接受(string imagePath)
+    {
+        Assert.True(ChildSessionEnvironmentCheck.IsAcceptableTermServiceImagePath(imagePath, serverSku: true));
+    }
+
+    [Theory]
+    [InlineData(@"%SystemRoot%\System32\svchost.exe -k NetworkService")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k NetworkService")]
+    public void 客户端的NetworkService组两种写法都接受(string imagePath)
+    {
+        Assert.True(ChildSessionEnvironmentCheck.IsAcceptableTermServiceImagePath(imagePath, serverSku: false));
+    }
+
+    [Theory]
+    [InlineData(@"%SystemRoot%\System32\svchost.exe -k termsvcs")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k termsvcs")]
+    public void 客户端上termsvcs组不算默认值(string imagePath)
+    {
+        Assert.False(ChildSessionEnvironmentCheck.IsAcceptableTermServiceImagePath(imagePath, serverSku: false));
+    }
+
+    [Theory]
+    [InlineData(@"C:\tools\rdpwrap.exe -k termsvcs")]
+    [InlineData(@"C:\evil\svchost.exe -k termsvcs")]
+    [InlineData(@"%USERPROFILE%\svchost.exe -k NetworkService")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k LocalService")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k termsvcs-broken")]
+    [InlineData(@"C:\Windows\System32\svchost.exe -k NetworkServiceX")]
+    [InlineData(@"C:\Windows\System32\svchost.exe")]
+    public void 非svchost或服务组不对的映像路径被判定为异常(string imagePath)
+    {
+        Assert.False(ChildSessionEnvironmentCheck.IsAcceptableTermServiceImagePath(imagePath, serverSku: true));
+    }
+
     [Fact]
     public void 原生路径不算被劫持()
     {

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -49,6 +50,7 @@ public sealed class ChildSessionService : IDisposable
     /// 4 秒给用户留出看清提示、重新输入的时间。
     /// </summary>
     private static readonly TimeSpan ConnectionRetryDelay = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan HostRecreationDelay = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// 一次启动最多再重试几次。
@@ -73,40 +75,7 @@ public sealed class ChildSessionService : IDisposable
     private readonly DispatcherTimer _statusTimer;
     private readonly SemaphoreSlim _launchSemaphore = new(1, 1);
 
-    /// <summary>
-    /// 正在跑的那次启动。两次启动叠在一起时共用它，避免各自做一遍预检、
-    /// 再各自发起一次连接尝试（用户会看到两轮密码输入）。
-    /// </summary>
-    private Task? _startOperation;
-
-    /// <summary>
-    /// <see cref="_startOperation"/> 属于哪一代启动。
-    ///
-    /// 注销会推进代际，在途的那次启动随即作废（它回来时自己就放弃了）。这时候
-    /// 新的启动不能去等那个注定不连接的旧任务，否则用户按下启动却什么也没发生。
-    /// </summary>
-    private int _startOperationGeneration = -1;
-
-    /// <summary>
-    /// 保护 <see cref="_startOperation"/> 的赋值与清除：两者可能在不同线程上
-    /// （清理由 await 的续体在池线程执行），不加锁会用一个「清空」把刚赋上的新任务抹掉，
-    /// 下一次启动于是又各跑一遍预检、又发一次连接尝试。
-    /// </summary>
-    private readonly object _startOperationGate = new();
-
-    /// <summary>
-    /// 环境预检的代际：后开始的那一轮才算数，慢扫描不会把更新的结论盖回旧值。
-    /// </summary>
-    private int _environmentGeneration;
-
-    /// <summary>
-    /// 已经发布过的最大代际。用它而不是「等于当前代际」来判断：
-    /// 只要求「不比已发布的旧」，慢扫描回来的结果照样能发布，不会被默默丢掉；
-    /// 而更新的一轮稍后到达时仍然会覆盖它——顺序不会倒过来。
-    /// </summary>
-    private int _environmentPublishedGeneration;
-
-    private readonly object _environmentGate = new();
+    private readonly SessionOperations _operations = new();
     private readonly CancellationTokenSource _disposeCancellationTokenSource = new();
 
     /// <summary>
@@ -134,6 +103,12 @@ public sealed class ChildSessionService : IDisposable
     private ChildSessionConnectionFailedEventArgs? _lastConnectionFailure;
     private int _initialConnectionRetriesRemaining;
     private bool _connectionRetryInProgress;
+
+    /// <summary>本轮连接是否已经尝试重建过 RDP 控件；每次新连接重置。</summary>
+    private bool _controlRecreatedForAttempt;
+
+    /// <summary>连接尝试代次，防止旧重建任务覆盖新连接。</summary>
+    private int _connectionAttemptGeneration;
 
     /// <summary>
     /// 当前这一次连接尝试的超时截止时刻（<see cref="Environment.TickCount64"/>）。
@@ -377,12 +352,6 @@ public sealed class ChildSessionService : IDisposable
     public bool HasEnvironmentIssue => _environmentIssues.Count > 0;
 
     /// <summary>
-    /// 环境预检中是否存在必然失败的阻塞项。
-    /// </summary>
-    public bool HasBlockingEnvironmentIssue =>
-        ChildSessionEnvironmentCheck.HasBlockingIssue(_environmentIssues);
-
-    /// <summary>
     /// 最近一次失败是否像是「凭据被拒」。
     ///
     /// 诊断面板据此补一条「密码可能不正确」的结论；成功登录或开始新一轮尝试后自动作废。
@@ -393,12 +362,6 @@ public sealed class ChildSessionService : IDisposable
     /// 作废「凭据被拒」的推断。用户重设密码后调用，避免面板上那条提示赖着不走。
     /// </summary>
     public void ClearCredentialFailureSuspected() => _credentialFailureSuspected = false;
-
-    /// <summary>
-    /// 最近一次启动前环境预检的结论文本，供界面提示与问题排查使用。
-    /// </summary>
-    public string EnvironmentIssueSummary =>
-        ChildSessionEnvironmentCheck.BuildSummary(_environmentIssues);
 
     /// <summary>
     /// 创建服务。构造时立即刷新一次状态，界面随后可以安全读取。
@@ -454,247 +417,196 @@ public sealed class ChildSessionService : IDisposable
         return _startupSnooze.RecoverOnStartup();
     }
 
-    public Task StartAsync() => StartAsync(null);
-
     /// <summary>
-    /// 启动桌面分身，并要求「期间没有被注销取代」。
+    /// 启动桌面分身：环境预检只用于诊断展示，不参与启动决策；随后确保 Child Sessions
+    /// 已启用并建立 RDP 连接。已经处于已连接状态时直接返回。
     /// </summary>
-    /// <param name="expectedGeneration">
-    /// 调用方在等待之前记下的 <see cref="StartGeneration"/>。用户在等待期间关掉了桌面分身，
-    /// 这个值就对不上了——此时不能再往下走，否则会把刚关掉的会话又建回来。
-    /// </param>
-    public Task StartAsync(int expectedGeneration) => StartAsync((int?)expectedGeneration);
+    public Task<bool> StartAsync(CancellationToken cancellationToken) =>
+        StartAsync(cancellationToken, background: true);
 
-    private Task StartAsync(int? expectedGeneration)
+    internal CancellationTokenSource BeginSessionOperation(CancellationToken cancellationToken = default) =>
+        _operations.Begin(cancellationToken);
+
+    internal Task WaitForSessionEndAsync(CancellationToken cancellationToken) =>
+        _operations.WaitForSessionEndAsync(cancellationToken);
+
+    internal async Task<bool> StartAsync(
+        CancellationToken cancellationToken,
+        bool background)
     {
         ThrowIfDisposed();
-
-        // 和 ConnectDesktopInBackgroundAsync 同理：后台流程（UU 切回分身的重连兜底）
-        // 调过来时已经在池线程上，而下面要碰 RDP 控件和窗口。WPF 对象只认创建它的
-        // 线程，不切回去就直接抛 InvalidOperationException——兜底反而成了故障点。
+        using var operation = BeginSessionOperation(cancellationToken);
+        var token = operation.Token;
         if (_dispatcher.CheckAccess())
         {
-            return StartSharedAsync(expectedGeneration);
+            return await _operations.StartAsync(ct => StartCoreAsync(ct, background), token);
         }
 
-        return _dispatcher
-            .InvokeAsync(() => StartSharedAsync(expectedGeneration))
-            .Task
-            .Unwrap();
+        return await _dispatcher.InvokeAsync(
+                () => _operations.StartAsync(ct => StartCoreAsync(ct, background), token),
+                DispatcherPriority.Normal, token)
+            .Task.Unwrap().ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// 当前启动代际。注销或释放会推进它，调用方可在等待前记下、启动时回传。
-    /// </summary>
-    public int StartGeneration
-    {
-        get
-        {
-            lock (_environmentGate)
-            {
-                return _startGeneration;
-            }
-        }
-    }
-
-    /// <summary>
-    /// 同一次启动只跑一遍：两次启动叠在一起时（界面按钮与 UU 后台切回撞上），
-    /// 后到的那个等前一个的结果，不再单独发起一次连接尝试——
-    /// 否则第一次尝试失败后，第二次的预检回来时会重新建一个尝试，用户要输两遍密码。
-    /// </summary>
-    private Task StartSharedAsync(int? expectedGeneration)
-    {
-        lock (_startOperationGate)
-        {
-            if (_startOperation is { IsCompleted: false } running
-                && _startOperationGeneration == _startGeneration)
-            {
-                return running;
-            }
-
-            // 上一次启动已被注销作废：它的任务还在跑，但不会去连接，不能共用。
-            var task = StartCoreAsync(expectedGeneration);
-            _startOperation = task;
-            _startOperationGeneration = _startGeneration;
-            return AwaitAndClearStartAsync(task);
-        }
-    }
-
-    private async Task AwaitAndClearStartAsync(Task task)
-    {
-        try
-        {
-            await task.ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_startOperationGate)
-            {
-                if (ReferenceEquals(_startOperation, task))
-                {
-                    _startOperation = null;
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// 被注销作废的旧启动流程只能在没有新启动接手时恢复启动项。
-    /// 新启动可能已经基于同一份日志重新完成隔离；旧流程若随后无条件恢复，
-    /// 会在新会话创建前把启动项重新打开，形成半隔离窗口。
-    /// </summary>
-    private bool HasNewerStartOperation(int startGeneration)
-    {
-        lock (_startOperationGate)
-        {
-            return ShouldTreatStartAsSuperseded(
-                startGeneration,
-                _startOperationGeneration,
-                _startOperation is { IsCompleted: false });
-        }
-    }
-
-    internal static bool ShouldTreatStartAsSuperseded(
-        int startGeneration,
-        int activeStartGeneration,
-        bool activeStartOperationExists)
-    {
-        return activeStartOperationExists && activeStartGeneration != startGeneration;
-    }
-
-    private async Task StartCoreAsync(int? expectedGeneration)
+    private async Task<bool> StartCoreAsync(
+        CancellationToken cancellationToken,
+        bool background)
     {
         ThrowIfDisposed();
-
-        // 等待期间被注销（用户关掉了桌面分身）：直接放弃，不能把它再建回来。
-        if (expectedGeneration is { } expected && expected != StartGeneration)
-        {
-            AppLog.Info("启动请求已过期（期间桌面分身被关闭），放弃。");
-            return;
-        }
-
-        var startGeneration = _startGeneration;
-        // 外壳模式与启动项隔离必须来自同一个快照，并一直用到原生 Connect。
-        // 设置菜单可在后台预检期间被切换；若两处各读一次最新值，可能出现
-        // “注册表启动项已恢复，但 RDP 仍使用替代 shell”或反过来的半隔离状态。
-        var startupAppsEnabled = _settings.Current.Session.StartupAppsEnabled;
-
-        // 预检可能读上千个计划任务 XML（深扫还要读内容）。这里已经跑在 UI 线程上了，
-        // 直接调用会把界面卡住，所以扔到后台再回来。
-        //
-        // 结果先放在局部变量里：被注销取代的那次启动不能把结果写进共享字段，
-        // 否则会覆盖掉新一次启动刚发布的结论。
-        int environmentGeneration;
-        lock (_environmentGate)
-        {
-            environmentGeneration = ++_environmentGeneration;
-        }
-
-        var issues = await Task.Run(() => ChildSessionEnvironmentCheck.Collect()).ConfigureAwait(true);
-
-        // 预检期间可能被注销或释放。那之后不能再改系统状态、更不能把会话建回来。
-        if (_disposed || startGeneration != _startGeneration)
-        {
-            AppLog.Info("环境预检期间启动已被注销或释放取代，放弃后续步骤。");
-            return;
-        }
-
-        // 这里已经在 UI 线程上，发布是同步完成的。
-        _ = PublishEnvironmentIssuesIfCurrent(issues, environmentGeneration);
-        EnsureChildSessionsEnabled();
+        cancellationToken.ThrowIfCancellationRequested();
+        _connectionAttemptGeneration++;
+        _controlRecreatedForAttempt = false;
         RefreshState();
+        if (ConnectedState == 1) return true;
 
-        if (ConnectedState == 1)
+        // 环境预检只负责给诊断面板提供结论，绝不参与「能不能启动」的决策。
+        // 任何检查失败都只记日志，继续往下走；真正的失败由 RDP 连接结果决定。
+        try
         {
-            return;
+            await RefreshEnvironmentCheckAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("环境预检失败，继续启动。", exception);
         }
 
         // 上一轮因隔离失败而强制注销后，允许用户处理原因并重新发起连接；
         // 新一轮仍然会逐项重新验证，不能沿用上一轮的失败标记。
         Interlocked.Exchange(ref _isolationFailureInProgress, 0);
 
-        var completionSource = _connectionAttemptCompletionSource;
-        if (completionSource is null || completionSource.Task.IsCompleted)
+        // 远程桌面服务没起来时尽力拉起；起不来也继续尝试连接，失败后由诊断面板解释。
+        var termServiceStarted = false;
+        try
         {
-            completionSource = new TaskCompletionSource<bool>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            _connectionAttemptCompletionSource = completionSource;
-            _lastConnectionFailure = null;
-            _credentialFailureSuspected = false;
-            StartupSnoozeResult? startupIsolation = null;
+            termServiceStarted = await Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return TryStartTermServiceIfStopped(out _);
+            }, cancellationToken).WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("尝试启动远程桌面服务失败，继续启动。", exception);
+        }
 
-            // 先给整次启动一个超时预算：ConnectCore 里可能压根没有发起连接
-            //（窗口已处于连接状态），那种情况下没有这一步就会立刻判超时。
-            MarkAttemptStarted();
-
+        // 刚拉起服务后重新采集诊断快照，避免连接失败时仍引用「服务未运行」的旧结论。
+        // 刷新同样是尽力而为：失败只记日志，不影响本次启动。
+        if (termServiceStarted)
+        {
             try
             {
-                // 分身用同一账户登录，Windows 会把用户和公共启动项在子会话里再跑一遍；
-                // 单实例软件收到协议 / IPC 调用后还会把窗口拉回主桌面，于是「分身里启动」
-                // 变成「主桌面又冒出来一堆窗口」。连接前先按日志把这些启动源临时关掉。
-                //
-                // 可见 Explorer 路径不再安装或改写成隐藏外壳门卫。启动项隔离由
-                // Explorer Run/RunOnce 策略完成；连接成功后还必须证明真实的
-                // %WINDIR%\explorer.exe 在本次子会话中运行，否则失败关闭。
-                startupIsolation = await PrepareStartupIsolationAsync(startupAppsEnabled)
-                    .ConfigureAwait(true);
-                if (_disposed || startGeneration != _startGeneration)
+                await RefreshEnvironmentCheckAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("启动远程桌面服务后刷新环境预检失败，继续启动。", exception);
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Child Sessions 开关同样是尽力而为：API 失败不拦启动，让后续连接给出真实结果。
+        try
+        {
+            EnsureChildSessionsEnabled();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("启用 Child Session 失败，继续尝试连接。", exception);
+        }
+
+        RefreshState();
+        if (ConnectedState == 1) return true;
+
+        // 启动项隔离默认关闭：只有用户关掉「在分身里运行」时才会真正关停启动入口。
+        // 快照只读一次，避免连接过程中设置被切换造成半隔离。
+        var startupAppsEnabled = _settings.Current.Session.StartupAppsEnabled;
+        StartupSnoozeResult? startupIsolation = null;
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            startupIsolation = await PrepareStartupIsolationAsync(startupAppsEnabled)
+                .ConfigureAwait(true);
+            if (cancellationToken.IsCancellationRequested || _disposed)
+            {
+                // EnsureSnoozed 可能刚好在 Dispose 的恢复之后才落盘。这里必须
+                // 再按日志恢复一次，否则应用退出后会留下「开机启动被关掉」的状态。
+                if (_startupSnooze.IsSnoozed)
                 {
-                    // EnsureSnoozed 可能刚好在 Dispose 的恢复之后才落盘。这里必须
-                    // 再按日志恢复一次，否则应用退出后会留下「开机启动被关掉」的状态。
-                    if (_startupSnooze.IsSnoozed)
+                    try
                     {
-                        if (HasNewerStartOperation(startGeneration))
+                        // 注销可能仍在等待子会话退出。只有连续确认会话缺席才允许恢复；
+                        // 会话仍存在时保留日志，由注销流程在终止完成后恢复。
+                        var cleanup = await Task.Run(RestoreStartupIsolationCore).ConfigureAwait(true);
+                        if (!cleanup.Success)
                         {
-                            AppLog.Info("新一次启动已接手启动项日志，被取消的旧流程保留隔离状态。");
-                        }
-                        else
-                        {
-                            try
-                            {
-                                // 注销可能仍在等待子会话退出。只有连续确认会话缺席才允许恢复；
-                                // 会话仍存在时保留日志，由注销流程在终止完成后恢复。
-                                var cleanup = await Task.Run(RestoreStartupIsolationCore).ConfigureAwait(true);
-                                if (!cleanup.Success)
-                                {
-                                    AppLog.Warn("被取消的启动流程暂未恢复启动项：" + cleanup.Message);
-                                }
-                            }
-                            catch (Exception exception) when (IsStartupSnoozeException(exception))
-                            {
-                                AppLog.Warn("被取消的启动流程恢复启动项时出错。", exception);
-                            }
+                            AppLog.Warn("被取消的启动流程暂未恢复启动项：" + cleanup.Message);
                         }
                     }
-
-                    AppLog.Info("关停启动项期间启动已被注销或释放取代，放弃后续步骤。");
-                    return;
+                    catch (Exception exception) when (IsStartupSnoozeException(exception))
+                    {
+                        AppLog.Warn("被取消的启动流程恢复启动项时出错。", exception);
+                    }
                 }
 
-                // 启动项隔离失败时绝不能继续连接：日志、注册表或计划任务可能只改到一半，
-                // 此时启动分身会把重复的启动程序带进子会话，还会让用户误以为隔离成功。
-                if (!startupIsolation.Success)
-                {
-                    throw new InvalidOperationException(
-                        "启动项隔离未完成，已取消连接：" + startupIsolation.Message);
-                }
-
-                StartStartupGuard(
-                    startupIsolation.StartupExecutables,
-                    startupIsolation.ManagedStartupExecutables);
-                ConnectCore(Locale.Get("Svc.Status.Starting"));
+                AppLog.Info("关停启动项期间启动已被注销或释放取代，放弃后续步骤。");
+                throw new OperationCanceledException(cancellationToken);
             }
-            catch
+
+            // 启动项隔离失败时绝不能继续连接：日志、注册表或计划任务可能只改到一半，
+            // 此时启动分身会把重复的启动程序带进子会话，还会让用户误以为隔离成功。
+            if (!startupIsolation.Success)
             {
-                var superseded = HasNewerStartOperation(startGeneration);
+                throw new InvalidOperationException(
+                    "启动项隔离未完成，已取消连接：" + startupIsolation.Message);
+            }
+
+            StartStartupGuard(
+                startupIsolation.StartupExecutables,
+                startupIsolation.ManagedStartupExecutables);
+        }
+
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _connectionAttemptCompletionSource = completion;
+        _lastConnectionFailure = null;
+        _credentialFailureSuspected = false;
+        MarkAttemptStarted();
+        try
+        {
+            ConnectCore(Locale.Get("Svc.Status.Starting"), background: background);
+            return await WaitForConnectionAttemptAsync(completion, cancellationToken);
+        }
+        catch
+        {
+            // 取消或启动异常只收掉自己的连接，旧操作不能清掉注销后新启动的连接。
+            if (ReferenceEquals(_connectionAttemptCompletionSource, completion))
+            {
+                var superseded = cancellationToken.IsCancellationRequested;
                 if (superseded)
                 {
-                    AppLog.Info("新一次启动已接手连接状态，失败收尾不再修改共享状态或恢复启动项。");
+                    AppLog.Info("启动已被注销或释放取代，失败收尾不再修改共享状态或恢复启动项。");
                 }
                 else
                 {
                     _autoLaunchPending = false;
                     _initialConnectionRetriesRemaining = 0;
+                    _autoLogin?.StopWatching();
+                    TryDisconnectRdpHost();
 
                     // ConnectCore 同步失败时连接流程不会再进入会话生命周期；
                     // 这里立即恢复启动项，不能等 20 秒孤儿兜底，更不能让用户
@@ -725,23 +637,14 @@ public sealed class ChildSessionService : IDisposable
                     }
                 }
 
-                completionSource.TrySetResult(false);
-                if (ReferenceEquals(_connectionAttemptCompletionSource, completionSource))
-                {
-                    _connectionAttemptCompletionSource = null;
-                }
-
                 throw;
             }
-        }
-
-        try
-        {
-            await WaitForConnectionAttemptAsync(completionSource);
+            throw;
         }
         finally
         {
-            if (ReferenceEquals(_connectionAttemptCompletionSource, completionSource))
+            completion.TrySetResult(false);
+            if (ReferenceEquals(_connectionAttemptCompletionSource, completion))
             {
                 _connectionAttemptCompletionSource = null;
             }
@@ -755,31 +658,47 @@ public sealed class ChildSessionService : IDisposable
     /// 重试刚开始就被总超时掐掉，日志还会误报成「连接超时」。
     /// 超时属于外部原因（会话没响应），不再重试——直接按失败处理。
     /// </summary>
-    private async Task WaitForConnectionAttemptAsync(TaskCompletionSource<bool> completionSource)
+    private async Task<bool> WaitForConnectionAttemptAsync(
+        TaskCompletionSource<bool> completionSource, CancellationToken cancellationToken)
     {
         while (!completionSource.Task.IsCompleted)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var remainingMilliseconds = _attemptDeadlineTick - Environment.TickCount64;
             if (remainingMilliseconds <= 0)
             {
-                _autoLaunchPending = false;
-                _initialConnectionRetriesRemaining = 0;
-                CompleteConnectionFailure(CreateConnectionTimeoutFailure());
-                TryDisconnectRdpHost();
-                return;
+                // ActiveX 已经弹出交互式登录界面，说明连接是通的，只是在等用户输入。
+                // 这时按超时失败会把用户正在输入的界面直接掐掉。
+                if (_desktopWindow?.RdpHost.LastConnectionDiagnostic?.IsInteractiveLogon == true)
+                {
+                    _attemptDeadlineTick = Environment.TickCount64
+                                           + (long)ConnectionTimeout.TotalMilliseconds;
+                    remainingMilliseconds = _attemptDeadlineTick - Environment.TickCount64;
+                }
+                else
+                {
+                    _autoLaunchPending = false;
+                    _initialConnectionRetriesRemaining = 0;
+                    CompleteConnectionFailure(CreateConnectionTimeoutFailure());
+                    TryDisconnectRdpHost();
+                    return false;
+                }
             }
 
             try
             {
                 await completionSource.Task.WaitAsync(
                     TimeSpan.FromMilliseconds(remainingMilliseconds),
-                    _disposeCancellationTokenSource.Token);
+                    cancellationToken);
             }
             catch (TimeoutException)
             {
                 // 回到循环顶部重新读截止时刻：可能刚被重试推后了。
             }
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return await completionSource.Task;
     }
 
     /// <summary>
@@ -817,14 +736,19 @@ public sealed class ChildSessionService : IDisposable
     /// 把分身断开它就只能落到 Console。
     /// </summary>
     /// <returns>确实发起了断开返回 true。</returns>
-    public bool DisconnectDesktopForSwitch()
+    public bool DisconnectDesktopForSwitch(CancellationToken cancellationToken)
     {
         // 与 StartAsync 同理：切换流程在线程池上跑，这里要碰 RDP 控件。
         if (!_dispatcher.CheckAccess())
         {
-            return _dispatcher.Invoke(DisconnectDesktopForSwitchCore);
+            return _dispatcher.Invoke(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return DisconnectDesktopForSwitchCore();
+            }, DispatcherPriority.Send, cancellationToken);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return DisconnectDesktopForSwitchCore();
     }
 
@@ -862,28 +786,35 @@ public sealed class ChildSessionService : IDisposable
     /// 确保分身桌面处于已连接状态。会话不存在时走完整启动流程。
     /// </summary>
     /// <param name="cancellationToken">取消标记。</param>
+    /// <param name="existingSessionOnly">自动纠正只重连已有会话，不创建新会话。</param>
     /// <returns>连接成功返回 true。</returns>
-    public Task<bool> EnsureDesktopConnectedAsync(
+    public async Task<bool> EnsureDesktopConnectedAsync(
         CancellationToken cancellationToken,
-        bool showWindow = true)
+        bool showWindow = true,
+        bool existingSessionOnly = false)
     {
         ThrowIfDisposed();
+        using var operation = BeginSessionOperation(cancellationToken);
+        cancellationToken = operation.Token;
+        await WaitForSessionEndAsync(cancellationToken).ConfigureAwait(true);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // 同上：这里的每一步都是窗口/RDP 控件操作。
         if (_dispatcher.CheckAccess())
         {
-            return EnsureDesktopConnectedCoreAsync(cancellationToken, showWindow);
+            return await EnsureDesktopConnectedCoreAsync(cancellationToken, showWindow, existingSessionOnly);
         }
 
-        return _dispatcher
-            .InvokeAsync(() => EnsureDesktopConnectedCoreAsync(cancellationToken, showWindow))
+        return await _dispatcher
+            .InvokeAsync(() => EnsureDesktopConnectedCoreAsync(cancellationToken, showWindow, existingSessionOnly), DispatcherPriority.Normal, cancellationToken)
             .Task
-            .Unwrap();
+            .Unwrap().ConfigureAwait(false);
     }
 
     private async Task<bool> EnsureDesktopConnectedCoreAsync(
         CancellationToken cancellationToken,
-        bool showWindow)
+        bool showWindow,
+        bool existingSessionOnly)
     {
         ThrowIfDisposed();
 
@@ -892,13 +823,31 @@ public sealed class ChildSessionService : IDisposable
         // 于是一次已取消的切换照样改掉了桌面连接。
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (existingSessionOnly && ChildSessionNativeMethods.TryGetChildSessionId() is null) return false;
+        _desktopWindow?.RdpHost.ResetDisconnectState();
         var window = EnsureDesktopWindow();
-        if (showWindow && !_windowHiddenByUser)
+        // 分辨率/静音/UU 切换等重连不改变窗口状态：已显示的不 Activate（不抢焦点）、
+        // 最小化的不还原、隐藏的保持隐藏。只有从未显示过的窗口（程序刚开、句柄
+        // 还没建）才 Show——RDP 连接只依赖句柄，不需要窗口可见。
+        if (showWindow && !_windowHiddenByUser && !window.IsVisible && !window.IsLoaded)
         {
             ShowDesktopWindow(window);
         }
 
-        if (window.RdpHost.ConnectedState != 1)
+        // ActiveX 的 Connected 可能滞后于 WTS：会话层面已经断开时，
+        // 不能把「看起来连着」当成真的——强制走重连。
+        var childSessionNow = ChildSessionNativeMethods.TryGetChildSessionId();
+        var sessionUsable = true;
+        if (childSessionNow is { } currentSessionId
+            && ChildSessionNativeMethods.TryQuerySessionActive(currentSessionId, out var active))
+        {
+            // 复用这次查到的 active：再查一次若失败，会把本来活动的桌面误判成不可用。
+            // 用户名查询失败按「未知」处理，只有明确为空（例如停在改密界面）才判未登录。
+            sessionUsable = active
+                            && ChildSessionNativeMethods.IsSessionLoggedOn(currentSessionId);
+        }
+
+        if (window.RdpHost.ConnectedState != 1 || !sessionUsable)
         {
             if (!ChildSessionNativeMethods.TryQueryChildSessionId(out var sessionId))
             {
@@ -909,8 +858,9 @@ public sealed class ChildSessionService : IDisposable
 
             if (sessionId is null)
             {
-                // 会话被注销了：走完整启动流程，顺带补上环境预检。
-                await StartAsync().ConfigureAwait(true);
+                if (existingSessionOnly) return false;
+                // 手动操作可以启动；自动纠正只操作既有会话。
+                if (!await StartAsync(cancellationToken).ConfigureAwait(true)) return false;
             }
             else
             {
@@ -947,35 +897,40 @@ public sealed class ChildSessionService : IDisposable
     /// 切换失败、只是把连接恢复回来时为 false——那时用户正看着这个窗口，
     /// 缩下去等于让他自己去任务栏里找回来。
     /// </param>
-    public Task<bool> ConnectDesktopInBackgroundAsync(
+    public async Task<bool> ConnectDesktopInBackgroundAsync(
         CancellationToken cancellationToken,
-        bool minimizeWindow = true)
+        bool existingSessionOnly = false)
     {
         ThrowIfDisposed();
+        using var operation = BeginSessionOperation(cancellationToken);
+        cancellationToken = operation.Token;
+        await WaitForSessionEndAsync(cancellationToken).ConfigureAwait(true);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // 调用方多半在线程池上（切换流程里到处是 ConfigureAwait(false)），
         // 而下面要碰 RDP 控件和窗口——WPF 对象只认创建它的线程，
         // 必须先切回 UI 线程，否则直接抛 InvalidOperationException。
         if (_dispatcher.CheckAccess())
         {
-            return ConnectDesktopInBackgroundCoreAsync(cancellationToken, minimizeWindow);
+            return await ConnectDesktopInBackgroundCoreAsync(cancellationToken, existingSessionOnly);
         }
 
-        return _dispatcher
-            .InvokeAsync(() => ConnectDesktopInBackgroundCoreAsync(cancellationToken, minimizeWindow))
+        return await _dispatcher
+            .InvokeAsync(
+                () => ConnectDesktopInBackgroundCoreAsync(cancellationToken, existingSessionOnly),
+                DispatcherPriority.Normal, cancellationToken)
             .Task
-            .Unwrap();
+            .Unwrap().ConfigureAwait(false);
     }
 
     private async Task<bool> ConnectDesktopInBackgroundCoreAsync(
         CancellationToken cancellationToken,
-        bool minimizeWindow)
+        bool existingSessionOnly)
     {
         try
         {
-            // 代际要在最开头捕获：下面「等 RDP 控件断开」可能等好几秒，
-            // 期间用户完全可能点了注销，那时再捕获就已经是新代际，检查等于没做。
-            var startGeneration = _startGeneration;
+            // 沿用入口捕获的操作令牌，排队与重试都不能跨过注销边界。
+            cancellationToken.ThrowIfCancellationRequested();
 
             var host = EnsureDesktopWindow().RdpHost;
 
@@ -990,6 +945,7 @@ public sealed class ChildSessionService : IDisposable
 
             // 断开是「有意」的，靠 OnDisconnected 回调复位标志；回调丢了就会一直卡在
             // 「正在断开」，后续连接只排队不执行。
+            cancellationToken.ThrowIfCancellationRequested();
             host.ResetDisconnectState();
 
             // 直接走完整启动流程，而不是 ReconnectToChildSession。
@@ -1006,16 +962,30 @@ public sealed class ChildSessionService : IDisposable
 
             for (var attempt = 1; attempt <= 2; attempt++)
             {
-                // 注销或释放会推进代际：这之后不能再发起启动，否则会把用户
-                // 刚关掉的会话又建回来。
-                if (_disposed || startGeneration != _startGeneration)
+                // 后续启动继承同一个取消边界。
+                cancellationToken.ThrowIfCancellationRequested();
+
+                host.ResetDisconnectState();
+
+                // 自动恢复只操作既有会话：排队期间会话以任何方式结束（不只注销），
+                // 都不能让完整启动流程把它重建出来——那是程序在替用户决定重新开分身。
+                if (existingSessionOnly && ChildSessionNativeMethods.TryGetChildSessionId() is null)
                 {
-                    AppLog.Info("后台重连已被注销或释放取代，停止重试。");
+                    AppLog.Info("后台重连分身：会话已结束，按既有会话限制放弃（不重建）。");
                     return false;
                 }
 
-                host.ResetDisconnectState();
-                await StartAsync().ConfigureAwait(true);
+                var started = await StartAsync(cancellationToken).ConfigureAwait(true);
+
+                // StartAsync 可能已经重建并释放了旧控件；之后只使用当前控件。
+                host = EnsureDesktopWindow().RdpHost;
+
+                // 凭据被拒时重试没有意义，后台恢复也不该绕开这条策略。
+                if (!started && _lastConnectionFailure?.IsLogonFailure == true)
+                {
+                    AppLog.Warn("后台重连分身：凭据被拒，停止自动重试。");
+                    break;
+                }
 
                 // Connected 属性和会话状态会脱节：断开后属性可能还是 1，
                 // 于是看起来「已连上」，而实际会话停在 Disconnected。两个都要查。
@@ -1055,11 +1025,6 @@ public sealed class ChildSessionService : IDisposable
                 ? Locale.Get("Svc.Background.Reconnected")
                 : Locale.Get("Svc.Background.ReconnectFailed"));
 
-            var window = _desktopWindow;
-            if (minimizeWindow && window is not null && window.IsVisible)
-            {
-                window.WindowState = WindowState.Minimized;
-            }
 
             return connected;
         }
@@ -1070,30 +1035,6 @@ public sealed class ChildSessionService : IDisposable
             AppLog.Warn("后台重连分身时出错。", exception);
             return false;
         }
-    }
-
-    /// <summary>
-    /// 清掉 RDP 的「正在断开」排队状态。
-    ///
-    /// 视角切换在重连前必须调用：<c>Disconnect()</c> 之后要等 <c>OnDisconnected</c>
-    /// 回调复位标志，回调丢了就永远卡在「正在断开」，重连只排队不执行。
-    /// </summary>
-    public void ResetDisconnectState()
-    {
-        ThrowIfDisposed();
-
-        if (!_dispatcher.CheckAccess())
-        {
-            _dispatcher.Invoke(ResetDisconnectStateCore);
-            return;
-        }
-
-        ResetDisconnectStateCore();
-    }
-
-    private void ResetDisconnectStateCore()
-    {
-        _desktopWindow?.RdpHost.ResetDisconnectState();
     }
 
     /// <summary>
@@ -1426,44 +1367,50 @@ public sealed class ChildSessionService : IDisposable
             }
 
             // 完成目标会话校验后再取消连接和重试状态，避免旧菜单项影响刚创建的新会话。
-            //
-            // 代际也在这里推进：校验没过就抛异常时，这次注销是被拒绝的，
-            // 不能顺手把在途的预检废掉，否则窗口还在、会话却不再重连。
-            _startGeneration++;
-            _autoLaunchPending = false;
-            _initialConnectionRetriesRemaining = 0;
-            _pendingRdpSettingChanges = RdpSettingChange.None;
-            _rdpSettingsReconnectRetriesRemaining = 0;
-            _connectionAttemptCompletionSource?.TrySetResult(false);
-
-            TryDisconnectRdpHost();
-            RefreshState(Locale.Get("Svc.Status.LoggingOff"));
-
-            // 使用已校验的会话号；若注销期间会话被替换，原生层会再次比对并拒绝。
-            // 守卫保持到注销返回之后，避免注销失败时留下「启动项已关、守卫已停」的窗口。
-            var terminatedSessionId = await Task.Run(() =>
-                activeSessionId is { } targetSessionId
-                    ? ChildSessionNativeMethods.TerminateChildSession(targetSessionId)
-                    : (uint?)null);
-            _desktopWindow?.Hide();
-
-            // 会话已经不在了，启动项必须立刻恢复：否则用户关掉桌面分身之后，
-            // 本机的开机自启动一直是关的，他下次开机才会发现少了一堆程序。
-            // 恢复可能部分成功或因 WTS/权限失败；守卫必须保留到整份日志写回成功，
-            // 否则下一次连接尝试前可能出现重复启动程序。
-            var restore = await Task.Run(RestoreStartupIsolationCore);
-            if (restore.Success)
+            await _operations.EndSessionAsync(async () =>
             {
-                StopStartupGuard();
-            }
-            else
-            {
-                App.ShowTrayBalloon(Locale.Get("Snooze.Title"), restore.Message);
-            }
+                // 代际在这里推进：注销会让在途的登录/隔离检查失效，迟到的旧故障不能
+                // 再去注销重新建起来的会话。校验没过时不会走到这里。
+                _startGeneration++;
+                _autoLaunchPending = false;
+                _initialConnectionRetriesRemaining = 0;
+                _pendingRdpSettingChanges = RdpSettingChange.None;
+                _rdpSettingsReconnectRetriesRemaining = 0;
 
-            RefreshState(terminatedSessionId is null
-                ? Locale.Get("Svc.Status.NoSessionHidden")
-                : Locale.Format("Svc.Status.SessionLoggedOff", terminatedSessionId.Value));
+                // 注销也是主动断开：作废还在延时里的控件重建，别让它把刚注销的会话又连回来。
+                _settingsReconnectGeneration++;
+                _connectionAttemptCompletionSource?.TrySetResult(false);
+
+                TryDisconnectRdpHost();
+                RefreshState(Locale.Get("Svc.Status.LoggingOff"));
+
+                // 使用已校验的会话号；若注销期间会话被替换，原生层会再次比对并拒绝。
+                // 守卫保持到注销返回之后，避免注销失败时留下「启动项已关、守卫已停」的窗口。
+                var terminatedSessionId = await Task.Run(() =>
+                    activeSessionId is { } targetSessionId
+                        ? ChildSessionNativeMethods.TerminateChildSession(targetSessionId)
+                        : (uint?)null);
+                _desktopWindow?.Hide();
+
+                // 会话已经不在了，启动项必须立刻恢复：否则用户关掉桌面分身之后，
+                // 本机的开机自启动一直是关的，他下次开机才会发现少了一堆程序。
+                // 恢复可能部分成功或因 WTS/权限失败；守卫必须保留到整份日志写回成功，
+                // 否则下一次连接尝试前可能出现重复启动程序。
+                var restore = await Task.Run(RestoreStartupIsolationCore);
+                if (restore.Success)
+                {
+                    StopStartupGuard();
+                }
+                else
+                {
+                    App.ShowTrayBalloon(Locale.Get("Snooze.Title"), restore.Message);
+                }
+
+                RefreshState(terminatedSessionId is null
+                    ? Locale.Get("Svc.Status.NoSessionHidden")
+                    : Locale.Format("Svc.Status.SessionLoggedOff", terminatedSessionId.Value));
+            });
+
             return true;
         }
         finally
@@ -1475,8 +1422,8 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>
     /// 连接前准备启动项隔离。
     ///
-    /// 默认关掉本机启动项；用户显式勾了「在分身里运行开机自启动项」就反过来，
-    /// 把可能残留的关停日志恢复掉，让启动项照常运行。
+    /// 启动项隔离默认关闭：只有用户关掉「允许开机自启动项在分身里运行」时才真正关停；
+    /// 否则把可能残留的关停日志恢复掉，让启动项照常运行。
     /// </summary>
     private async Task<StartupSnoozeResult> PrepareStartupIsolationAsync(
         bool startupAppsEnabled)
@@ -1955,90 +1902,21 @@ public sealed class ChildSessionService : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// 收集 Windows 环境结论，供界面在启动前提示用户，也供失败诊断使用。
-    /// </summary>
-    /// <summary>
-    /// 采集并发布一次环境预检。
-    ///
-    /// 返回的 Task 在结果**真正发布之后**才完成：调用方紧接着就要读
-    /// <see cref="HasBlockingEnvironmentIssue"/> 做启动决策，发布若只是排进队列
-    /// （BeginInvoke 立刻返回），读到的还是上一次的结论，可能漏掉新的阻塞项。
-    /// 采集本身很慢，所以仍由调用方放在后台线程（视图模型用 Task.Run 调进来）。
-    /// </summary>
-    public Task RefreshEnvironmentCheckAsync()
+    /// <summary>在后台采集并返回本次快照；启动决策不读取共享的界面状态。</summary>
+    private async Task<IReadOnlyList<ChildSessionEnvironmentCheck.Issue>> RefreshEnvironmentCheckAsync(
+        CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
-
-        // 代际在「开始采集」时就定下：晚开始的那一轮才算数。
-        int generation;
-        lock (_environmentGate)
+        cancellationToken.ThrowIfCancellationRequested();
+        var issues = await Task.Run(() => ChildSessionEnvironmentCheck.Collect(), cancellationToken)
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        await _dispatcher.InvokeAsync(() =>
         {
-            generation = ++_environmentGeneration;
-        }
-
-        var issues = ChildSessionEnvironmentCheck.Collect();
-        return PublishEnvironmentIssuesIfCurrent(issues, generation);
-    }
-
-    /// <summary>
-    /// 发布预检结果，但如果期间已经有更新的一轮开始了就丢弃这一份。
-    ///
-    /// 两处都会调它：启动流程的预检、界面/切换流程的单独预检。没有代际的话，
-    /// 一轮慢扫描回来会把更新的结论盖掉，界面据此做出错误的阻塞判断。
-    /// </summary>
-    private Task PublishEnvironmentIssuesIfCurrent(
-        System.Collections.Generic.IReadOnlyList<ChildSessionEnvironmentCheck.Issue> issues,
-        int generation)
-    {
-        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
-        {
-            return Task.CompletedTask;
-        }
-
-        void Publish()
-        {
-            lock (_environmentGate)
-            {
-                // 只有比「已经发布过的」更旧才丢弃。写成一味要求等于当前代际的话，
-                // 新一轮刚起跑时这一份会被扔掉，而调用方（启动流程）随后读到的
-                // 还是上一次的结论，可能漏掉阻塞项。
-                if (generation < _environmentPublishedGeneration)
-                {
-                    AppLog.Info("丢弃过期的环境预检结果（已发布过更新的一轮）。");
-                    return;
-                }
-
-                _environmentPublishedGeneration = generation;
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
             PublishEnvironmentIssues(issues);
-        }
-
-        if (_dispatcher.CheckAccess())
-        {
-            Publish();
-            return Task.CompletedTask;
-        }
-
-        // 走队列而不是同步 Invoke：调用方多半在池线程上等结果，没必要把它卡住。
-        // 但要给出一个「发布完成」的信号，否则调用方没法知道自己读到的是不是新结论。
-        var completion = new TaskCompletionSource<bool>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-
-        _dispatcher.BeginInvoke(new Action(() =>
-        {
-            try
-            {
-                Publish();
-            }
-            finally
-            {
-                completion.TrySetResult(true);
-            }
-        }));
-
-        return completion.Task;
+        }, DispatcherPriority.Normal, cancellationToken).Task.ConfigureAwait(false);
+        return issues;
     }
 
     /// <summary>
@@ -2065,9 +1943,9 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        _startGeneration++;
-
         _disposed = true;
+        _startGeneration++;
+        _operations.Dispose();
         _statusTimer.Stop();
         _statusTimer.Tick -= OnStatusTimerTick;
         _disposeCancellationTokenSource.Cancel();
@@ -2176,16 +2054,20 @@ public sealed class ChildSessionService : IDisposable
         window.RdpHost.ClearShellGate();
     }
 
-    private void ConnectCore(string operationMessage)
+    private void ConnectCore(string operationMessage, bool background = false)
     {
         // WTS 查询失败时绝不能当作「没有已有会话」继续新建，否则会重复登录、
         // 重复拉起程序，并破坏启动项隔离的会话边界。
         var existingSessionId = ChildSessionNativeMethods.GetChildSessionIdStrict();
         var window = EnsureDesktopWindow();
 
-        // 用户主动隐藏过窗口就别弹出来：连接本身不需要窗口可见，
-        // 切回分身时突然弹窗会打断他正在做的事。
-        if (!_windowHiddenByUser)
+        // 显式启动（用户点了启动）照常显示；后台重连（切换流程的恢复路径）不动
+        // 窗口：已显示的不抢焦点、最小化的不还原、隐藏的保持隐藏——RDP 连接只
+        // 依赖句柄，不需要窗口可见。
+        var showAllowed = background
+            ? !window.IsVisible && !window.IsLoaded
+            : !_windowHiddenByUser;
+        if (showAllowed)
         {
             ShowDesktopWindow(window);
         }
@@ -2218,26 +2100,37 @@ public sealed class ChildSessionService : IDisposable
 
         _desktopWindow = new MainWindow(this, _settings);
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
-        _desktopWindow.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
-        _desktopWindow.RdpHost.LoginCompleted += OnRdpLoginCompleted;
-        _desktopWindow.RdpHost.SetCredentialProvider(ProvideAutoLoginCredential);
-        _desktopWindow.RdpHost.SetSmartSizing(_settings.Current.Session.SmartSizing);
-        _desktopWindow.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
-        _desktopWindow.RdpHost.SetAudioMuted(AudioMuted);
+        AttachRdpHost(_desktopWindow);
 
-        // 控件刚创建时还没有 Input Capture Window，但必须先写入观看模式的
-        // 期望状态；ConnectToChildSession 会据此在第一次连接就把
-        // KeyboardHookMode 设为 0，而不是等登录完成后再卸载本机钩子。
-        var inputResult = _desktopWindow.RdpHost.SetInputBlocked(WatchModeEnabled);
-        if (WatchModeEnabled && inputResult == RdpInputWindowApplyResult.Failed)
+        // 控件刚创建时还没有 Input Capture Window，但必须先写入观看模式的期望状态；
+        // MCP 开启期间如果无法确认输入隔离，失败关闭窗口，不能带着未隔离状态继续连接。
+        if (WatchModeEnabled
+            && _desktopWindow.RdpHost.SetInputBlocked(true) == RdpInputWindowApplyResult.Failed)
         {
             _desktopWindow.AllowClose = true;
             _desktopWindow.Close();
             _desktopWindow = null;
             throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
         }
-
         return _desktopWindow;
+    }
+
+    private void AttachRdpHost(MainWindow window)
+    {
+        window.RdpHost.SetCredentialProvider(ProvideAutoLoginCredential);
+        window.RdpHost.SetSmartSizing(_settings.Current.Session.SmartSizing);
+        window.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
+        window.RdpHost.SetAudioMuted(AudioMuted);
+        window.RdpHost.SetInputBlocked(WatchModeEnabled);
+
+        // 配置完再订阅：配置中途抛异常时，重建流程才能安全地把订阅补回去。
+        SubscribeRdpHostEvents(window);
+    }
+
+    private void SubscribeRdpHostEvents(MainWindow window)
+    {
+        window.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
+        window.RdpHost.LoginCompleted += OnRdpLoginCompleted;
     }
 
     /// <summary>
@@ -2584,30 +2477,157 @@ public sealed class ChildSessionService : IDisposable
         // 这一轮连接结束了，停止盯凭据弹窗；下一次连接会重新开始计数。
         _autoLogin?.StopWatching();
 
-        if (_pendingRdpSettingChanges != RdpSettingChange.None)
+        // 凭据错误重试没有意义，还会把账户往锁定策略上推。
+        // 这个判断必须在设置重连之前：否则改音频/分辨率触发的重连会先走设置重试，
+        // 用同一个错误密码再撞三次。
+        if (e.IsLogonFailure)
         {
-            if (_rdpSettingsReconnectRetryInProgress)
-            {
-                return;
-            }
+            _initialConnectionRetriesRemaining = 0;
 
-            if (_rdpSettingsReconnectRetriesRemaining > 0)
-            {
-                RetryRdpSettingsReconnectAsync(e);
-                return;
-            }
-
+            // 作废排队中的设置重连，以及它还在等待/延时里的那次尝试。
+            _settingsReconnectGeneration++;
             _pendingRdpSettingChanges = RdpSettingChange.None;
+            _rdpSettingsReconnectRetriesRemaining = 0;
+            _rdpSettingsReconnectRetryInProgress = false;
+        }
+        else
+        {
+            if (_pendingRdpSettingChanges != RdpSettingChange.None)
+            {
+                if (_rdpSettingsReconnectRetryInProgress)
+                {
+                    return;
+                }
+
+                if (_rdpSettingsReconnectRetriesRemaining > 0)
+                {
+                    RetryRdpSettingsReconnectAsync(e);
+                    return;
+                }
+
+                _pendingRdpSettingChanges = RdpSettingChange.None;
+            }
+
+            // 明确要靠换控件才能恢复的失败，在旧控件上重试没有意义，直接进重建。
+            if (!e.RecoverableByRecreatingHost
+                && _initialConnectionRetriesRemaining > 0
+                && !_connectionRetryInProgress)
+            {
+                RetryInitialConnectionAsync(e);
+                return;
+            }
         }
 
-        if (_initialConnectionRetriesRemaining > 0
-            && !_connectionRetryInProgress)
+        // 重试都失败后，试着换一个全新的 ActiveX 控件。控件内部状态卡死时，
+        // 原控件重试多少次都一样；每次连接只重建一次。
+        if (!e.IsLogonFailure && !_controlRecreatedForAttempt && !_disposed)
         {
-            RetryInitialConnectionAsync(e);
+            _controlRecreatedForAttempt = true;
+            RecreateRdpHostAndRetryAsync(e);
             return;
         }
 
         CompleteConnectionFailure(e);
+    }
+
+    /// <summary>
+    /// 重建 RDP ActiveX 控件并重连一次。用于控件内部状态卡死、普通重试无效的情况。
+    /// </summary>
+    private async void RecreateRdpHostAndRetryAsync(ChildSessionConnectionFailedEventArgs failure)
+    {
+        var generation = _connectionAttemptGeneration;
+        var settingsGeneration = _settingsReconnectGeneration;
+        var attemptCompletion = _connectionAttemptCompletionSource;
+        var window = _desktopWindow;
+        if (window is null)
+        {
+            CompleteConnectionFailure(failure);
+            return;
+        }
+
+        var eventsDetached = false;
+
+        try
+        {
+            // 重建要等两秒，别让原来的连接超时先把这次尝试判死。
+            _attemptDeadlineTick = Math.Max(
+                _attemptDeadlineTick,
+                Environment.TickCount64 + (long)HostRecreationDelay.TotalMilliseconds + 20_000);
+
+            RefreshState(Locale.Get("Svc.Status.Reconnecting"));
+
+            await Task.Delay(HostRecreationDelay, _disposeCancellationTokenSource.Token);
+            if (_disposed
+                || generation != _connectionAttemptGeneration
+                || settingsGeneration != _settingsReconnectGeneration
+                || !IsOwningStartStillActive(attemptCompletion)
+                || !ReferenceEquals(_desktopWindow, window))
+            {
+                return;
+            }
+
+            // 延迟期间不要解绑：用户可能取消这次启动后马上重新开始，
+            // 新启动会复用尚未替换的控件，提前解绑会让它收不到登录/失败通知。
+            // 等确认所有权后，再紧挨着替换控件解绑。
+            window.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
+            window.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
+            eventsDetached = true;
+
+            await window.Dispatcher.InvokeAsync(window.RecreateRdpHost);
+            AttachRdpHost(window);
+            eventsDetached = false;
+
+            // 全屏时 AttachRdpHost 会按持久设置恢复 SmartSizing，
+            // 覆盖掉全屏临时启用的自适应缩放；这里按当前显示器重新算一次。
+            window.ReapplyFullscreenScaling();
+
+            await Task.Delay(500, _disposeCancellationTokenSource.Token);
+            if (_disposed
+                || generation != _connectionAttemptGeneration
+                || settingsGeneration != _settingsReconnectGeneration
+                || !IsOwningStartStillActive(attemptCompletion))
+            {
+                return;
+            }
+
+            // 重建和等待已经消耗掉一部分预算；新连接应重新拿完整的单次尝试时间。
+            MarkAttemptStarted();
+            window.RdpHost.ReconnectToChildSession(DesktopSize);
+        }
+        catch (OperationCanceledException) when (_disposed)
+        {
+        }
+        catch (Exception exception) when (IsExpectedChildSessionException(exception))
+        {
+            var actual = exception.GetBaseException();
+            var errorCode = actual is COMException comException ? comException.ErrorCode : 0;
+            AppLog.Warn("重建 RDP 控件后重连失败。", exception);
+            CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
+                $"重建 RDP 连接控件后仍然失败：{actual.Message}",
+                errorCode));
+        }
+        finally
+        {
+            // 取消发生在重新挂载之前时，旧控件还活着，要把事件补回去，
+            // 否则下一次登录/失败通知就丢了。
+            if (eventsDetached && !_disposed && ReferenceEquals(_desktopWindow, window))
+            {
+                SubscribeRdpHostEvents(window);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 重建任务所属的连接尝试是否仍有效。
+    ///
+    /// 没有关联启动任务（设置重连、后台恢复等）时返回 true，保留原有恢复路径；
+    /// 有关联启动任务时，一旦该启动被取消或已经结束，就不允许重建流程再发起连接。
+    /// </summary>
+    private bool IsOwningStartStillActive(TaskCompletionSource<bool>? attemptCompletion)
+    {
+        return attemptCompletion is null
+               || (ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion)
+                   && !attemptCompletion.Task.IsCompleted);
     }
 
     /// <summary>
@@ -3083,6 +3103,7 @@ public sealed class ChildSessionService : IDisposable
     private async void RetryRdpSettingsReconnectAsync(
         ChildSessionConnectionFailedEventArgs firstFailure)
     {
+        using var operation = BeginSessionOperation(_disposeCancellationTokenSource.Token);
         _rdpSettingsReconnectRetryInProgress = true;
         ChildSessionConnectionFailedEventArgs? retryFailure = null;
 
@@ -3107,7 +3128,8 @@ public sealed class ChildSessionService : IDisposable
 
         try
         {
-            await Task.Delay(retryDelay, _disposeCancellationTokenSource.Token);
+            await WaitForSessionEndAsync(operation.Token);
+            await Task.Delay(retryDelay, operation.Token);
             if (_disposed
                 || generation != _settingsReconnectGeneration
                 || _pendingRdpSettingChanges == RdpSettingChange.None)
@@ -3120,7 +3142,7 @@ public sealed class ChildSessionService : IDisposable
             _rdpSettingsReconnectRetryInProgress = false;
             EnsureDesktopWindow().RdpHost.ReconnectToChildSession(DesktopSize);
         }
-        catch (OperationCanceledException) when (_disposed)
+        catch (OperationCanceledException)
         {
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
@@ -3146,6 +3168,7 @@ public sealed class ChildSessionService : IDisposable
 
     private async void RetryInitialConnectionAsync(ChildSessionConnectionFailedEventArgs firstFailure)
     {
+        using var operation = BeginSessionOperation(_disposeCancellationTokenSource.Token);
         _connectionRetryInProgress = true;
         ChildSessionConnectionFailedEventArgs? retryFailure = null;
 
@@ -3156,6 +3179,9 @@ public sealed class ChildSessionService : IDisposable
         var retryNumber = ConnectionRetryCount - _initialConnectionRetriesRemaining + 1;
         _initialConnectionRetriesRemaining--;
         var retryDelay = ConnectionRetryDelay;
+        // 记下发起时的启动代际：延时期间用户注销过或重新启动过的话，代际已变，
+        // 这次重试只是旧尝试的遗孤——按代际放弃，不能让它动新尝试的连接。
+        var startAttempt = _connectionAttemptCompletionSource;
 
         AppLog.Warn(
             $"分身 RDP 连接失败，将在 {retryDelay.TotalSeconds:0} 秒后重试"
@@ -3171,8 +3197,10 @@ public sealed class ChildSessionService : IDisposable
 
         try
         {
-            await Task.Delay(retryDelay, _disposeCancellationTokenSource.Token);
+            await WaitForSessionEndAsync(operation.Token);
+            await Task.Delay(retryDelay, operation.Token);
             if (_disposed
+                || !ReferenceEquals(_connectionAttemptCompletionSource, startAttempt)
                 || _connectionAttemptCompletionSource is null
                 || _connectionAttemptCompletionSource.Task.IsCompleted)
             {
@@ -3194,7 +3222,7 @@ public sealed class ChildSessionService : IDisposable
             // 否则这里直接退出会丢失已捕获的真实错误，最终只剩外层连接超时。
             _desktopWindow.RdpHost.ReconnectToChildSession(DesktopSize);
         }
-        catch (OperationCanceledException) when (_disposed)
+        catch (OperationCanceledException)
         {
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
@@ -3228,11 +3256,16 @@ public sealed class ChildSessionService : IDisposable
         var diagnosed = new ChildSessionConnectionFailedEventArgs(
             $"{e.Message}{BuildFailureDiagnosis()}",
             e.ErrorCode,
-            e.ExtendedErrorCode);
+            e.ExtendedErrorCode)
+        {
+            IsLogonFailure = e.IsLogonFailure,
+            RecoverableByRecreatingHost = e.RecoverableByRecreatingHost,
+            IsInteractiveLogon = e.IsInteractiveLogon
+        };
         _lastConnectionFailure = diagnosed;
         _autoLaunchPending = false;
         _initialConnectionRetriesRemaining = 0;
-        _credentialFailureSuspected = IsLikelyCredentialFailure(diagnosed);
+        _credentialFailureSuspected = e.IsLogonFailure || IsLikelyCredentialFailure(diagnosed);
 
         // 连接失败不等于子会话已经消失。启动项仍由孤儿恢复逻辑在确认会话
         // 不存在后写回；那之前必须保留守卫，防止断线的子会话继续拉起启动程序。
