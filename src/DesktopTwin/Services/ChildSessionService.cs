@@ -35,6 +35,7 @@ public sealed class ChildSessionService : IDisposable
     private bool _sessionClosing;
     private Task? _logoffOperation;
     private Task<uint?>? _logoffRequest;
+    private Task<uint?>? _nativeLogoffRequest;
     private bool _exitRequested;
     private SessionViewState? _publishedState;
 
@@ -150,8 +151,8 @@ public sealed class ChildSessionService : IDisposable
 
     public bool HasActiveChildSession()
     {
-        RefreshState();
-        return ChildSessionId is not null;
+        ThrowIfDisposed();
+        return _platform.TryGetChildSessionId() is not null;
     }
 
     public Task StartAsync() => StartAsync(null);
@@ -198,6 +199,8 @@ public sealed class ChildSessionService : IDisposable
     {
         if (_disposed || _sessionClosing || (expectedGeneration is { } expected && expected != StartGeneration))
             return Task.CompletedTask;
+        if (_nativeLogoffRequest is { IsCompleted: false })
+            return Task.FromException(new InvalidOperationException("上一项注销请求仍在等待 Windows 响应。"));
         if (_startOperation is { IsCompleted: false } running && _startOperationGeneration == StartGeneration)
             return running;
         _startOperationGeneration = StartGeneration;
@@ -402,6 +405,8 @@ public sealed class ChildSessionService : IDisposable
         if (!_dispatcher.CheckAccess())
             return _dispatcher.InvokeAsync(() => LogoffAndHideAsync(expectedSessionId));
         if (_logoffOperation is { IsCompleted: false } running) return running;
+        if (_nativeLogoffRequest is { IsCompleted: false })
+            return Task.FromException(new InvalidOperationException("上一项注销请求仍在等待 Windows 响应。"));
         _logoffRequest = null;
         return _logoffOperation = LogoffCoreAsync(expectedSessionId);
     }
@@ -417,8 +422,15 @@ public sealed class ChildSessionService : IDisposable
 
         _exitRequested = true;
         var completion = LogoffAndHideAsync();
-        _ = ObserveExitLogoffAsync(completion);
-        await (_logoffRequest is { } request ? request : completion);
+        var observing = ObserveExitLogoffAsync(completion);
+        try { await (_logoffRequest is { } request ? request : completion); }
+        catch
+        {
+            _exitRequested = false;
+            await observing;
+            _sessionClosing = false;
+            throw;
+        }
     }
 
     private static async Task ObserveExitLogoffAsync(Task completion)
@@ -446,11 +458,12 @@ public sealed class ChildSessionService : IDisposable
             TryDisconnectRdpHost();
             RefreshState(Locale.Get("Svc.Status.LoggingOff"));
 
-            _logoffRequest = (expectedSessionId ?? activeSessionId) is { } targetSessionId
+            _nativeLogoffRequest = (expectedSessionId ?? activeSessionId) is { } targetSessionId
                 ? _platform.RequestLogoffAsync(targetSessionId) : Task.FromResult<uint?>(null);
-            var operation = new SessionLogoffOperation(_logoffRequest,
+            var operation = new SessionLogoffOperation(_nativeLogoffRequest,
                 _platform.TryGetChildSessionId, TimeSpan.FromSeconds(15),
                 _timeProvider, _disposeCancellationTokenSource.Token);
+            _logoffRequest = operation.Request;
             await operation.Completion;
             var terminatedSessionId = await operation.Request;
             _desktopHost.Current?.Hide();
@@ -557,10 +570,11 @@ public sealed class ChildSessionService : IDisposable
 
         try
         {
-            if (!_exitRequested || _logoffRequest is not { IsCompletedSuccessfully: true })
+            if ((!_exitRequested || _logoffRequest is not { IsCompletedSuccessfully: true })
+                && _nativeLogoffRequest is not { IsCompleted: false })
             {
                 if (_platform.TryGetChildSessionId() is { } sessionId)
-                    _platform.RequestLogoffAsync(sessionId).GetAwaiter().GetResult();
+                    _platform.RequestLogoffAsync(sessionId).WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
             }
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))

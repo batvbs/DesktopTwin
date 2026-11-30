@@ -33,12 +33,13 @@ namespace DesktopTwinInputReceiver
             }
         }
 
-        private sealed class LeaseWatchdog : IDisposable
+        internal sealed class LeaseWatchdog : IDisposable
         {
+            private readonly object _gate = new object();
             private readonly ReceiverPipeStream _pipe;
             private readonly Timer _timer;
             private long _expiresAt = Stopwatch.GetTimestamp() + 20 * Stopwatch.Frequency;
-            private bool _armed, _first = true;
+            private bool _armed, _first = true, _disposed;
 
             internal LeaseWatchdog(ReceiverPipeStream pipe)
             {
@@ -48,32 +49,43 @@ namespace DesktopTwinInputReceiver
 
             internal void Renew(bool armed, long receivedAt)
             {
-                if (armed)
+                lock (_gate)
                 {
-                    Interlocked.Exchange(ref _expiresAt,
-                        receivedAt + RelativeInputProtocol.LeaseMilliseconds * Stopwatch.Frequency / 1000);
-                    if (!_armed) _timer.Change(RelativeInputProtocol.LeaseMilliseconds, Timeout.Infinite);
+                    if (_disposed) return;
+                    if (armed)
+                    {
+                        _expiresAt = receivedAt + RelativeInputProtocol.LeaseMilliseconds * Stopwatch.Frequency / 1000;
+                        if (!_armed) _timer.Change(RelativeInputProtocol.LeaseMilliseconds, Timeout.Infinite);
+                    }
+                    else if (_armed || _first)
+                    {
+                        _expiresAt = long.MaxValue;
+                        _timer.Change(Timeout.Infinite, Timeout.Infinite);
+                    }
+                    _armed = armed;
+                    _first = false;
                 }
-                else if (_armed || _first)
-                {
-                    Interlocked.Exchange(ref _expiresAt, long.MaxValue);
-                    _timer.Change(Timeout.Infinite, Timeout.Infinite);
-                }
-                _armed = armed;
-                _first = false;
             }
 
-            private void Observe()
+            internal void Observe()
             {
-                var deadline = Interlocked.Read(ref _expiresAt);
-                if (deadline == long.MaxValue) return;
-                var remaining = (deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
-                if (remaining <= 0) { _pipe.Cancel(); return; }
-                try { _timer.Change((int)remaining + 1, Timeout.Infinite); }
-                catch (ObjectDisposedException) { }
+                lock (_gate)
+                {
+                    if (_disposed || _expiresAt == long.MaxValue) return;
+                    var remaining = (_expiresAt - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+                    if (remaining <= 0) { _pipe.Cancel(); return; }
+                    _timer.Change((int)remaining + 1, Timeout.Infinite);
+                }
             }
 
-            public void Dispose() { _timer.Dispose(); }
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    _disposed = true;
+                    _timer.Dispose();
+                }
+            }
         }
     }
 }

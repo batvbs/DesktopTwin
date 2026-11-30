@@ -149,10 +149,16 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     internal List<uint> Logoffs { get; } = [];
     internal List<(uint Session, string Path, bool Elevated)> Launches { get; } = [];
     internal Task<uint?>? LogoffRequest { get; set; }
+    internal Exception? SessionQueryError { get; set; }
     internal Task? Launch { get; set; }
     internal CancellationToken LaunchCancellation { get; private set; }
     public bool IsChildSessionsEnabled() => Enabled;
-    public uint? TryGetChildSessionId() { Queries++; return SessionId; }
+    public uint? TryGetChildSessionId()
+    {
+        Queries++;
+        if (SessionQueryError is { } error) throw error;
+        return SessionId;
+    }
     public bool IsSessionActive(uint sessionId) => SessionActive;
     public void EnableChildSessions() { EnableCalls++; Enabled = true; }
     public void DisableChildSessions() => Enabled = false;

@@ -163,11 +163,30 @@ public sealed class EnvironmentCheckTests
     [InlineData("home-edition")]
     [InlineData("rdp-security-downgraded")]
     [InlineData("credential-rejected")]
+    [InlineData("termsrv-dll-tampered")]
     public async Task RemovedDiagnosticsDoNotOfferSystemRepairs(string issueId)
     {
         var result = await EnvironmentFixer.FixAsync(issueId, CancellationToken.None);
         Assert.False(result.Success);
         Assert.NotEmpty(result.Message);
+    }
+
+    [Fact]
+    public void DamagedOrMissingSystemFileOffersManualRepairOnly()
+    {
+        var states = new[]
+        {
+            new ChildSessionEnvironmentCheck.TermsrvFileState(true, false, true),
+            new ChildSessionEnvironmentCheck.TermsrvFileState(false, false, false)
+        };
+        foreach (var state in states)
+        {
+            var issue = Assert.IsType<ChildSessionEnvironmentCheck.Issue>(ChildSessionEnvironmentCheck.CreateTermsrvIssue(state));
+            Assert.False(issue.CanAutoFix);
+            Assert.Contains("sfc /scannow", issue.Detail);
+        }
+        Assert.Null(ChildSessionEnvironmentCheck.CreateTermsrvIssue(new(true, true, true)));
+        Assert.Null(ChildSessionEnvironmentCheck.CreateTermsrvIssue(new(true, false, false)));
     }
 
     [Fact]

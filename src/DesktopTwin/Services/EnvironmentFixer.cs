@@ -20,6 +20,10 @@ public static partial class EnvironmentFixer
 
     private static Result Fix(string issueId, CancellationToken cancellationToken)
     {
+        if ((issueId is "rdp-disabled" or "rdp-wrapper" or "termservice-dll-type" or "termservice-key-broken")
+            && HasActiveNonConsoleSession())
+            return new Result(false, Locale.Get("Fix.SessionsRunning"));
+
         switch (issueId)
         {
             case "termservice-stopped":
@@ -39,9 +43,6 @@ public static partial class EnvironmentFixer
 
             case "termservice-key-broken":
                 return FixServiceKey(cancellationToken);
-
-            case "termsrv-dll-tampered":
-                return FixTermsrvDll(cancellationToken);
 
             default:
                 return new Result(false, Locale.Get("Fix.NoAutoFix"));
@@ -176,21 +177,10 @@ public static partial class EnvironmentFixer
 
     private static bool HasActiveNonConsoleSession()
     {
-        var console = ChildSessionNativeMethods.TryGetConsoleSessionId();
-
         foreach (var session in ChildSessionNativeMethods.EnumerateSessions())
         {
-            if (session.SessionId == console)
-            {
-                continue;
-            }
-
-            if (session.SessionId == 0)
-            {
-                continue;
-            }
-
-            if (session.State == 0)
+            if (session.SessionId != 0 && session.State == 0
+                && !string.Equals(session.WinStationName, "Console", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

@@ -57,15 +57,6 @@ internal static class ChildSessionNativeMethods
     [DllImport("wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr memory);
 
-    [DllImport("wtsapi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool WTSQuerySessionInformationW(
-        IntPtr serverHandle,
-        uint sessionId,
-        int infoClass,
-        out IntPtr buffer,
-        out int bytesReturned);
-
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumChildWindows(
@@ -181,18 +172,23 @@ internal static class ChildSessionNativeMethods
 
     internal static uint? TryGetChildSessionId()
     {
-        return WTSGetChildSessionId(out var sessionId) && sessionId != NoChildSessionId
-            ? sessionId
-            : null;
+        var success = WTSGetChildSessionId(out var sessionId);
+        return ResolveChildSessionId(success, sessionId, success ? 0 : Marshal.GetLastPInvokeError());
+    }
+
+    internal static uint? ResolveChildSessionId(bool success, uint sessionId, int error)
+    {
+        if (success) return sessionId == NoChildSessionId ? null : sessionId;
+        if (error == ErrorNotFound) return null;
+        throw new Win32Exception(error, $"无法取得 RDP Child Session ID（Win32 错误 {error}）");
     }
 
     internal static IReadOnlyList<SessionInfo> EnumerateSessions()
     {
-        if (!WTSEnumerateSessionsW(CurrentServerHandle, 0, 1, out var buffer, out var count)
-            || buffer == IntPtr.Zero)
-        {
-            return [];
-        }
+        if (!WTSEnumerateSessionsW(CurrentServerHandle, 0, 1, out var buffer, out var count))
+            throw CreateLastWin32Exception("无法枚举 Windows 会话");
+        if (buffer == IntPtr.Zero)
+            return count == 0 ? [] : throw new InvalidOperationException("Windows 未返回会话列表。");
 
         var sessions = new List<SessionInfo>(count);
         try
@@ -203,18 +199,12 @@ internal static class ChildSessionNativeMethods
                 var item = Marshal.PtrToStructure<WtsSessionInfo>(
                     buffer + (index * size));
 
-                if (item.SessionId > ushort.MaxValue)
-                {
-                    continue;
-                }
-
                 sessions.Add(new SessionInfo(
-                    (uint)item.SessionId,
+                    item.SessionId,
                     item.WinStationName == IntPtr.Zero
                         ? string.Empty
                         : Marshal.PtrToStringUni(item.WinStationName) ?? string.Empty,
-                    item.State,
-                    QuerySessionUserName((uint)item.SessionId)));
+                    item.State));
             }
         }
         finally
@@ -223,19 +213,6 @@ internal static class ChildSessionNativeMethods
         }
 
         return sessions;
-    }
-
-    internal static uint? TryGetConsoleSessionId()
-    {
-        foreach (var session in EnumerateSessions())
-        {
-            if (string.Equals(session.WinStationName, "Console", StringComparison.OrdinalIgnoreCase))
-            {
-                return session.SessionId;
-            }
-        }
-
-        return null;
     }
 
     internal static int GetSessionState(uint sessionId)
@@ -252,31 +229,6 @@ internal static class ChildSessionNativeMethods
     }
 
     internal static bool IsSessionActive(uint sessionId) => GetSessionState(sessionId) == 0;
-
-    private static string QuerySessionUserName(uint sessionId)
-    {
-        const int userNameInfoClass = 5;
-
-        if (!WTSQuerySessionInformationW(
-                CurrentServerHandle,
-                sessionId,
-                userNameInfoClass,
-                out var buffer,
-                out _)
-            || buffer == IntPtr.Zero)
-        {
-            return string.Empty;
-        }
-
-        try
-        {
-            return Marshal.PtrToStringUni(buffer) ?? string.Empty;
-        }
-        finally
-        {
-            WTSFreeMemory(buffer);
-        }
-    }
 
     internal static uint? TerminateChildSession()
     {
@@ -431,7 +383,7 @@ internal static class ChildSessionNativeMethods
     [StructLayout(LayoutKind.Sequential)]
     private struct WtsSessionInfo
     {
-        internal int SessionId;
+        internal uint SessionId;
         internal IntPtr WinStationName;
         internal int State;
     }
@@ -440,5 +392,4 @@ internal static class ChildSessionNativeMethods
 internal readonly record struct SessionInfo(
     uint SessionId,
     string WinStationName,
-    int State,
-    string UserName);
+    int State);

@@ -17,8 +17,18 @@ internal sealed class SessionLogoffOperation
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        Request = request;
+        Request = AwaitRequestAsync(request, timeout, timeProvider, cancellationToken);
         Completion = ObserveAsync(getCurrentSessionId, timeout, timeProvider, cancellationToken);
+    }
+
+    private static async Task<uint?> AwaitRequestAsync(Task<uint?> request, TimeSpan timeout,
+        TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+        try { return await request.WaitAsync(timeout, timeProvider, cancellationToken).ConfigureAwait(false); }
+        catch (TimeoutException exception)
+        {
+            throw new TimeoutException("Windows 未在期限内确认注销请求；请等待后检查会话状态。", exception);
+        }
     }
 
     private async Task ObserveAsync(

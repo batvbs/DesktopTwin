@@ -33,16 +33,6 @@ public static partial class ChildSessionEnvironmentCheck
         "rdpwrap.ini"
     ];
 
-    private static readonly string[] TermsrvBackupNames =
-    [
-        ".termsrv.dll",
-        "termsrv.dll.bak",
-        "termsrv.dll.orig",
-        "termsrv.dll.rdpwrap",
-        "termsrv.dll.uninstall_bak",
-        "termsrv.dll.old"
-    ];
-
     internal readonly record struct ServiceDllEntry(bool Exists, RegistryValueKind Kind, string? Value);
 
     internal sealed record ServiceKeyDeviation(string Field, string Current, string Expect);
@@ -372,31 +362,24 @@ public static partial class ChildSessionEnvironmentCheck
 
     private static void CollectTermsrvIssue(List<Issue> issues)
     {
-        var state = GetTermsrvState();
-
-        if (state.Exists && (!state.Verified || state.Intact))
-        {
-            return;
-        }
-
+        var issue = CreateTermsrvIssue(GetTermsrvState());
+        if (issue is null) return;
         MarkTamperingObserved();
+        issues.Add(issue);
+    }
 
-        var backups = state.Backups.Count == 0
-            ? Locale.Get("Check.Termsrv.NoBackup")
-            : Locale.Format("Check.Termsrv.Backups", string.Join("、", state.Backups));
-
-        issues.Add(new Issue(
+    internal static Issue? CreateTermsrvIssue(TermsrvFileState state)
+    {
+        if (state.Exists && (!state.Verified || state.Intact)) return null;
+        return new Issue(
             "termsrv-dll-tampered",
             Locale.Get("Check.Termsrv.Title"),
             state.Exists
                 ? Locale.Get("Check.Termsrv.Summary.Dirty")
                 : Locale.Get("Check.Termsrv.Summary.Missing"),
-            Locale.Format(
-                state.Exists ? "Check.Termsrv.Detail.Dirty" : "Check.Termsrv.Detail.Missing",
-                backups),
+            Locale.Get(state.Exists ? "Check.Termsrv.Detail.Dirty.Manual" : "Check.Termsrv.Detail.Missing.Manual"),
             Severity.Warning,
-
-            CanAutoFix: true));
+            CanAutoFix: false);
     }
 
 
@@ -473,7 +456,7 @@ public static partial class ChildSessionEnvironmentCheck
             "termsrv-dll-tampered",
             "Check.Termsrv.Title",
             "Check.Termsrv.InactiveSummary",
-            "Check.Termsrv.InactiveDetail",
+            "Check.Termsrv.InactiveDetail.Manual",
             DescribeTermsrvState(termsrv),
             DescribeTermsrvState(termsrv));
     }

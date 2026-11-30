@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Security;
@@ -12,18 +11,14 @@ namespace DesktopTwin.Services;
 
 public static partial class ChildSessionEnvironmentCheck
 {
-    internal sealed record TermsrvFileState(
-        bool Exists,
-        bool Intact,
-        bool Verified,
-        IReadOnlyList<string> Backups);
+    internal sealed record TermsrvFileState(bool Exists, bool Intact, bool Verified);
 
     private static readonly object TermsrvGate = new();
 
     internal static event EventHandler? TermsrvVerificationCompleted;
 
-    internal static readonly SemaphoreSlim SfcGate = new(1, 1);
-    private static TermsrvFileState _termsrvState = new(false, false, false, Array.Empty<string>());
+    private static readonly SemaphoreSlim SfcGate = new(1, 1);
+    private static TermsrvFileState _termsrvState = new(false, false, false);
     private static DateTime _termsrvStateAt = DateTime.MinValue;
 
     private static int _termsrvGeneration;
@@ -40,10 +35,9 @@ public static partial class ChildSessionEnvironmentCheck
         lock (TermsrvGate)
         {
             var ttl = _termsrvState.Verified ? TermsrvVerifiedTtl : TermsrvUnverifiedTtl;
-            var current = _termsrvState with { Backups = CollectTermsrvBackups(system32) };
             if (_termsrvVerifyRunning || DateTime.UtcNow - _termsrvStateAt >= ttl)
-                return new TermsrvFileState(File.Exists(Path.Combine(system32, "termsrv.dll")), false, false, current.Backups);
-            return current;
+                return new TermsrvFileState(File.Exists(Path.Combine(system32, "termsrv.dll")), false, false);
+            return _termsrvState;
         }
     }
 
@@ -60,18 +54,17 @@ public static partial class ChildSessionEnvironmentCheck
             if (stale && !_termsrvVerifyRunning)
             {
                 _termsrvVerifyRunning = true;
-                var backups = CollectTermsrvBackups(system32);
                 var generation = _termsrvGeneration;
 
                 var cancellation = new CancellationTokenSource();
                 var token = cancellation.Token;
                 _termsrvVerificationCancellation = cancellation;
-                _ = Task.Run(() => VerifyTermsrvInBackgroundAsync(termsrvPath, backups, generation, cancellation, token));
+                _ = Task.Run(() => VerifyTermsrvInBackgroundAsync(termsrvPath, generation, cancellation, token));
             }
         }
     }
 
-    private static async Task VerifyTermsrvInBackgroundAsync(string path, IReadOnlyList<string> backups,
+    private static async Task VerifyTermsrvInBackgroundAsync(string path,
         int generation, CancellationTokenSource cancellation, CancellationToken token)
     {
         try
@@ -79,14 +72,14 @@ public static partial class ChildSessionEnvironmentCheck
             TermsrvFileState result;
             try
             {
-                result = await VerifyTermsrvAsync(path, backups,
+                result = await VerifyTermsrvAsync(path,
                     () => IsTermsrvGenerationCurrent(generation), token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (Exception exception)
             {
                 AppLog.Warn("校验 termsrv.dll 失败。", exception);
-                result = new TermsrvFileState(File.Exists(path), false, false, backups);
+                result = new TermsrvFileState(File.Exists(path), false, false);
             }
 
             lock (TermsrvGate)
@@ -143,76 +136,27 @@ public static partial class ChildSessionEnvironmentCheck
         }
     }
 
-    internal static TermsrvFileState VerifyTermsrvNow()
-    {
-        var system32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
-        var termsrvPath = Path.Combine(system32, "termsrv.dll");
-        var backups = CollectTermsrvBackups(system32);
-
-        int generation;
-        lock (TermsrvGate)
-        {
-            generation = ++_termsrvGeneration;
-            CancelPendingTermsrvVerification();
-        }
-
-        var result = VerifyTermsrvAsync(termsrvPath, backups, () => true, CancellationToken.None).GetAwaiter().GetResult();
-
-        lock (TermsrvGate)
-        {
-            if (generation != _termsrvGeneration)
-            {
-                return result;
-            }
-
-            _termsrvState = result;
-            _termsrvStateAt = DateTime.UtcNow;
-            _termsrvVerifyRunning = false;
-        }
-
-        return result;
-    }
-
     private static async Task<TermsrvFileState> VerifyTermsrvAsync(string termsrvPath,
-        IReadOnlyList<string> backups, Func<bool> isCurrent, CancellationToken cancellationToken)
+        Func<bool> isCurrent, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!File.Exists(termsrvPath))
         {
-            return new TermsrvFileState(false, false, false, backups);
+            return new TermsrvFileState(false, false, false);
         }
 
         if (!IsElevated())
         {
-            return new TermsrvFileState(true, false, false, backups);
+            return new TermsrvFileState(true, false, false);
         }
 
         var exitCode = await RunSfcVerifyFileAsync(termsrvPath, isCurrent, cancellationToken).ConfigureAwait(false);
         return exitCode switch
         {
-            0 => new TermsrvFileState(true, true, true, backups),
-            1 => new TermsrvFileState(true, false, true, backups),
-            _ => new TermsrvFileState(true, false, false, backups)
+            0 => new TermsrvFileState(true, true, true),
+            1 => new TermsrvFileState(true, false, true),
+            _ => new TermsrvFileState(true, false, false)
         };
-    }
-
-    internal static IReadOnlyList<string> CollectBackupsNow()
-    {
-        return CollectTermsrvBackups(Environment.GetFolderPath(Environment.SpecialFolder.System));
-    }
-
-    private static List<string> CollectTermsrvBackups(string system32)
-    {
-        var backups = new List<string>();
-        foreach (var name in TermsrvBackupNames)
-        {
-            if (File.Exists(Path.Combine(system32, name)))
-            {
-                backups.Add(name);
-            }
-        }
-
-        return backups;
     }
 
     private static Task<int> RunSfcVerifyFileAsync(string path, Func<bool> isCurrent, CancellationToken cancellationToken)

@@ -257,6 +257,38 @@ public sealed class SessionLifecycleTests
     }
 
     [Fact]
+    public async Task FailedSessionQueryDoesNotLogOffOrReportNoSession()
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionQueryError = new Win32Exception(5);
+        await Assert.ThrowsAsync<Win32Exception>(() => rig.Service.LogoffAndHideAsync());
+        Assert.Throws<Win32Exception>(() => rig.Service.HasActiveChildSession());
+        Assert.Empty(rig.Platform.Logoffs);
+        rig.Platform.SessionQueryError = null;
+    }
+
+    [Fact]
+    public async Task TimedOutLogoffCannotBeRetriedWhileTheNativeRequestIsPending()
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 17;
+        var native = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Platform.LogoffRequest = native.Task;
+        var exit = rig.Service.RequestLogoffForExitAsync();
+        rig.Advance(TimeSpan.FromSeconds(15));
+        await Assert.ThrowsAsync<TimeoutException>(() => exit);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.LogoffAndHideAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.StartAsync());
+        Assert.Single(rig.Platform.Logoffs);
+        rig.Platform.SessionId = null;
+        native.SetResult(17);
+        var start = rig.Service.StartAsync();
+        rig.View.Client.Login();
+        await start;
+        Assert.Single(rig.View.Client.Connections);
+    }
+
+    [Fact]
     public async Task ExpectedSessionMismatchDoesNotCancelTheCurrentStartOrLogoffAReplacement()
     {
         using var rig = new SessionTestRig();
