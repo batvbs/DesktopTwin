@@ -349,6 +349,10 @@ public sealed class SessionLifecycleTests
         await Assert.ThrowsAsync<TimeoutException>(() => logoff);
         native.SetResult(17);
         await rig.Service.RequestLogoffForExitAsync();
+        rig.Platform.SessionId = 18;
+        await rig.Service.StartAsync();
+        Assert.Empty(rig.View.Client.Connections);
+        await rig.Service.RequestLogoffForExitAsync();
         rig.Service.Dispose();
         Assert.Single(rig.Platform.Logoffs);
     }

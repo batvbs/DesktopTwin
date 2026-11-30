@@ -419,11 +419,14 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
+        if (_exitRequested && _logoffRequest is { IsCompletedSuccessfully: true }) return;
         if (_logoffOperation is not { IsCompleted: false }
             && _nativeLogoffRequest is { IsCompletedSuccessfully: true } accepted
             && accepted.Result is { } acceptedId && _platform.TryGetChildSessionId() == acceptedId)
         {
             _exitRequested = true;
+            _sessionClosing = true;
+            _logoffRequest = accepted;
             return;
         }
         _exitRequested = true;
