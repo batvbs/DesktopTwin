@@ -873,10 +873,24 @@ internal sealed class DiagnosticsWindow : FluentWindow
             }
 
             updated = Locale.Get("Diag.Restart.ScopeChanged") + "\n\n" + updated;
-            var confirmed = await Dialogs.ConfirmAsync(
-                updated,
-                Locale.Get("Diag.Restart.Title"),
-                Locale.Get("Diag.Restart.Continue"));
+
+            bool confirmed;
+            try
+            {
+                confirmed = await Dialogs.ConfirmAsync(
+                    updated,
+                    Locale.Get("Diag.Restart.Title"),
+                    Locale.Get("Diag.Restart.Continue"));
+            }
+            catch (Exception exception)
+            {
+                _restartInProgress = false;
+                _statusText.Text = Locale.Format(
+                    "Diag.Status.RestartScheduleFailed",
+                    exception.GetBaseException().Message);
+                AppLog.Warn("打开重启范围确认失败。", exception);
+                return;
+            }
 
             if (!confirmed || _closed)
             {
