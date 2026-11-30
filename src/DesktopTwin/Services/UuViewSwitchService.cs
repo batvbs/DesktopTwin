@@ -381,7 +381,8 @@ internal sealed class UuViewSwitchService : IDisposable
         if (childSession is { } sessionId)
         {
             var disconnected = await WaitUntilAsync(
-                () => !ChildSessionNativeMethods.IsSessionActive(sessionId),
+                () => ChildSessionNativeMethods.TryQuerySessionActive(sessionId, out var active)
+                      && !active,
                 DisconnectWait,
                 cancellationToken).ConfigureAwait(false);
 
@@ -390,7 +391,8 @@ internal sealed class UuViewSwitchService : IDisposable
                 // 客户端断开没生效时，从 WTS 层面补一刀。
                 _ = ChildSessionNativeMethods.DisconnectSession(sessionId);
                 disconnected = await WaitUntilAsync(
-                    () => !ChildSessionNativeMethods.IsSessionActive(sessionId),
+                    () => ChildSessionNativeMethods.TryQuerySessionActive(sessionId, out var active)
+                          && !active,
                     DisconnectWait,
                     cancellationToken).ConfigureAwait(false);
 

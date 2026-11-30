@@ -33,6 +33,11 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
     private double? _headerRight;
     private bool _updatePending;
 
+    /// <summary>
+    /// 标记「互斥槽位」的 Tag：同 Tag 的多个元素物理上共用一个位置，宽度只计一份。
+    /// </summary>
+    internal const string MutuallyExclusiveSlotTag = "MutuallyExclusiveSlot";
+
     public double MinimumGap
     {
         get => (double)GetValue(MinimumGapProperty);
@@ -180,9 +185,7 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
         //
         // 反过来「都算」会多折一个按钮，但那是可接受的方向：少显示一个按钮还能从
         // 「更多」下拉找到，被系统按钮盖住则直接点不到。
-        var requiredWidth = AssociatedObject.Children
-            .OfType<FrameworkElement>()
-            .Sum(GetCachedWidth);
+        var requiredWidth = SumRequiredWidth();
         var collapsedElements = new HashSet<FrameworkElement>();
 
         foreach (var element in collapsibleElements)
@@ -212,6 +215,26 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
         AssociatedObject.SetCurrentValue(
             FrameworkElement.MaxWidthProperty,
             stillOverflows ? availableWidth : double.PositiveInfinity);
+    }
+
+    private double SumRequiredWidth()
+    {
+        var total = 0.0;
+        var countedSlots = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var element in AssociatedObject.Children.OfType<FrameworkElement>())
+        {
+            if (element.Tag is string slot
+                && slot.Length > 0
+                && !countedSlots.Add(slot))
+            {
+                continue;
+            }
+
+            total += GetCachedWidth(element);
+        }
+
+        return total;
     }
 
     private void CacheMissingElementWidths()

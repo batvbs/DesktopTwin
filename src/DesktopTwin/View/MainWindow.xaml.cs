@@ -101,9 +101,44 @@ public partial class MainWindow : FluentWindow
     private HwndSource? _windowSource;
 
     /// <summary>
+    /// 是否处于全屏。供 WindowResizeBehavior 暂停记录窗口位置。
+    /// </summary>
+    public static readonly DependencyProperty IsFullscreenProperty =
+        DependencyProperty.Register(
+            nameof(IsFullscreen),
+            typeof(bool),
+            typeof(MainWindow),
+            new PropertyMetadata(false));
+
+    public bool IsFullscreen
+    {
+        get => (bool)GetValue(IsFullscreenProperty);
+        private set => SetValue(IsFullscreenProperty, value);
+    }
+
+    /// <summary>
     /// 承载 RDP ActiveX 的宿主控件。
     /// </summary>
-    internal RdpActiveXHost RdpHost { get; } = new();
+    internal RdpActiveXHost RdpHost { get; private set; } = new();
+
+    /// <summary>
+    /// 重建 RDP ActiveX 控件。用于控件内部状态卡死、重连多次仍失败的情况。
+    /// 只替换控件，不重建主窗口。
+    /// </summary>
+    internal void RecreateRdpHost()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(RecreateRdpHost);
+            return;
+        }
+
+        var old = RdpHost;
+        RdpFormsHost.Child = null;
+        old.Dispose();
+        RdpHost = new RdpActiveXHost();
+        RdpFormsHost.Child = RdpHost;
+    }
 
     /// <summary>
     /// 是否允许直接关闭窗口（应用退出或服务主动关闭时为 true）。
@@ -421,6 +456,7 @@ public partial class MainWindow : FluentWindow
         _smartSizingBeforeFullscreen = _settings.Current.Session.SmartSizing;
 
         _isFullscreen = true;
+        IsFullscreen = true;
 
         _suppressStateChange = true;
         try
@@ -535,6 +571,7 @@ public partial class MainWindow : FluentWindow
         }
 
         _childSessionService.SetSmartSizing(_smartSizingBeforeFullscreen, persist: false);
+        IsFullscreen = false;
     }
 
     /// <summary>

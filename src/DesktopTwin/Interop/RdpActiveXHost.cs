@@ -542,10 +542,15 @@ internal sealed class RdpActiveXHost : AxHost
             ? $"{failureTitle}。\n\n断开原因：{FormatErrorCode(disconnectReason)}\n扩展原因：{FormatErrorCode(extendedDisconnectReason)}"
             : $"{failureTitle}：{errorDescription}\n\n断开原因：{FormatErrorCode(disconnectReason)}\n扩展原因：{FormatErrorCode(extendedDisconnectReason)}";
 
+        var isLogonFailure = ChildSessionLogonFailure.IsRejectedDisconnectCode(disconnectReason)
+                              || ChildSessionLogonFailure.IsRejectedExtendedReason(
+                                  extendedDisconnectReason);
+
         ReportConnectionFailure(
             message,
             disconnectReason,
-            extendedDisconnectReason);
+            extendedDisconnectReason,
+            isLogonFailure: isLogonFailure);
     }
 
     private async void ConnectPendingReconnect()
@@ -604,10 +609,19 @@ internal sealed class RdpActiveXHost : AxHost
 
         while (DateTime.UtcNow < deadline)
         {
-            var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-            if (sessionId is null || !ChildSessionNativeMethods.IsSessionActive(sessionId.Value))
+            // 查询失败不能当成「会话已经释放」，否则会立刻重连，撞上服务端的「访问被拒绝」。
+            if (ChildSessionNativeMethods.TryQueryChildSessionId(out var sessionId))
             {
-                return;
+                if (sessionId is null)
+                {
+                    return;
+                }
+
+                if (ChildSessionNativeMethods.TryQuerySessionActive(sessionId.Value, out var active)
+                    && !active)
+                {
+                    return;
+                }
             }
 
             await Task.Delay(200);
@@ -636,17 +650,27 @@ internal sealed class RdpActiveXHost : AxHost
 
         var message =
             $"RDP 登录阶段：{GetLogonErrorDescription(errorCode)}\n\n错误代码：{FormatErrorCode(errorCode)}";
+        var isLogonFailure = ChildSessionLogonFailure.IsRejectedLogonCode(errorCode);
+        var isInteractiveLogon = ChildSessionLogonFailure.IsInteractiveLogonCode(errorCode);
+
         if (IsNonTerminalLogonEvent(errorCode))
         {
-            _lastConnectionDiagnostic =
-                new ChildSessionConnectionFailedEventArgs(message, errorCode);
+            _lastConnectionDiagnostic = new ChildSessionConnectionFailedEventArgs(
+                message,
+                errorCode)
+            {
+                IsLogonFailure = isLogonFailure,
+                IsInteractiveLogon = isInteractiveLogon
+            };
             return;
         }
 
         _connectionAttemptInProgress = false;
         ReportConnectionFailure(
             message.Replace("RDP 登录阶段：", "RDP 登录失败：", StringComparison.Ordinal),
-            errorCode);
+            errorCode,
+            isLogonFailure: isLogonFailure,
+            isInteractiveLogon: isInteractiveLogon);
     }
 
     private int TryGetExtendedDisconnectReason()
@@ -690,7 +714,10 @@ internal sealed class RdpActiveXHost : AxHost
     private void ReportConnectionFailure(
         string message,
         int errorCode,
-        int? extendedErrorCode = null)
+        int? extendedErrorCode = null,
+        bool isLogonFailure = false,
+        bool recoverableByRecreatingHost = false,
+        bool isInteractiveLogon = false)
     {
         if (_connectionFailureReported)
         {
@@ -703,7 +730,12 @@ internal sealed class RdpActiveXHost : AxHost
             new ChildSessionConnectionFailedEventArgs(
                 message,
                 errorCode,
-                extendedErrorCode));
+                extendedErrorCode)
+            {
+                IsLogonFailure = isLogonFailure,
+                RecoverableByRecreatingHost = recoverableByRecreatingHost,
+                IsInteractiveLogon = isInteractiveLogon
+            });
     }
 
     private static bool IsNormalDisconnect(
@@ -762,7 +794,8 @@ internal sealed class RdpActiveXHost : AxHost
     private static bool IsNonTerminalLogonEvent(int errorCode)
     {
         // 这些代码表示登录仍在继续或 ActiveX 正在显示可交互选项，不应提前判定连接失败。
-        return errorCode is -5 or -4 or -2 or 3;
+        // 2 = LOGON_FAILED_OTHER：控件弹出了交互式登录界面，连接是通的，等用户输入。
+        return errorCode is -5 or -4 or -2 or 2 or 3;
     }
 
     private object GetRequiredOcx()
@@ -830,6 +863,10 @@ internal sealed class RdpActiveXHost : AxHost
             // 这里以前是静默返回的：连不上时完全看不出是「没提供凭据」还是
             // 「提供了但认证失败」，两种情况的修法完全不同。
             AppLog.Info("自动登录：本次连接没有可用凭据，将走交互式输入。");
+
+            // 控件会在多次连接间保留上一次的 ClearTextPassword；不清掉的话，
+            // 用户关闭自动登录后仍可能被旧密码静默登录。
+            TryClearStoredPassword(client);
             return;
         }
 
@@ -872,6 +909,20 @@ internal sealed class RdpActiveXHost : AxHost
         catch (Exception exception) when (IsCredentialStepException(exception))
         {
             AppLog.Warn("设置 RDP 登录密码失败，将退回手动输入。", exception);
+        }
+    }
+
+    private static bool TryClearStoredPassword(object client)
+    {
+        try
+        {
+            ((IMsRdpClientNonScriptable)client).ResetPassword();
+            return true;
+        }
+        catch (Exception exception) when (IsCredentialStepException(exception))
+        {
+            AppLog.Warn("自动登录：清除 RDP 控件里残留的密码失败。", exception);
+            return false;
         }
     }
 
