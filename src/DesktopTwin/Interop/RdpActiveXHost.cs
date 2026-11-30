@@ -655,12 +655,19 @@ internal sealed class RdpActiveXHost : AxHost
 
         if (IsNonTerminalLogonEvent(errorCode))
         {
+            // 2 表示控件已经弹出登录界面在等用户输入。3/-4/-5 也可能随后出现，
+            // 不能把「仍在等待输入」的状态清掉，否则连接超时会掐掉用户正在输的界面。
+            // -2 是继续登录流程（界面通常已关闭），只有它能清掉该状态。
+            var interactiveLogonStillPending = isInteractiveLogon
+                || (errorCode != -2
+                    && _lastConnectionDiagnostic?.IsInteractiveLogon == true);
+
             _lastConnectionDiagnostic = new ChildSessionConnectionFailedEventArgs(
                 message,
                 errorCode)
             {
                 IsLogonFailure = isLogonFailure,
-                IsInteractiveLogon = isInteractiveLogon
+                IsInteractiveLogon = interactiveLogonStillPending
             };
             return;
         }

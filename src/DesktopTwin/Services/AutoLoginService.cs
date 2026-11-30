@@ -193,16 +193,20 @@ internal sealed class AutoLoginService : IDisposable
     /// <summary>
     /// 清除「当前账户」已保存的密码；其它账户的记录保留。
     /// </summary>
-    public void ClearPassword()
+    /// <returns>密码已删除或本来就不存在时返回 true；删除失败返回 false。</returns>
+    public bool ClearPassword()
     {
         ThrowIfDisposed();
-        CredentialManagerHelper.DeleteCredential(GetCredentialTargetName(UserName));
+        var deleted = CredentialManagerHelper.DeleteCredential(
+            GetCredentialTargetName(UserName));
 
-        // 删除 API 失败时不一定抛异常；回读确认，避免界面显示已清除但下次仍静默登录。
-        if (HasStoredPassword)
+        // 删除 API 失败时不一定抛异常；把结果交给调用方，避免界面显示已清除但下次仍静默登录。
+        if (!deleted)
         {
             AppLog.Warn("自动登录：清除已保存的密码失败，凭据管理器里仍有该账户的记录。");
         }
+
+        return deleted;
     }
 
     private static string GetCredentialTargetName(string userName)

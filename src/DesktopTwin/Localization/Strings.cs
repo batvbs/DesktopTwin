@@ -534,6 +534,8 @@ internal static class Strings
         Pair("AutoLogin.SaveFailed.Message", "无法加密保存密码，请查看日志。自动登录不会启用。"),
         Pair("AutoLogin.Cleared.Title", "已清除密码"),
         Pair("AutoLogin.Cleared.Message", "自动登录已关闭，重连分身时需要手动输入密码。"),
+        Pair("AutoLogin.ClearFailed.Title", "清除失败"),
+        Pair("AutoLogin.ClearFailed.Message", "无法从 Windows 凭据管理器删除密码，请查看日志后重试。自动登录已关闭。"),
         Pair("AutoLogin.Disabled.Title", "已关闭自动登录"),
         Pair("AutoLogin.Disabled.Message", "重连分身时会重新要求手动输入密码。"),
         Pair("AutoLogin.Enabled.Title", "已启用自动登录"),

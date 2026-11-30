@@ -31,6 +31,9 @@ public sealed class CredentialManagerHelperTests
 
             Assert.True(CredentialManagerHelper.DeleteCredential(target));
             Assert.Null(CredentialManagerHelper.ReadCredential(target));
+
+            // 记录已经不存在也算删除成功：ClearPassword 依赖这个语义避免误报失败。
+            Assert.True(CredentialManagerHelper.DeleteCredential(target));
         }
         finally
         {

@@ -388,39 +388,64 @@ internal static class ChildSessionNativeMethods
         TryQuerySessionActive(sessionId, out var active) && active;
 
     /// <summary>
-    /// 会话是否既 Active、又已经完成登录（用户名非空）。
-    /// 用于判断「重新附着已有会话」是否真的可用；只看 Active 会把停在改密界面的会话当成可用。
+    /// 会话是否已经完成登录（用户名非空）。
+    ///
+    /// 只有明确查到空用户名才返回 false；查询本身失败时按「未知但仍可能已登录」处理，
+    /// 避免一次 WTS 查询失败就把本来正常的桌面判成未登录并强制重连。
     /// </summary>
-    internal static bool IsSessionLoggedOnAndActive(uint sessionId)
+    internal static bool IsSessionLoggedOn(uint sessionId)
     {
-        return TryQuerySessionActive(sessionId, out var active)
-               && active
-               && !string.IsNullOrWhiteSpace(QuerySessionUserName(sessionId));
+        return !TryQuerySessionUserName(sessionId, out var userName)
+               || !string.IsNullOrWhiteSpace(userName);
     }
 
     /// <summary>
     /// 读会话的登录用户名。取不到时返回空串。
     /// </summary>
-    private static string QuerySessionUserName(uint sessionId)
+    private static string QuerySessionUserName(uint sessionId) =>
+        TryQuerySessionUserName(sessionId, out var userName) ? userName : string.Empty;
+
+    /// <summary>
+    /// 读会话的登录用户名，并区分「查询失败」和「明确为空」。
+    /// </summary>
+    internal static bool TryQuerySessionUserName(uint sessionId, out string userName)
     {
-        if (!WTSQuerySessionInformationW(
-                CurrentServerHandle,
-                sessionId,
-                WtsUserName,
-                out var buffer,
-                out _)
-            || buffer == IntPtr.Zero)
-        {
-            return string.Empty;
-        }
+        userName = string.Empty;
+        var buffer = IntPtr.Zero;
 
         try
         {
-            return Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            if (!WTSQuerySessionInformationW(
+                    CurrentServerHandle,
+                    sessionId,
+                    WtsUserName,
+                    out buffer,
+                    out _)
+                || buffer == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            userName = Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is DllNotFoundException
+                                              or EntryPointNotFoundException)
+        {
+            return false;
         }
         finally
         {
-            WTSFreeMemory(buffer);
+            if (buffer != IntPtr.Zero)
+            {
+                try
+                {
+                    WTSFreeMemory(buffer);
+                }
+                catch (DllNotFoundException)
+                {
+                }
+            }
         }
     }
 
