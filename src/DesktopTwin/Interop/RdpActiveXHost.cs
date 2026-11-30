@@ -160,12 +160,17 @@ internal sealed class RdpActiveXHost : AxHost
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
 
-        ApplyCredentials(client);
-
         _connectionAttemptInProgress = true;
         _connectionFailureReported = false;
         _lastConnectionDiagnostic = null;
         _disconnectRequested = false;
+
+        if (!ApplyCredentials(client))
+        {
+            _connectionAttemptInProgress = false;
+            return;
+        }
+
         try
         {
             RunComStep(Locale.Get("Rdp.Step.Connect"), () => InvokeComMethod(client, "Connect"));
@@ -862,7 +867,8 @@ internal sealed class RdpActiveXHost : AxHost
     /// 每一步都单独兜住异常：凭据设不上只是退回「让用户自己输」，
     /// 不该因为一个可选属性不支持就让整次连接失败。
     /// </summary>
-    private void ApplyCredentials(object client)
+    /// <returns>可以继续连接返回 true；残留密码清不掉时返回 false。</returns>
+    private bool ApplyCredentials(object client)
     {
         var credential = _credentialProvider?.Invoke();
         if (credential is not { } value || string.IsNullOrWhiteSpace(value.UserName))
@@ -873,8 +879,20 @@ internal sealed class RdpActiveXHost : AxHost
 
             // 控件会在多次连接间保留上一次的 ClearTextPassword；不清掉的话，
             // 用户关闭自动登录后仍可能被旧密码静默登录。
-            TryClearStoredPassword(client);
-            return;
+            if (!TryClearStoredPassword(client))
+            {
+                // 无法确认旧密码已清除时不能继续连接：控件可能复用上一次的
+                // ClearTextPassword，绕过用户关闭自动登录的意图。
+                // 3 是非凭据、非交互式的通用错误码，具体原因看消息。
+                ReportConnectionFailure(
+                    "RDP 控件里残留的密码清除失败，已停止本次连接。",
+                    3,
+                    isLogonFailure: false,
+                    recoverableByRecreatingHost: true);
+                return false;
+            }
+
+            return true;
         }
 
         AppLog.Info(
@@ -905,7 +923,7 @@ internal sealed class RdpActiveXHost : AxHost
 
         if (string.IsNullOrEmpty(value.Password))
         {
-            return;
+            return true;
         }
 
         try
@@ -917,6 +935,8 @@ internal sealed class RdpActiveXHost : AxHost
         {
             AppLog.Warn("设置 RDP 登录密码失败，将退回手动输入。", exception);
         }
+
+        return true;
     }
 
     private static bool TryClearStoredPassword(object client)

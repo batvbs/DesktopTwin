@@ -781,10 +781,17 @@ public sealed class ChildSessionService : IDisposable
                     return false;
                 }
 
-                await StartAsync(cancellationToken).ConfigureAwait(true);
+                var started = await StartAsync(cancellationToken).ConfigureAwait(true);
 
                 // StartAsync 可能已经重建并释放了旧控件；之后只使用当前控件。
                 host = EnsureDesktopWindow().RdpHost;
+
+                // 凭据被拒时重试没有意义，后台恢复也不该绕开这条策略。
+                if (!started && _lastConnectionFailure?.IsLogonFailure == true)
+                {
+                    AppLog.Warn("后台重连分身：凭据被拒，停止自动重试。");
+                    break;
+                }
 
                 // Connected 属性和会话状态会脱节：断开后属性可能还是 1，
                 // 于是看起来「已连上」，而实际会话停在 Disconnected。两个都要查。
@@ -1557,7 +1564,9 @@ public sealed class ChildSessionService : IDisposable
                 _pendingRdpSettingChanges = RdpSettingChange.None;
             }
 
-            if (_initialConnectionRetriesRemaining > 0
+            // 明确要靠换控件才能恢复的失败，在旧控件上重试没有意义，直接进重建。
+            if (!e.RecoverableByRecreatingHost
+                && _initialConnectionRetriesRemaining > 0
                 && !_connectionRetryInProgress)
             {
                 RetryInitialConnectionAsync(e);
@@ -1603,10 +1612,6 @@ public sealed class ChildSessionService : IDisposable
 
             RefreshState(Locale.Get("Svc.Status.Reconnecting"));
 
-            window.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
-            window.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
-            eventsDetached = true;
-
             await Task.Delay(HostRecreationDelay, _disposeCancellationTokenSource.Token);
             if (_disposed
                 || generation != _connectionAttemptGeneration
@@ -1616,6 +1621,13 @@ public sealed class ChildSessionService : IDisposable
             {
                 return;
             }
+
+            // 延迟期间不要解绑：用户可能取消这次启动后马上重新开始，
+            // 新启动会复用尚未替换的控件，提前解绑会让它收不到登录/失败通知。
+            // 等确认所有权后，再紧挨着替换控件解绑。
+            window.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
+            window.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
+            eventsDetached = true;
 
             await window.Dispatcher.InvokeAsync(window.RecreateRdpHost);
             AttachRdpHost(window);

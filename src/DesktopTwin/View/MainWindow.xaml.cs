@@ -133,10 +133,14 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        // 先构造新控件：构造失败时旧控件还挂在窗口上，下一次启动仍能继续用，
+        // 不会留下「RdpHost 指向已释放实例、Child 为空」的死状态。
+        var replacement = new RdpActiveXHost();
+
         var old = RdpHost;
         RdpFormsHost.Child = null;
         old.Dispose();
-        RdpHost = new RdpActiveXHost();
+        RdpHost = replacement;
         RdpFormsHost.Child = RdpHost;
     }
 
