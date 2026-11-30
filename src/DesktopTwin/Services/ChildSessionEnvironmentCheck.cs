@@ -490,7 +490,7 @@ public static partial class ChildSessionEnvironmentCheck
             "InstallationType");
         if (!string.IsNullOrWhiteSpace(installationType))
         {
-            return string.Equals(installationType, "Server", StringComparison.OrdinalIgnoreCase);
+            return IsServerInstallationType(installationType);
         }
 
         // 旧版本没有 InstallationType；改读内核产品类型：
@@ -502,6 +502,16 @@ public static partial class ChildSessionEnvironmentCheck
         return string.Equals(productType, "ServerNT", StringComparison.OrdinalIgnoreCase)
                || string.Equals(productType, "LanmanNT", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// InstallationType 是否表示 Windows Server。
+    ///
+    /// Server Core 安装报告的是 <c>Server Core</c> 而不是 <c>Server</c>，
+    /// 两者都必须算作 Server，否则 Core 版会拿到客户端的 TermService 默认值。
+    /// </summary>
+    internal static bool IsServerInstallationType(string? installationType) =>
+        string.Equals(installationType, "Server", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(installationType, "Server Core", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// TermService 在当前系统上的默认可执行映像。

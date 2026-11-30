@@ -18,6 +18,19 @@ public sealed class EnvironmentCheckTests
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "termsrv.dll");
 
     [Theory]
+    [InlineData("Server", true)]
+    [InlineData("server", true)]
+    [InlineData("Server Core", true)]
+    [InlineData("server core", true)]
+    [InlineData("Client", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void 只有Server与ServerCore才算服务器安装类型(string? installationType, bool expected)
+    {
+        Assert.Equal(expected, ChildSessionEnvironmentCheck.IsServerInstallationType(installationType));
+    }
+
+    [Theory]
     [InlineData(@"%SystemRoot%\System32\svchost.exe -k NetworkService")]
     [InlineData(@"C:\Windows\System32\svchost.exe -k NetworkService")]
     [InlineData(@"%SystemRoot%\System32\svchost.exe -k termsvcs")]

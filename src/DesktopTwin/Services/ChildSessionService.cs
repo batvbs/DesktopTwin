@@ -368,19 +368,14 @@ public sealed class ChildSessionService : IDisposable
         }
 
         // 远程桌面服务没起来时尽力拉起；起不来也继续尝试连接，失败后由诊断面板解释。
+        var termServiceStarted = false;
         try
         {
-            var termServiceStarted = await Task.Run(() =>
+            termServiceStarted = await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return TryStartTermServiceIfStopped(out _);
             }, cancellationToken).WaitAsync(cancellationToken);
-
-            // 刚拉起服务后重新采集诊断快照，避免连接失败时仍引用「服务未运行」的旧结论。
-            if (termServiceStarted)
-            {
-                await RefreshEnvironmentCheckAsync(cancellationToken);
-            }
         }
         catch (OperationCanceledException)
         {
@@ -389,6 +384,24 @@ public sealed class ChildSessionService : IDisposable
         catch (Exception exception)
         {
             AppLog.Warn("尝试启动远程桌面服务失败，继续启动。", exception);
+        }
+
+        // 刚拉起服务后重新采集诊断快照，避免连接失败时仍引用「服务未运行」的旧结论。
+        // 刷新同样是尽力而为：失败只记日志，不影响本次启动。
+        if (termServiceStarted)
+        {
+            try
+            {
+                await RefreshEnvironmentCheckAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("启动远程桌面服务后刷新环境预检失败，继续启动。", exception);
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();

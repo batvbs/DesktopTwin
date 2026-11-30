@@ -203,16 +203,29 @@ internal static class ChildSessionNativeMethods
     ///
     /// 失败时返回空数组而不是抛异常：调用方（UU 视角切换）在切换过程中会被别的进程
     /// 反复改变会话状态，查询失败是常态，不该让一次查询失败打断整个切换流程。
+    ///
+    /// 需要区分「没有会话」和「查询失败」的调用方请用 <see cref="TryEnumerateSessions"/>。
     /// </summary>
-    internal static IReadOnlyList<SessionInfo> EnumerateSessions()
+    internal static IReadOnlyList<SessionInfo> EnumerateSessions() =>
+        TryEnumerateSessions(out var sessions) ? sessions : [];
+
+    /// <summary>
+    /// 枚举本机全部会话，并明确报告查询是否成功。
+    ///
+    /// 修复流程要靠它决定「能不能安全重启 TermService」：查询失败时不能当成
+    /// 「没有远程会话」，否则可能直接把正在使用的远程桌面踢掉。
+    /// </summary>
+    internal static bool TryEnumerateSessions(out IReadOnlyList<SessionInfo> sessions)
     {
+        sessions = [];
+
         if (!WTSEnumerateSessionsW(CurrentServerHandle, 0, 1, out var buffer, out var count)
             || buffer == IntPtr.Zero)
         {
-            return [];
+            return false;
         }
 
-        var sessions = new List<SessionInfo>(count);
+        var list = new List<SessionInfo>(count);
         try
         {
             var size = Marshal.SizeOf<WtsSessionInfo>();
@@ -227,7 +240,7 @@ internal static class ChildSessionNativeMethods
                     continue;
                 }
 
-                sessions.Add(new SessionInfo(
+                list.Add(new SessionInfo(
                     (uint)item.SessionId,
                     item.WinStationName == IntPtr.Zero
                         ? string.Empty
@@ -241,7 +254,8 @@ internal static class ChildSessionNativeMethods
             WTSFreeMemory(buffer);
         }
 
-        return sessions;
+        sessions = list;
+        return true;
     }
 
     /// <summary>
@@ -250,9 +264,15 @@ internal static class ChildSessionNativeMethods
     /// 先按 WinStation 名找 Console：<c>WTSGetActiveConsoleSessionId</c> 在会话切换的瞬间
     /// 会短暂返回别的值（甚至 0xFFFFFFFF），只靠它会认错会话。
     /// </summary>
-    internal static uint? TryGetConsoleSessionId()
+    internal static uint? TryGetConsoleSessionId() =>
+        TryGetConsoleSessionId(EnumerateSessions());
+
+    /// <summary>
+    /// 在已枚举的会话快照里找 Console 会话，避免重复枚举导致两次结果不一致。
+    /// </summary>
+    internal static uint? TryGetConsoleSessionId(IReadOnlyList<SessionInfo> sessions)
     {
-        foreach (var session in EnumerateSessions())
+        foreach (var session in sessions)
         {
             if (string.Equals(session.WinStationName, "Console", StringComparison.OrdinalIgnoreCase))
             {

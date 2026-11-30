@@ -259,9 +259,17 @@ public static partial class EnvironmentFixer
     /// </summary>
     private static bool HasActiveNonConsoleSession()
     {
-        var console = ChildSessionNativeMethods.TryGetConsoleSessionId();
+        // 枚举失败时不能当成「没有远程会话」：需要重启 TermService 的修复一旦误判，
+        // 在 Server 上可能直接断开唯一的远程入口。宁可拒绝修复（fail closed）。
+        if (!ChildSessionNativeMethods.TryEnumerateSessions(out var sessions))
+        {
+            AppLog.Warn("枚举本机会话失败，按存在活动会话处理，跳过需要重启服务的修复。");
+            return true;
+        }
 
-        foreach (var session in ChildSessionNativeMethods.EnumerateSessions())
+        var console = ChildSessionNativeMethods.TryGetConsoleSessionId(sessions);
+
+        foreach (var session in sessions)
         {
             if (session.SessionId == console)
             {
