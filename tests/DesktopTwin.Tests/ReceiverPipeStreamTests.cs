@@ -1,5 +1,7 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Diagnostics;
+using System.Reflection;
 using DesktopTwin.Input;
 using DesktopTwinInputReceiver;
 
@@ -8,6 +10,57 @@ namespace DesktopTwin.Tests;
 [Collection(WindowsDesktopTestGroup.Name)]
 public sealed class ReceiverPipeStreamTests
 {
+    [Fact]
+    public Task ExpirationAndRenewalAreSerialized() => WithPipeAsync(async (_, io) =>
+    {
+        using var watchdog = new ReceiverLoop.LeaseWatchdog(io);
+        watchdog.Renew(true, Stopwatch.GetTimestamp() - 2 * Stopwatch.Frequency);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var pipeGate = typeof(ReceiverPipeStream).GetField("_gate", flags)!.GetValue(io)!;
+        var watchdogGate = typeof(ReceiverLoop.LeaseWatchdog).GetField("_gate", flags)!.GetValue(watchdog)!;
+        var callback = new Thread(watchdog.Observe) { IsBackground = true };
+        using var renewed = new ManualResetEventSlim();
+        Task? renewal = null;
+        bool entered;
+        bool renewedBeforeCancellation;
+        lock (pipeGate)
+        {
+            callback.Start();
+            entered = SpinWait.SpinUntil(() =>
+            {
+                if (!Monitor.TryEnter(watchdogGate)) return true;
+                Monitor.Exit(watchdogGate);
+                return false;
+            }, TimeSpan.FromSeconds(5));
+            if (entered)
+                renewal = Task.Run(() => { watchdog.Renew(true, Stopwatch.GetTimestamp()); renewed.Set(); });
+            renewedBeforeCancellation = entered && renewed.Wait(TimeSpan.FromMilliseconds(150));
+        }
+        Assert.True(callback.Join(TimeSpan.FromSeconds(5)));
+        if (renewal is not null) await renewal.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(entered);
+        Assert.False(renewedBeforeCancellation);
+        Assert.Throws<IOException>(() => io.Read(io.RequestBytes, 0, 0));
+    });
+
+    [Fact]
+    public Task OldCallbackHonorsCompletedRenewal() => WithPipeAsync((_, io) =>
+    {
+        using var watchdog = new ReceiverLoop.LeaseWatchdog(io);
+        watchdog.Renew(true, Stopwatch.GetTimestamp() - 2 * Stopwatch.Frequency);
+        var gate = typeof(ReceiverLoop.LeaseWatchdog)
+            .GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(watchdog)!;
+        var callback = new Thread(watchdog.Observe) { IsBackground = true };
+        lock (gate)
+        {
+            callback.Start();
+            watchdog.Renew(true, Stopwatch.GetTimestamp());
+        }
+        Assert.True(callback.Join(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, io.Read(io.RequestBytes, 0, 0));
+        return Task.CompletedTask;
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

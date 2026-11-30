@@ -74,4 +74,41 @@ public sealed class SessionLogoffOperationTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.Completion);
         Assert.Equal((uint?)17, await operation.Request);
     }
+
+    [Fact]
+    public async Task PendingRequestHasABoundedWaitAndDoesNotHideTheUnknownOutcome()
+    {
+        var source = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var time = new ManualSessionTime();
+        var operation = new SessionLogoffOperation(source.Task,
+            () => throw new InvalidOperationException("Must not observe before the request succeeds."),
+            TimeSpan.FromSeconds(5), time, CancellationToken.None);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<TimeoutException>(() => operation.Request);
+        await Assert.ThrowsAsync<TimeoutException>(() => operation.Completion);
+        Assert.False(source.Task.IsCompleted);
+        source.SetResult(17);
+    }
+
+    [Fact]
+    public async Task PendingRequestCanStopWaitingWhenDisposed()
+    {
+        var source = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = new CancellationTokenSource();
+        var operation = new SessionLogoffOperation(source.Task, () => 17,
+            TimeSpan.FromSeconds(5), new ManualSessionTime(), cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.Completion);
+        Assert.False(source.Task.IsCompleted);
+        source.SetResult(17);
+    }
+
+    [Fact]
+    public async Task SessionQueryFailureDoesNotConfirmLogoff()
+    {
+        var failure = new System.ComponentModel.Win32Exception(5);
+        var operation = new SessionLogoffOperation(Task.FromResult<uint?>(17), () => throw failure,
+            TimeSpan.FromSeconds(5), new ManualSessionTime(), CancellationToken.None);
+        Assert.Same(failure, await Assert.ThrowsAsync<System.ComponentModel.Win32Exception>(() => operation.Completion));
+    }
 }

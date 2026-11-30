@@ -765,11 +765,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void CopyDiagnostics()
+    private async Task CopyDiagnosticsAsync()
     {
         try
         {
-            var snapshot = ChildSessionEnvironmentCheck.BuildDiagnosticSnapshot();
+            var issues = _diagnosticsWindow?.CurrentIssues;
+            var snapshot = await Task.Run(() => ChildSessionEnvironmentCheck.BuildDiagnosticSnapshot(issues));
+            if (_disposed) return;
             Clipboard.SetText(snapshot);
             ShowNotification(
                 Locale.Get("Notify.EnvCopied.Title"),

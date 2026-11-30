@@ -196,7 +196,7 @@ public static partial class ChildSessionEnvironmentCheck
         return builder.ToString();
     }
 
-    public static string BuildDiagnosticSnapshot()
+    public static string BuildDiagnosticSnapshot(IReadOnlyList<Issue>? existingIssues = null)
     {
         var builder = new StringBuilder();
 
@@ -234,7 +234,9 @@ public static partial class ChildSessionEnvironmentCheck
             _lastConnectionFailureSummary ?? Locale.Get("Check.None")));
         builder.AppendLine(Locale.Format("Check.Snapshot.LogDirectory", AppLog.LogDirectory));
 
-        var issues = Collect();
+        var issues = new List<Issue>();
+        foreach (var issue in existingIssues ?? Collect())
+            if (issue.IssueSeverity != Severity.Inactive) issues.Add(issue);
         builder.AppendLine();
         builder.AppendLine(Locale.Get("Check.Snapshot.Header"));
         builder.AppendLine(issues.Count == 0 ? Locale.Get("Check.NoIssues") : BuildSummary(issues));

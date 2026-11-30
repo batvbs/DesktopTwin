@@ -745,17 +745,13 @@ public partial class MainWindow : FluentWindow
         {
             if (DataContext is MainWindowViewModel viewModel)
                 viewModel.IsSessionClosing = true;
-            try { await _childSessionService.RequestLogoffForExitAsync(); }
-            catch (Exception exception) when (exception is InvalidOperationException
-                or System.ComponentModel.Win32Exception or ObjectDisposedException)
-            {
-                AppLog.Warn("退出时注销分身会话失败，仍尝试清理临时启动任务。", exception);
-            }
+            await _childSessionService.RequestLogoffForExitAsync();
             await ExitApplicationAsync();
         }
         catch (Exception error)
         {
-            AppLog.Error("退出未完成，临时任务清理必须先完成。", error);
+            if (DataContext is MainWindowViewModel viewModel) viewModel.IsSessionClosing = false;
+            AppLog.Error("退出未完成。", error);
             await Dialogs.ErrorAsync(error.Message, Locale.Get("Main.Title"));
         }
         finally { _exitRequestInProgress = false; }

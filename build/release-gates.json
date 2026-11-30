@@ -138,6 +138,9 @@
       "DesktopTwin.Tests.SessionLifecycleTests.ConnectedActiveSessionDoesNotReconnect",
       "DesktopTwin.Tests.SessionLifecycleTests.ExitDoesNotTreatRejectedLogoffRequestAsAccepted",
       "DesktopTwin.Tests.SessionLifecycleTests.ExitJoinsTheAcceptedRequestWithoutWaitingForWindowsCleanup",
+      "DesktopTwin.Tests.SessionLifecycleTests.FailedSessionQueryDoesNotLogOffOrReportNoSession",
+      "DesktopTwin.Tests.SessionLifecycleTests.TimedOutLogoffCannotBeRetriedWhileTheNativeRequestIsPending",
+      "DesktopTwin.Tests.ChildSessionNativeMethodsTests.ChildSessionQueryDistinguishesMissingSessionFromFailure",
       "DesktopTwin.Tests.SessionLifecycleTests.ExpectedSessionMismatchDoesNotCancelTheCurrentStartOrLogoffAReplacement",
       "DesktopTwin.Tests.SessionLifecycleTests.ExpiredStartCannotJoinNewGeneration",
       "DesktopTwin.Tests.SessionLifecycleTests.HiddenWindowStaysHiddenAndStatusQueueIsBoundedDuringBusyUi",
@@ -153,6 +156,9 @@
       "DesktopTwin.Tests.SessionLogoffOperationTests.ExitCanFinishAfterRequestWhileWindowsIsStillCleaningUp",
       "DesktopTwin.Tests.SessionLogoffOperationTests.FailedRequestIsNotReportedAsAcceptedOrCompleted",
       "DesktopTwin.Tests.SessionLogoffOperationTests.MissingSessionNeedsNoCompletionPolling",
+      "DesktopTwin.Tests.SessionLogoffOperationTests.PendingRequestHasABoundedWaitAndDoesNotHideTheUnknownOutcome",
+      "DesktopTwin.Tests.SessionLogoffOperationTests.PendingRequestCanStopWaitingWhenDisposed",
+      "DesktopTwin.Tests.SessionLogoffOperationTests.SessionQueryFailureDoesNotConfirmLogoff",
       "DesktopTwin.Tests.SessionLogoffOperationTests.ReplacementSessionIsNotWaitedOn"
     ]
   },
@@ -218,6 +224,8 @@
   "INPUT006": {
     "description": "Framework receiver IO reuses pinned buffers and completion state, drains canceled operations before freeing storage, and retains ordered framing, lease renewal, idle behavior and exactly-once held-input cleanup on EOF, malformed input, close and blocked read/write timeouts.",
     "tests": [
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.ExpirationAndRenewalAreSerialized",
+      "DesktopTwin.Tests.ReceiverPipeStreamTests.OldCallbackHonorsCompletedRenewal",
       "DesktopTwin.Tests.ReceiverPipeStreamTests.EveryTerminationReleasesHeldKeysAndButtonsOnce(termination: \"disconnect\")",
       "DesktopTwin.Tests.ReceiverPipeStreamTests.EveryTerminationReleasesHeldKeysAndButtonsOnce(termination: \"partial\")",
       "DesktopTwin.Tests.ReceiverPipeStreamTests.EveryTerminationReleasesHeldKeysAndButtonsOnce(termination: \"malformed\")",
@@ -396,20 +404,19 @@
     ]
   },
   "BGI001": {
-    "description": "Diagnostics follow the pinned BetterGI scope; Hello is reference-only, removed issues cannot modify the system, incomplete scans remain visible, and fresh healthy/unknown integrity evidence cannot start repair.",
+    "description": "Diagnostics follow the pinned BetterGI scope; Hello and system file integrity are reference-only, removed issues cannot modify the system, and incomplete scans remain visible.",
     "tests": [
       "DesktopTwin.Tests.EnvironmentCheckTests.DiagnosticScopeMatchesBetterGiBaseline",
       "DesktopTwin.Tests.EnvironmentCheckTests.WindowsHelloIsReferenceOnly",
       "DesktopTwin.Tests.EnvironmentCheckTests.IncompletePersistenceScanWithNoHitsRemainsVisible",
+      "DesktopTwin.Tests.DiagnosticSnapshotTests.ExistingDiagnosticIssuesAvoidASecondScanAndExcludeInactiveItems",
       "DesktopTwin.Tests.PresentationLifecycleTests.DisconnectedFullscreenDoesNotForceTopmost",
       "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"hello-only\")",
       "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"home-edition\")",
       "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"rdp-security-downgraded\")",
       "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"credential-rejected\")",
-      "DesktopTwin.Tests.TermsrvRepairTests.HealthyOrUnverifiedFilesNeverStartRepair",
-      "DesktopTwin.Tests.TermsrvRepairTests.ConfirmedDamageOrMissingFileRunsOnlyOneRepairAndPreservesItsResult",
-      "DesktopTwin.Tests.TermsrvRepairTests.CancellationBeforeOrDuringVerificationCannotStartRepair",
-      "DesktopTwin.Tests.TermsrvRepairTests.FailedVerificationCannotFallThroughToRepair"
+      "DesktopTwin.Tests.EnvironmentCheckTests.RemovedDiagnosticsDoNotOfferSystemRepairs(issueId: \"termsrv-dll-tampered\")",
+      "DesktopTwin.Tests.EnvironmentCheckTests.DamagedOrMissingSystemFileOffersManualRepairOnly"
     ]
   }
 }

@@ -108,6 +108,8 @@ internal sealed class DiagnosticsWindow : FluentWindow
     }
 
     internal void RefreshNow() => Refresh();
+    internal IReadOnlyList<ChildSessionEnvironmentCheck.Issue>? CurrentIssues =>
+        _renderedSignature is null ? null : _lastIssues;
 
     private Grid BuildLayout()
     {
@@ -217,7 +219,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
             Margin = new Thickness(0, 0, 8, 0),
             ToolTip = Locale.Get("Diag.Button.Feedback.ToolTip")
         };
-        feedbackButton.Click += (_, _) => OpenFeedbackPage();
+        feedbackButton.Click += async (_, _) => await OpenFeedbackPageAsync();
 
         buttons.Children.Add(closeButton);
         buttons.Children.Add(refreshButton);
@@ -584,7 +586,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
         "termservice-stopped" => Locale.Get("Diag.FixHint.TermServiceStopped"),
         "termservice-dll-type" => Locale.Get("Diag.FixHint.DllType"),
         "termservice-key-broken" => Locale.Get("Diag.FixHint.ServiceKey"),
-        "termsrv-dll-tampered" => Locale.Get("Diag.FixHint.Termsrv"),
         _ => Locale.Get("Diag.FixHint.Default")
     };
 
@@ -624,20 +625,23 @@ internal sealed class DiagnosticsWindow : FluentWindow
         }
     }
 
-    private void OpenFeedbackPage()
+    private async Task OpenFeedbackPageAsync()
     {
         var copied = true;
         try
         {
-            Clipboard.SetText(ChildSessionEnvironmentCheck.BuildDiagnosticSnapshot());
+            var issues = CurrentIssues;
+            var snapshot = await Task.Run(() => ChildSessionEnvironmentCheck.BuildDiagnosticSnapshot(issues));
+            if (_closed) return;
+            Clipboard.SetText(snapshot);
         }
-        catch (Exception exception) when (exception is System.Runtime.InteropServices.ExternalException
-                                              or InvalidOperationException)
+        catch (Exception exception)
         {
             copied = false;
             AppLog.Warn("复制环境信息失败，继续打开反馈页面。", exception);
         }
 
+        if (_closed) return;
         var title = $"[Bug] {BuildFeedbackTitle()}";
 
         try
