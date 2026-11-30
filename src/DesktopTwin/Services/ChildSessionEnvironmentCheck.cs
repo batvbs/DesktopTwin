@@ -493,11 +493,14 @@ public static partial class ChildSessionEnvironmentCheck
             return string.Equals(installationType, "Server", StringComparison.OrdinalIgnoreCase);
         }
 
-        // 旧版本没有 InstallationType；ProductType：1=工作站，2=域控，3=服务器。
-        return ReadInt(
+        // 旧版本没有 InstallationType；改读内核产品类型：
+        // ServerNT=成员服务器，LanmanNT=域控制器，WinNT=工作站。
+        var productType = ReadString(
             RegistryHive.LocalMachine,
-            CurrentVersionRegistryPath,
-            "ProductType") is 2 or 3;
+            @"SYSTEM\CurrentControlSet\Control\ProductOptions",
+            "ProductType");
+        return string.Equals(productType, "ServerNT", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(productType, "LanmanNT", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
