@@ -45,6 +45,8 @@ public sealed class EnvironmentCheckTests
 
     [Theory]
     [InlineData(@"C:\tools\rdpwrap.exe -k termsvcs")]
+    [InlineData(@"C:\evil\svchost.exe -k termsvcs")]
+    [InlineData(@"%USERPROFILE%\svchost.exe -k NetworkService")]
     [InlineData(@"C:\Windows\System32\svchost.exe -k LocalService")]
     [InlineData(@"C:\Windows\System32\svchost.exe -k termsvcs-broken")]
     [InlineData(@"C:\Windows\System32\svchost.exe -k NetworkServiceX")]

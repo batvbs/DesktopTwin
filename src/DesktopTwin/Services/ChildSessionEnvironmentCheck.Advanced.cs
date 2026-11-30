@@ -1177,19 +1177,25 @@ public static partial class ChildSessionEnvironmentCheck
     internal static bool IsAcceptableTermServiceImagePath(string imagePath, bool serverSku)
     {
         var expanded = Environment.ExpandEnvironmentVariables(imagePath);
-        if (expanded.IndexOf("svchost.exe", StringComparison.OrdinalIgnoreCase) < 0)
+
+        // 可执行文件必须就是系统目录下的 svchost.exe；C:\evil\svchost.exe 同名但不合法。
+        var match = Regex.Match(
+            expanded,
+            @"^\s*""?(?<exe>[^""]+?)""?\s+-k\s+(?<group>\S+)",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        var expectedExe = Path.Combine(Environment.SystemDirectory, "svchost.exe");
+        if (!string.Equals(match.Groups["exe"].Value, expectedExe, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
         // -k 后面的参数是服务组名，必须整体比较；不能用子串，否则 termsvcs-broken 也会通过。
-        var group = Regex.Match(expanded, @"(?:^|\s)-k\s+(\S+)", RegexOptions.IgnoreCase);
-        if (!group.Success)
-        {
-            return false;
-        }
-
-        var serviceGroup = group.Groups[1].Value;
+        var serviceGroup = match.Groups["group"].Value;
         return string.Equals(serviceGroup, "NetworkService", StringComparison.OrdinalIgnoreCase)
                || (serverSku && string.Equals(serviceGroup, "termsvcs", StringComparison.OrdinalIgnoreCase));
     }
