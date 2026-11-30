@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Threading;
 using DesktopTwin.Localization;
@@ -30,11 +32,27 @@ internal static class RepairRestartService
 
     private static EnvironmentFixer.Result Schedule(string mode, bool repairTermsrv)
     {
-        var root = RepairRestartPaths.EnsureRoot();
-        var directory = Path.Combine(
-            root,
-            DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N")[..6]);
-        Directory.CreateDirectory(directory);
+        string root;
+        string directory;
+        try
+        {
+            root = RepairRestartPaths.EnsureRoot();
+            directory = Path.Combine(
+                root,
+                DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N")[..6]);
+            Directory.CreateDirectory(directory);
+            RepairRestartPaths.Harden(directory);
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or PlatformNotSupportedException
+                                              or PrivilegeNotHeldException)
+        {
+            AppLog.Warn("加固修复目录失败，拒绝创建 SYSTEM 重启任务。", exception);
+            return new EnvironmentFixer.Result(
+                false,
+                Locale.Format("Diag.Status.RestartScheduleFailed", exception.GetBaseException().Message));
+        }
 
         var taskName = "DesktopTwin-Repair-" + Guid.NewGuid().ToString("N")[..8];
         var scriptPath = Path.Combine(directory, "repair.ps1");
@@ -457,7 +475,24 @@ internal sealed record PendingRestartState(
                 return null;
             }
 
-            return JsonSerializer.Deserialize<PendingRestartState>(File.ReadAllText(path));
+            if (!RepairRestartPaths.IsTrustedFile(path))
+            {
+                AppLog.Warn($"忽略不可信的待重启标记：{path}");
+                return null;
+            }
+
+            var state = JsonSerializer.Deserialize<PendingRestartState>(File.ReadAllText(path));
+            if (state is null)
+            {
+                return null;
+            }
+
+            // 只接受修复目录下、且所有者为管理员/SYSTEM 的备份文件。
+            return state with
+            {
+                RegBackupPath = RepairRestartPaths.TrustedPath(state.RegBackupPath),
+                ParamsBackupPath = RepairRestartPaths.TrustedPath(state.ParamsBackupPath)
+            };
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
@@ -486,7 +521,225 @@ internal static class RepairRestartPaths
 
     internal static string EnsureRoot()
     {
-        Directory.CreateDirectory(Root);
+        var desktopTwin = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "DesktopTwin");
+        HardenDirectory(desktopTwin);
+        HardenDirectory(Path.Combine(desktopTwin, "repair"));
         return Root;
+    }
+
+    internal static void Harden(string path) => HardenDirectory(path);
+
+    /// <summary>
+    /// 文件是否由 SYSTEM/Administrators 拥有，且没有普通用户可写/可改权限的 ACE。
+    /// 用于拒绝标准用户在加固前预埋的标记或备份文件。
+    /// </summary>
+    internal static bool IsTrustedFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            var security = new FileInfo(path).GetAccessControl();
+            var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (!IsTrustedSid(owner))
+            {
+                return false;
+            }
+
+            const FileSystemRights dangerous = FileSystemRights.Write
+                                                | FileSystemRights.Delete
+                                                | FileSystemRights.ChangePermissions
+                                                | FileSystemRights.TakeOwnership;
+
+            foreach (FileSystemAccessRule rule in security.GetAccessRules(
+                         includeExplicit: true,
+                         includeInherited: true,
+                         targetType: typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow)
+                {
+                    continue;
+                }
+
+                if (rule.IdentityReference is SecurityIdentifier sid && IsTrustedSid(sid))
+                {
+                    continue;
+                }
+
+                if ((rule.FileSystemRights & dangerous) != 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or PlatformNotSupportedException
+                                              or PrivilegeNotHeldException)
+        {
+            AppLog.Warn($"检查修复文件权限失败：{path}", exception);
+            return false;
+        }
+    }
+
+    internal static string? TrustedPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException
+                                              or NotSupportedException
+                                              or PathTooLongException)
+        {
+            return null;
+        }
+
+        var root = Root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+               && IsTrustedFile(fullPath)
+            ? fullPath
+            : null;
+    }
+
+    private static bool IsTrustedSid(SecurityIdentifier? sid)
+    {
+        if (sid is null)
+        {
+            return false;
+        }
+
+        if (sid.IsWellKnown(WellKnownSidType.LocalSystemSid)
+            || sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+        {
+            return true;
+        }
+
+        // 某些环境里文件所有者是当前管理员账户本身，而不是 Administrators 组。
+        try
+        {
+            return WindowsIdentity.GetCurrent().User is { } user && sid.Equals(user);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException
+                                              or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 只允许 SYSTEM 和 Administrators 写入。
+    ///
+    /// 这些文件会被 SYSTEM 计划任务当作脚本执行；如果标准用户能预建目录或改写文件，
+    /// 就相当于把任意代码提升到 SYSTEM。这里先接管所有者，再用一个只含两条 ACE 的
+    /// 受保护 DACL 覆盖原 ACL（显式 ACE 也一并清掉）。
+    /// </summary>
+    private static void HardenDirectory(string path)
+    {
+        if (File.Exists(path))
+        {
+            throw new IOException($"修复目录被同名文件占用：{path}");
+        }
+
+        var info = new DirectoryInfo(path);
+        if (!info.Exists)
+        {
+            info.Create();
+        }
+
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new IOException($"拒绝使用重解析点目录：{path}");
+        }
+
+        TakeOwnership(path);
+
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var administrators = new SecurityIdentifier(
+            WellKnownSidType.BuiltinAdministratorsSid,
+            null);
+        var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            system,
+            FileSystemRights.FullControl,
+            inheritance,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            administrators,
+            FileSystemRights.FullControl,
+            inheritance,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+
+        info.SetAccessControl(security);
+
+        // 设置 ACL 后再确认一次，防止中途被替换成 junction/符号链接。
+        if ((new DirectoryInfo(path).Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new IOException($"修复目录在加固过程中变成了重解析点：{path}");
+        }
+    }
+
+    private static void TakeOwnership(string path)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "takeown.exe"),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        startInfo.ArgumentList.Add("/f");
+        startInfo.ArgumentList.Add(path);
+        startInfo.ArgumentList.Add("/a");
+
+        using var process = Process.Start(startInfo);
+        if (process is null)
+        {
+            throw new IOException($"无法启动 takeown.exe：{path}");
+        }
+
+        process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
+        if (!process.WaitForExit(15_000))
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                                                  or System.ComponentModel.Win32Exception)
+            {
+                // 已退出。
+            }
+
+            throw new IOException($"接管目录所有者超时：{path}");
+        }
+
+        if (process.ExitCode != 0)
+        {
+            throw new IOException(
+                $"接管目录所有者失败（{process.ExitCode}）：{path} {error.Trim()}");
+        }
     }
 }

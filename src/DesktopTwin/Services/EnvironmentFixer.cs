@@ -76,7 +76,10 @@ public static partial class EnvironmentFixer
                 RepairRestartPaths.PendingCandidate,
                 JsonSerializer.Serialize(state));
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or PlatformNotSupportedException
+                                              or System.Security.AccessControl.PrivilegeNotHeldException)
         {
             AppLog.Warn("备份待重启修改的旧值失败。", exception);
         }
