@@ -111,6 +111,7 @@ internal sealed class StartupGuardService : IDisposable
     private readonly DateTime _guardStartedUtc;
     private long _loginCompletedTimestamp;
     private uint _loginCompletedSessionId;
+    private DateTime? _loginCompletedLogonTime;
     private long _sessionFirstSeenTimestamp;
     private long _logonIdentityUnknownSinceTimestamp;
     private uint _observedSessionId;
@@ -203,6 +204,7 @@ internal sealed class StartupGuardService : IDisposable
         }
 
         var completedAtTimestamp = Stopwatch.GetTimestamp();
+        var completedLogonTime = TryGetChildSessionLogonTime(sessionId);
         lock (_loginStateLock)
         {
             var update = ApplyLoginCompletedNotification(
@@ -211,6 +213,7 @@ internal sealed class StartupGuardService : IDisposable
                 completedAtTimestamp);
             _loginCompletedSessionId = update.Completion.SessionId;
             _loginCompletedTimestamp = update.Completion.CompletedAtTimestamp;
+            _loginCompletedLogonTime = completedLogonTime;
             if (update.InvalidateObservedSession)
             {
                 // Monitor 是唯一会改基线和当前观察状态的一方；用请求位把
@@ -751,7 +754,11 @@ internal sealed class StartupGuardService : IDisposable
                     // 会话号可能被 Windows 复用。登录时间发生变化或从未知变为
                     // 已知时必须丢弃旧基线，否则新会话会被误判成已经常驻。
                     AppLog.Info("子会话登录身份已变化，启动项守卫已重置会话状态。");
-                    ResetObservedSession();
+                    var preserveLoginNotification =
+                        childLogonTime is { } confirmedLogonTime
+                        && _loginCompletedSessionId == targetSessionId
+                        && _loginCompletedLogonTime == confirmedLogonTime;
+                    ResetObservedSession(preserveLoginCompletion: preserveLoginNotification);
                 }
 
                 if (_observedSessionId == 0)
@@ -777,7 +784,7 @@ internal sealed class StartupGuardService : IDisposable
                         + "登录阶段结束后只拦截会话 0 服务拉起的副本。");
                 }
 
-                var allowDirectFallback = IsLoginFallbackPhase(targetSessionId);
+                var allowDirectFallback = IsLoginFallbackPhase(targetSessionId, unknownLogonDuration);
                 if (!allowDirectFallback && !_loggedResidentPhase)
                 {
                     _loggedResidentPhase = true;
@@ -857,11 +864,14 @@ internal sealed class StartupGuardService : IDisposable
             {
                 _loginCompletedSessionId = 0;
                 _loginCompletedTimestamp = 0;
+                _loginCompletedLogonTime = null;
             }
         }
     }
 
-    private bool IsLoginFallbackPhase(uint targetSessionId)
+    private bool IsLoginFallbackPhase(
+        uint targetSessionId,
+        TimeSpan? sampledUnknownLogonDuration = null)
     {
         // 登录时间未知时绝不允许进入常驻阶段，即使登录完成通知已经到达。
         // 未确认窗口最多持续 LoginFallbackDuration，超限由 DecideObservedSession
@@ -869,8 +879,16 @@ internal sealed class StartupGuardService : IDisposable
         if (_observedSessionLogonTime is null)
         {
             var unknownSince = _logonIdentityUnknownSinceTimestamp;
-            return unknownSince == 0
-                || Stopwatch.GetElapsedTime(unknownSince) < LoginFallbackDuration;
+            if (unknownSince == 0)
+            {
+                return true;
+            }
+
+            // 与本轮 DecideObservedSession 使用同一份时间样本，避免两次读时钟
+            // 恰好跨过 5 分钟边界时以常驻模式扫描一次。
+            var elapsed = sampledUnknownLogonDuration
+                          ?? Stopwatch.GetElapsedTime(unknownSince);
+            return elapsed < LoginFallbackDuration;
         }
 
         var loginCompletion = GetLoginCompletion();
@@ -901,6 +919,7 @@ internal sealed class StartupGuardService : IDisposable
             {
                 _loginCompletedSessionId = 0;
                 _loginCompletedTimestamp = 0;
+                _loginCompletedLogonTime = null;
             }
         }
     }

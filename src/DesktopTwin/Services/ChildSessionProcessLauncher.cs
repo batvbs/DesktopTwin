@@ -547,8 +547,9 @@ public static class ChildSessionProcessLauncher
     }
 
     /// <summary>
-    /// 任务计划程序对「任务不存在」返回两种常见 HRESULT，部分包装层则抛文件异常。
-    /// 只把这两种情况当作不存在，其他错误继续向上抛，避免误删失败被当成成功。
+    /// 任务计划程序对「任务不存在」返回文件不存在；部分包装层则抛文件异常。
+    /// 0x8004130F 是 SCHED_E_ACCOUNT_INFORMATION_NOT_SET（账户信息不可用），
+    /// 不是任务缺失，绝不能当成删除成功。其他错误继续向上抛。
     /// </summary>
     private static bool IsTaskNotFound(Exception exception)
     {
@@ -558,8 +559,7 @@ public static class ChildSessionProcessLauncher
         }
 
         return exception is COMException comException
-            && (comException.HResult == unchecked((int)0x8004130F)
-                || comException.HResult == unchecked((int)0x80070002));
+            && comException.HResult == unchecked((int)0x80070002);
     }
 
     /// <summary>

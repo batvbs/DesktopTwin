@@ -17,6 +17,7 @@ internal static class ProcessNativeMethods
 {
     private const uint ProcessTerminate = 0x0001;
     private const uint ProcessQueryInformation = 0x0400;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint Synchronize = 0x00100000;
     private const uint WaitObject0 = 0;
     private const uint WaitTimeout = 0x00000102;
@@ -304,7 +305,7 @@ internal static class ProcessNativeMethods
         }
 
         var handle = OpenProcess(
-            ProcessQueryInformation | Synchronize,
+            ProcessQueryLimitedInformation | Synchronize,
             inheritHandle: false,
             processId);
         if (handle == IntPtr.Zero)

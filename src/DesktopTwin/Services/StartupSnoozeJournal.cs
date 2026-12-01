@@ -865,6 +865,13 @@ internal static class ShortcutTargetResolver
             return path;
         }
 
+        // 带目录的相对路径依赖无法证明的工作目录；再按 App Paths/PATH 的
+        // 文件名回退会指向另一个程序，必须直接拒绝。
+        if (path.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0)
+        {
+            return null;
+        }
+
         // App Paths 是登录阶段实际生效的 Shell 解析来源；必须本地机器与当前用户
         // 两侧都一致，且值是完整路径，才允许当作守卫目标。
         var appPaths = FindAppPathExecutable(path);

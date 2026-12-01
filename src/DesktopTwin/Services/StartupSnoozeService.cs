@@ -1396,6 +1396,14 @@ public sealed class StartupSnoozeService
                 continue;
             }
 
+            // 从未尝试写入的任务不需要恢复；不能因为查询失败把它留在
+            // 日志里阻塞整份日志清理。
+            if (!task.WriteAttempted)
+            {
+                journal.Tasks.Remove(task);
+                continue;
+            }
+
             var currentQuery = QueryTaskXml(task.Relative);
             if (!currentQuery.IsPresent)
             {

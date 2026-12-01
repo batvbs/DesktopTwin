@@ -45,7 +45,8 @@ public partial class MainWindowViewModel : ObservableObject
     private volatile bool _sessionAgentStartupNeedsReconcile;
     private int _sessionAgentHealthProbeInProgress;
     private int _sessionAgentStartupReconcileInProgress;
-    private bool _sessionAgentOnlineSnapshot;
+    private int _sessionAgentOnlineSnapshot;
+    private int _sessionAgentOnlineSessionId = -1;
     private GlobalHotkeyService? _globalHotkey;
     private McpLoopbackServer? _mcpServer;
     private Window? _hotkeyWindow;
@@ -512,13 +513,15 @@ public partial class MainWindowViewModel : ObservableObject
             return true;
         }
 
+        var confirmedPath = item.Path;
+        var confirmedArguments = item.Arguments;
         var confirmed = await Dialogs.ConfirmAsync(
             Locale.Format(
                 "Startup.ElevatedConfirm.Message",
-                item.Path,
-                string.IsNullOrWhiteSpace(item.Arguments)
+                confirmedPath,
+                string.IsNullOrWhiteSpace(confirmedArguments)
                     ? string.Empty
-                    : Locale.Format("Startup.ElevatedConfirm.Arguments", item.Arguments)),
+                    : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedArguments)),
             Locale.Get("Startup.ElevatedConfirm.Title"));
 
         if (!confirmed)
@@ -526,11 +529,19 @@ public partial class MainWindowViewModel : ObservableObject
             return false;
         }
 
+        // 确认框是非模态的：确认期间条目可能被修改。授权必须绑定用户
+        // 实际确认的那份路径/参数，变化后要求重新确认。
+        if (!string.Equals(item.Path, confirmedPath, StringComparison.Ordinal)
+            || !string.Equals(item.Arguments, confirmedArguments, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         item.Model.ElevatedLaunchConsent = ElevatedLaunchConsent.Issue(
-            item.Path,
-            item.Arguments);
+            confirmedPath,
+            confirmedArguments);
         OnLaunchTargetsChanged();
-        AppLog.Info($"已授权「自动以管理员权限启动」：{item.Path}");
+        AppLog.Info($"已授权「自动以管理员权限启动」：{confirmedPath}");
         return true;
     }
 
@@ -674,7 +685,11 @@ public partial class MainWindowViewModel : ObservableObject
         try
         {
             operation.Token.ThrowIfCancellationRequested();
-            if (!await Task.Run(() => SyncSessionAgent(startInChildSession: false), operation.Token))
+            var synced = await Task.Run(() => SyncSessionAgent(startInChildSession: false), operation.Token);
+            // 令牌不能中断已开始的同步；它返回 false 时先看用户是否已注销，
+            // 取消不应被显示成同步失败。
+            operation.Token.ThrowIfCancellationRequested();
+            if (!synced)
             {
                 AppLog.Warn("连接前同步分身代理失败，已阻止启动。");
                 ShowNotification(
@@ -1922,13 +1937,19 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (_childSessionService.ConnectedState != 1)
         {
+            Volatile.Write(ref _sessionAgentOnlineSnapshot, 0);
+            Volatile.Write(ref _sessionAgentOnlineSessionId, -1);
             McpStatusText = Locale.Format("Mcp.Status.WaitingForSession", _mcpServer.Port);
             return;
         }
 
         // 只读后台健康探针发布的快照；状态文本每 500ms 刷新一次，
         // 不能在 UI 线程同步做 WTS 查询、进程枚举和心跳读取。
-        McpStatusText = Volatile.Read(ref _sessionAgentOnlineSnapshot)
+        var currentSessionId = _childSessionService.ChildSessionId;
+        var agentOnline = Volatile.Read(ref _sessionAgentOnlineSnapshot) != 0
+                          && currentSessionId is { } sessionId
+                          && Volatile.Read(ref _sessionAgentOnlineSessionId) == (int)sessionId;
+        McpStatusText = agentOnline
             ? Locale.Format("Mcp.Status.Ready", _mcpServer.Port)
             : Locale.Format("Mcp.Status.WaitingForAgent", _mcpServer.Port);
     }
@@ -2445,11 +2466,16 @@ public partial class MainWindowViewModel : ObservableObject
             {
                 if (!_sessionAgent.NeedsRestart && _sessionAgent.IsAgentOnline())
                 {
-                    Volatile.Write(ref _sessionAgentOnlineSnapshot, true);
+                    // 快照必须绑定探测时的会话；否则 A 的迟到结果会让 B 显示 Ready。
+                    Volatile.Write(
+                        ref _sessionAgentOnlineSessionId,
+                        _childSessionService.ChildSessionId is { } sessionId ? (int)sessionId : -1);
+                    Volatile.Write(ref _sessionAgentOnlineSnapshot, 1);
                     return;
                 }
 
-                Volatile.Write(ref _sessionAgentOnlineSnapshot, false);
+                Volatile.Write(ref _sessionAgentOnlineSnapshot, 0);
+                Volatile.Write(ref _sessionAgentOnlineSessionId, -1);
 
                 // 状态事件来自 500ms 轮询，不加节流会反复下发启动任务。
                 var now = Environment.TickCount64;

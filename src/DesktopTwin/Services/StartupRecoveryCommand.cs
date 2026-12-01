@@ -128,6 +128,14 @@ internal static class StartupRecoveryCommand
             return 1;
         }
 
+        // 先在锁外等待子会话退出。等待期间不能持有单实例互斥体：否则用户
+        // 重新打开 DesktopTwin 只会看到「已在运行」，窗口无法显示。
+        if (!WaitForNoChildSession())
+        {
+            AppLog.Warn("分身会话未在限时内结束，恢复助手退出并保留启动项日志。");
+            return 1;
+        }
+
         // 与主实例共用同一个生命周期锁。助手持有它期间，新实例不能启动；
         // 若新实例已经先启动，助手不碰它刚收集的日志，留给新实例自行恢复。
         var instanceMutex = TryAcquireSingleInstance();
@@ -139,10 +147,10 @@ internal static class StartupRecoveryCommand
 
         try
         {
+            // 等待锁期间用户可能已经启动新实例并拉起子会话；取得锁后必须
+            // 再确认一次，避免恢复正在被新连接使用的隔离日志。
             if (!WaitForNoChildSession())
             {
-                // 会话仍在使用启动项隔离日志时恢复，等同于在主程序仍尝试连接期间
-                // 重新打开自启动。保留日志，由下一次启动恢复流程继续收敛。
                 AppLog.Warn("分身会话未在限时内结束，恢复助手退出并保留启动项日志。");
                 return 1;
             }

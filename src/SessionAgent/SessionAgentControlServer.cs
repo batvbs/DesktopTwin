@@ -889,6 +889,7 @@ namespace DesktopTwinSessionAgent
             }
 
             var pressed = new List<int>();
+            var primaryPressed = false;
             Exception operationException = null;
             try
             {
@@ -900,8 +901,10 @@ namespace DesktopTwinSessionAgent
                 }
 
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), true);
+                primaryPressed = true;
                 Thread.Sleep(30);
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), false);
+                primaryPressed = false;
             }
             catch (Exception exception)
             {
@@ -909,6 +912,18 @@ namespace DesktopTwinSessionAgent
             }
 
             Exception cleanupException = null;
+            if (primaryPressed)
+            {
+                try
+                {
+                    SendVirtualKey(primary, ExtendedKeys.Contains(primary), false);
+                }
+                catch (Exception exception)
+                {
+                    cleanupException = exception;
+                }
+            }
+
             for (var i = pressed.Count - 1; i >= 0; i--)
             {
                 try
@@ -917,7 +932,7 @@ namespace DesktopTwinSessionAgent
                 }
                 catch (Exception exception)
                 {
-                    // 继续释放其余修饰键，但保留第一个清理错误。
+                    // 主键释放失败后仍要继续释放修饰键；保留第一个清理错误。
                     if (cleanupException == null)
                     {
                         cleanupException = exception;
@@ -1512,12 +1527,12 @@ namespace DesktopTwinSessionAgent
                 return virtualKey;
             }
 
-            if (key.Length == 1 && Char.IsLetter(key[0]))
+            if (key.Length == 1 && key[0] >= 'a' && key[0] <= 'z')
             {
                 return Char.ToUpperInvariant(key[0]);
             }
 
-            if (key.Length == 1 && Char.IsDigit(key[0]))
+            if (key.Length == 1 && key[0] >= '0' && key[0] <= '9')
             {
                 return key[0];
             }

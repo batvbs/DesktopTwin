@@ -170,22 +170,25 @@ public sealed class ChildSessionNativeTests
     }
 
     [Theory]
-    [InlineData(false, false, 2)]
-    [InlineData(false, false, 1)]
-    [InlineData(false, true, 0)]
-    [InlineData(false, true, 260)]
-    [InlineData(true, true, 2)]
+    [InlineData(false, false, 2, 0)]
+    [InlineData(false, false, 1, 0)]
+    [InlineData(false, false, 3, 2)]
+    [InlineData(false, true, 0, 0)]
+    [InlineData(false, true, 260, 0)]
+    [InlineData(true, true, 2, 0)]
     public void 登录完成后只有主动断开保持静默(
         bool failedWhileConnecting,
         bool expectedReport,
-        int disconnectReason)
+        int disconnectReason,
+        int extendedDisconnectReason)
     {
         Assert.Equal(
             expectedReport,
             RdpActiveXHost.ShouldReportDisconnect(
                 failedWhileConnecting,
                 failureAlreadyReported: false,
-                disconnectReason));
+                disconnectReason,
+                extendedDisconnectReason));
     }
 
     [Fact]

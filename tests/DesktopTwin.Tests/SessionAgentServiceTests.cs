@@ -1077,7 +1077,6 @@ public sealed class SessionAgentServiceTests
         Dispatcher? dispatcher = null;
         Exception? failure = null;
         using var ready = new ManualResetEventSlim();
-        using var stopped = new ManualResetEventSlim();
         var thread = new Thread(() =>
         {
             try
@@ -1091,10 +1090,6 @@ public sealed class SessionAgentServiceTests
                 failure = exception;
                 ready.Set();
             }
-            finally
-            {
-                stopped.Set();
-            }
         })
         {
             IsBackground = true
@@ -1103,25 +1098,22 @@ public sealed class SessionAgentServiceTests
         thread.Start();
         Assert.True(ready.Wait(TimeSpan.FromSeconds(10)), "Dispatcher 线程未能启动。");
         Assert.NotNull(dispatcher);
-        return new DispatcherThreadFixture(dispatcher!, thread, stopped, () => failure);
+        return new DispatcherThreadFixture(dispatcher!, thread, () => failure);
     }
 
     private sealed class DispatcherThreadFixture
     {
         private readonly Thread _thread;
-        private readonly ManualResetEventSlim _stopped;
         private readonly Func<Exception?> _failure;
         private bool _shutdownRequested;
 
         internal DispatcherThreadFixture(
             Dispatcher dispatcher,
             Thread thread,
-            ManualResetEventSlim stopped,
             Func<Exception?> failure)
         {
             Dispatcher = dispatcher;
             _thread = thread;
-            _stopped = stopped;
             _failure = failure;
         }
 

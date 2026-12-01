@@ -286,6 +286,81 @@ public sealed class McpProtocolHandlerTests
         Assert.Null(bridge.LastOperation);
     }
 
+    [Fact]
+    public async Task 整数按原始数字文本校验而不是先转double()
+    {
+        var bridge = new RecordingBridge();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+
+        var inexact = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "desktop_mouse_move",
+                ["arguments"] = JsonNode.Parse("""{"x":12.0000000000000001,"y":34}""")
+            }
+        };
+        var rejected = await handler.HandleAsync(inexact, CancellationToken.None);
+        Assert.Equal(-32602, rejected!["error"]!["code"]!.GetValue<int>());
+        Assert.Null(bridge.LastOperation);
+
+        var exponent = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 2,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "desktop_mouse_move",
+                ["arguments"] = JsonNode.Parse("""{"x":1.2e1,"y":34.0}""")
+            }
+        };
+        var accepted = await handler.HandleAsync(exponent, CancellationToken.None);
+        Assert.Null(accepted!["error"]);
+        Assert.Equal(12, bridge.LastArguments.GetProperty("x").GetInt64());
+        Assert.Equal(34, bridge.LastArguments.GetProperty("y").GetInt64());
+    }
+
+    [Fact]
+    public async Task 字符串长度按Unicode字符而不是UTF16单元计算()
+    {
+        var bridge = new RecordingBridge();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        // 100000 个补充平面字符 = 200000 个 UTF-16 code unit，但仍是 100000 个字符。
+        var text = string.Concat(Enumerable.Repeat("😀", 100000));
+
+        var response = await handler.HandleAsync(
+            CreateToolCall("desktop_keyboard_text", new JsonObject { ["text"] = text }),
+            CancellationToken.None);
+
+        Assert.Null(response!["error"]);
+        Assert.Equal("desktop_keyboard_text", bridge.LastOperation);
+    }
+
+    [Fact]
+    public async Task 新版协议拒绝批量请求()
+    {
+        var handler = CreateHandler();
+        var batch = new JsonArray(
+            new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "ping" },
+            new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "ping" });
+
+        var rejected = await handler.HandleAsync(
+            batch.DeepClone(),
+            CancellationToken.None,
+            McpProtocolHandler.LatestProtocolVersion);
+        Assert.Equal(-32600, rejected!["error"]!["code"]!.GetValue<int>());
+
+        var legacy = await handler.HandleAsync(
+            batch,
+            CancellationToken.None,
+            "2025-03-26");
+        Assert.Equal(2, legacy!.AsArray().Count);
+    }
+
     private static McpProtocolHandler CreateHandler()
     {
         return new McpProtocolHandler(new RecordingBridge(), () => null);
@@ -316,6 +391,13 @@ public sealed class McpProtocolHandlerTests
 
 public sealed class McpSecretStoreTests
 {
+    [Fact]
+    public void 以短横线开头的管道名会被拒绝()
+    {
+        Assert.False(McpSecretStore.IsSafePipeName("--abcdefghijklmn"));
+        Assert.True(McpSecretStore.IsSafePipeName("DesktopTwin.AgentControl.0123456789abcdef"));
+    }
+
     [Fact]
     public void 首次启用会生成随机且安全的令牌和管道名()
     {

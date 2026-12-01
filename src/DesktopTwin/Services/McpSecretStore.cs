@@ -92,6 +92,13 @@ internal static class McpSecretStore
             return false;
         }
 
+        // 代理端把以 '-' 开头的参数值当成选项，这类名称会导致
+        // --control-pipe 校验失败。
+        if (name[0] == '-')
+        {
+            return false;
+        }
+
         foreach (var ch in name)
         {
             if (!(char.IsLetterOrDigit(ch) || ch is '.' or '-' or '_'))

@@ -352,7 +352,20 @@ public sealed class ChildSessionService : IDisposable
     internal bool TryStopRdpClipForClipboardIsolation(out string error)
     {
         error = string.Empty;
-        var sessionId = ChildSessionNativeMethods.GetChildSessionIdStrict();
+        uint? sessionId;
+        try
+        {
+            sessionId = ChildSessionNativeMethods.GetChildSessionIdStrict();
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception
+                                              or InvalidOperationException)
+        {
+            // 这是登录回调里的尽力隔离步骤，WTS 查询失败不能逸出 async void。
+            error = "无法确认当前子会话：" + exception.Message;
+            AppLog.Warn(error, exception);
+            return false;
+        }
+
         if (sessionId is null)
         {
             error = "尚未连接分身。";
@@ -980,6 +993,9 @@ public sealed class ChildSessionService : IDisposable
 
         if (window.RdpHost.ConnectedState != 1 || !sessionUsable)
         {
+            // 这次要重新建立连接：旧会话的「登录验证完成」标记失效，
+            // 必须等本轮 Explorer/输入隔离验证通过后才能返回成功。
+            Volatile.Write(ref _sessionEstablished, 0);
             if (!ChildSessionNativeMethods.TryQueryChildSessionId(out var sessionId))
             {
                 // 查询失败时既不能新建会话，也不能假定旧会话还能重连。
@@ -1005,7 +1021,8 @@ public sealed class ChildSessionService : IDisposable
         while (DateTime.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (window.RdpHost.ConnectedState == 1)
+            if (window.RdpHost.ConnectedState == 1
+                && Volatile.Read(ref _sessionEstablished) == 1)
             {
                 return true;
             }
@@ -1013,7 +1030,8 @@ public sealed class ChildSessionService : IDisposable
             await Task.Delay(400, cancellationToken).ConfigureAwait(true);
         }
 
-        return window.RdpHost.ConnectedState == 1;
+        return window.RdpHost.ConnectedState == 1
+               && Volatile.Read(ref _sessionEstablished) == 1;
     }
 
     /// <summary>
@@ -3203,7 +3221,7 @@ public sealed class ChildSessionService : IDisposable
                 loginGeneration,
                 Volatile.Read(ref _startGeneration))
             || Volatile.Read(ref _isolationFailureInProgress) != 0
-            || !ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion))
+            || !IsCurrentAttempt())
         {
             // 门卫验证成功也不能让旧连接或已判定隔离失败的连接继续消费
             // 新连接的完成源、自动启动标记或设置状态。

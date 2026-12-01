@@ -434,7 +434,7 @@ internal sealed class McpLoopbackServer : IDisposable
         JsonNode? response;
         try
         {
-            response = await _handler.HandleAsync(message, cancellationToken).ConfigureAwait(false);
+            response = await _handler.HandleAsync(message, cancellationToken, protocolVersion).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

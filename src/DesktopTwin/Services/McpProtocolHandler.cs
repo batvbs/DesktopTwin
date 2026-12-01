@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -34,10 +36,20 @@ internal sealed class McpProtocolHandler
         _pipeNameProvider = pipeNameProvider;
     }
 
-    public async Task<JsonNode?> HandleAsync(JsonNode? message, CancellationToken cancellationToken)
+    public async Task<JsonNode?> HandleAsync(
+        JsonNode? message,
+        CancellationToken cancellationToken,
+        string? protocolVersion = null)
     {
         if (message is JsonArray batch)
         {
+            // MCP 2025-06-18 起每个 POST 只能有一条 JSON-RPC 消息；
+            // 未带版本头的旧客户端继续按 2025-03-26 的批处理兼容。
+            if (string.Equals(protocolVersion, LatestProtocolVersion, StringComparison.Ordinal))
+            {
+                return Error(null, -32600, "Batch requests are not supported by this protocol version.");
+            }
+
             if (batch.Count == 0 || batch.Count > MaxBatchItems)
             {
                 return Error(null, -32600, "Invalid Request");
@@ -328,14 +340,17 @@ internal sealed class McpProtocolHandler
             && value is JsonValue stringValue
             && stringValue.TryGetValue<string>(out var text))
         {
+            // JSON Schema 的长度单位是 Unicode 字符（code point），不是
+            // UTF-16 code unit；补充平面字符不能被算成两个。
+            var length = text.EnumerateRunes().Count();
             if (ReadInteger(schema["minLength"]) is { } minimumLength
-                && text.Length < minimumLength)
+                && length < minimumLength)
             {
                 return $"参数 {path} 的长度不能小于 {minimumLength}。";
             }
 
             if (ReadInteger(schema["maxLength"]) is { } maximumLength
-                && text.Length > maximumLength)
+                && length > maximumLength)
             {
                 return $"参数 {path} 的长度不能超过 {maximumLength}。";
             }
@@ -401,47 +416,26 @@ internal sealed class McpProtocolHandler
             return direct;
         }
 
-        // JSON Schema 的 integer 是数值语义：12.0 与 12 等价，12.5 不是整数。
-        // .NET 的 Int64 读取只接受整数字面量，这里补一次数值校验，避免因为
-        // 客户端写出 12.0 就拒绝一个合法坐标。
-        if (jsonValue.TryGetValue<double>(out var numeric))
-        {
-            return ToInteger(numeric);
-        }
-
-        if (jsonValue.TryGetValue<JsonElement>(out var element)
-            && element.ValueKind == JsonValueKind.Number)
-        {
-            return element.TryGetInt64(out var parsed)
-                ? parsed
-                : element.TryGetDouble(out var parsedDouble)
-                    ? ToInteger(parsedDouble)
-                    : null;
-        }
-
-        // JsonValue 也可能直接包着 int/long/decimal 等托管数值，此时上面
-        // 两种读取都不适用；序列化成 JSON 元素后统一按数值判定。
-        var serialized = JsonSerializer.SerializeToElement(jsonValue);
-        return serialized.ValueKind == JsonValueKind.Number
-            ? serialized.TryGetInt64(out var serializedInteger)
-                ? serializedInteger
-                : serialized.TryGetDouble(out var serializedDouble)
-                    ? ToInteger(serializedDouble)
-                    : null
-            : null;
-    }
-
-    private static long? ToInteger(double value)
-    {
-        if (!double.IsFinite(value)
-            || Math.Truncate(value) != value
-            || value < long.MinValue
-            || value > long.MaxValue)
+        // 按原始 JSON 数字文本做精确判断：转成 double 会把
+        // 12.0000000000000001 变成 12。decimal 能保留零小数部分的等价
+        // 写法（12.0、1.2e1），也能拒绝真正带小数的值。
+        var raw = jsonValue.TryGetValue<JsonElement>(out var element)
+                  && element.ValueKind == JsonValueKind.Number
+            ? element.GetRawText()
+            : jsonValue.ToJsonString();
+        if (!decimal.TryParse(
+                raw,
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var numeric)
+            || decimal.Truncate(numeric) != numeric
+            || numeric < long.MinValue
+            || numeric > long.MaxValue)
         {
             return null;
         }
 
-        return (long)value;
+        return (long)numeric;
     }
 
     private static JsonObject BuildScreenshotResult(JsonElement result)

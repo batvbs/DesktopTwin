@@ -96,7 +96,7 @@ internal static class Strings
         Pair("Menu.Mcp.Enabled", "MCP 桌面控制（已启用）"),
         Pair("Menu.Mcp.Disabled", "MCP 桌面控制"),
         Pair("Menu.Mcp.Enable", "启用 MCP 桌面控制"),
-        Pair("Menu.Mcp.Enable.ToolTip", "允许本机 MCP 客户端通过随机令牌保护的 IPv4 环回端点，截取并操作分身桌面。鼠标、键盘和剪贴板操作只在分身会话内生效，不会发送到主桌面。默认关闭。"),
+        Pair("Menu.Mcp.Enable.ToolTip", "允许本机 MCP 客户端通过随机令牌保护的 IPv4 环回端点，截取并操作分身桌面。鼠标和键盘操作在分身会话内执行；剪贴板隔离是尽力而为，失败时仍可能与主桌面同步。默认关闭。"),
         Pair("Menu.Mcp.CopyConfig", "复制 MCP 客户端配置"),
         Pair("Menu.Mcp.CopyConfig.ToolTip", "复制包含随机访问令牌的 JSON。只粘贴到你信任的 MCP 客户端；令牌等同于分身桌面的控制权限。"),
         Pair("Mcp.Status.Disabled", "MCP 控制未启用"),

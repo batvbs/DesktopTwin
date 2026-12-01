@@ -132,6 +132,7 @@ internal sealed class SessionAgentService : IDisposable
     /// </summary>
     private readonly object _agentInstallSync = new();
     private volatile bool _pollingDesired;
+    private volatile bool _startBlockedForStartupIsolation;
     private readonly Dispatcher _dispatcher;
     private DispatcherTimer? _pollTimer;
     private DateTime _lastRequestSeen = DateTime.MinValue;
@@ -627,6 +628,11 @@ internal sealed class SessionAgentService : IDisposable
         }
 
         // ReconcilePolling 会切回 UI 线程；必须在释放安装锁后调用。
+        if (installed)
+        {
+            _startBlockedForStartupIsolation = false;
+        }
+
         if (pollingReady)
         {
             ReconcilePolling();
@@ -694,6 +700,11 @@ internal sealed class SessionAgentService : IDisposable
                                               or UnauthorizedAccessException
                                               or System.Security.SecurityException)
         {
+            // 新参数没有成功落地：恢复安装前的参数和重启标记，避免后续
+            // 队列启动拿未安装成功的参数重启旧代理。
+            _hotkeyArgument = previousHotkey;
+            _controlPipeArgument = previousControlPipe;
+            NeedsRestart = previousNeedsRestart;
             error = Locale.Format("Agent.Error.ReleaseFailed", exception.Message);
             AppLog.Warn(error, exception);
             return false;
@@ -783,6 +794,12 @@ internal sealed class SessionAgentService : IDisposable
         lock (_agentInstallSync)
         lock (_agentStartSync)
         {
+            if (_startBlockedForStartupIsolation)
+            {
+                AppLog.Info("分身端已因启动项隔离停用，忽略排队的启动请求。");
+                return false;
+            }
+
             // 整个周期只认这一次捕获的 sessionId + logonTime。会话号可能被系统
             // 复用，任何后续探测、终止和启动都必须基于同一身份；身份变化立即失败关闭。
             if (!TryCaptureChildSessionIdentity(out var identity, out var identityError))
@@ -1674,6 +1691,7 @@ internal sealed class SessionAgentService : IDisposable
 
     private bool UninstallCore(bool removeStartupEntry, bool removeShellGate)
     {
+        _startBlockedForStartupIsolation = true;
         if (!removeStartupEntry)
         {
             var stopResult = _stopIsolatedAgent();
@@ -1710,7 +1728,9 @@ internal sealed class SessionAgentService : IDisposable
             }
         }
 
-        if (_manageLegacyDefaultInstallation)
+        var hasAgentInstallation = File.Exists(AgentPath)
+                                   || (_manageLegacyDefaultInstallation && File.Exists(_legacyAgentPath));
+        if (_manageLegacyDefaultInstallation && hasAgentInstallation)
         {
             if (!_startupRegistration.TryDeleteLogonTask(out var taskError))
             {

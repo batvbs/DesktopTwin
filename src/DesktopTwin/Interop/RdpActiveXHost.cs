@@ -313,7 +313,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             if (!clipboardIsolationRequired)
             {
-                // 未启用 MCP：保持 RDP 默认的剪贴板重定向，不改变既有行为。
+                // 未启用 MCP：恢复 RDP 默认的剪贴板重定向。同一控件可能在
+                // 之前启用 MCP 时被写成 false，不能让它一直保留。
+                SetComProperty(advancedSettings, "RedirectClipboard", true);
                 return;
             }
 
@@ -1286,7 +1288,8 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         if (!ShouldReportDisconnect(
                 failedWhileConnecting,
                 _connectionFailureReported,
-                disconnectReason))
+                disconnectReason,
+                extendedDisconnectReason))
         {
             return;
         }
@@ -1319,7 +1322,8 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     internal static bool ShouldReportDisconnect(
         bool failedWhileConnecting,
         bool failureAlreadyReported,
-        int disconnectReason)
+        int disconnectReason,
+        int extendedDisconnectReason)
     {
         if (failureAlreadyReported)
         {
@@ -1331,7 +1335,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             return true;
         }
 
-        return disconnectReason is not (1 or 2);
+        // 原因 1/2 是本地/远端用户主动断开；主原因 3 + 扩展原因 2 是
+        // 服务端发起的正常注销。它们都不应触发失败诊断或重连。
+        if (disconnectReason is 1 or 2)
+        {
+            return false;
+        }
+
+        return !(disconnectReason == 3 && extendedDisconnectReason == 2);
     }
 
     private async void ConnectPendingReconnect()

@@ -601,6 +601,9 @@ public sealed class StartupSnoozeServiceTests
         {
             Assert.True(Path.IsPathRooted(resolved));
         }
+
+        // 带目录的相对路径依赖无法证明的工作目录，不能退回按文件名查 PATH。
+        Assert.Null(ShortcutTargetResolver.ResolveExecutable(@"bin\contoso.exe"));
     }
 
     [Fact]
