@@ -17,6 +17,7 @@ internal static class Program
         try
         {
             if (args.Length == 1 && args[0] == "--presentation-lifecycle") return CheckPresentationLifecycle();
+            if (args.Length == 1 && args[0] == "--launcher-shutdown") return CheckLauncherShutdown().GetAwaiter().GetResult();
             if (args.Length == 1 && args[0] == "--fullscreen-window") return FullscreenWindowProbe.Run(smallWindow: false);
             if (args.Length == 1 && args[0] == "--fullscreen-small-window") return FullscreenWindowProbe.Run(smallWindow: true);
             const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -72,6 +73,39 @@ internal static class Program
             Console.Error.WriteLine(exception.GetBaseException());
             return 1;
         }
+    }
+
+    private static async Task<int> CheckLauncherShutdown()
+    {
+        var started = new TaskCompletionSource<CancellationToken>();
+        var release = new TaskCompletionSource();
+        var launch = DesktopTwin.Services.ChildSessionProcessLauncher.TrackLaunch(async token =>
+        {
+            started.SetResult(token);
+            await release.Task;
+        }, CancellationToken.None);
+        var cancellation = await started.Task;
+        var cancelled = new TaskCompletionSource();
+        using var registration = cancellation.Register(() => cancelled.TrySetResult());
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var stop = DesktopTwin.Services.ChildSessionProcessLauncher.StopAsync(TimeSpan.FromMilliseconds(100));
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                await stop;
+                throw new InvalidOperationException("Shutdown reported completion while the launch was still running.");
+            }
+            catch (TimeoutException) { }
+        }
+        var denied = DesktopTwin.Services.ChildSessionProcessLauncher.TrackLaunch(
+            _ => throw new InvalidOperationException("A new launch ran during shutdown."), CancellationToken.None);
+        if (!denied.IsCanceled) throw new InvalidOperationException("Shutdown accepted a new launch.");
+        release.SetResult();
+        await launch;
+        await DesktopTwin.Services.ChildSessionProcessLauncher.StopAsync(TimeSpan.FromSeconds(5));
+        Console.WriteLine("PASS: shutdown remains bounded and joins the same unfinished launch.");
+        return 0;
     }
 
     private static int CheckPresentationLifecycle()

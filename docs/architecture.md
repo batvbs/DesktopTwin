@@ -76,9 +76,17 @@ ActiveX 的 [EnableAutoReconnect](https://learn.microsoft.com/en-us/windows/win3
 
 `StartGeneration` 使过期的启动请求与排队程序启动无法进入新操作；连接计时器版本隔离旧回调。注销/释放还取消捕获的会话生命周期 token，撤销排队的程序启动而不等待正在执行的外部 COM 收尾。
 
-注销先校验会话号、撤销旧意图，不等待程序启动占用的 COM 信号量。重复请求共用同一次注销。`SessionLogoffOperation` 区分请求接受与实际完成：WTS 注销使用 `wait: false`，请求接受和后续完成观察各有 15 秒上限；窗口关闭及托盘退出只等待请求接受。请求超时表示结果未知，原始调用返回前不重复注销或重新连接。退出期间仍阻止重新连接，释放资源时不重复下发已接受的注销。进程退出不证明 Windows 已完成清理；超时也只表示程序未确认完成。接口语义见 [WTSLogoffSession](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtslogoffsession)。
+注销先校验会话号、撤销旧意图，不等待程序启动占用的 COM 信号量。重复请求共用同一次注销。`SessionLogoffOperation` 区分请求接受与实际完成：WTS 注销使用 `wait: false`，请求接受和后续完成观察各有 15 秒上限；窗口关闭及托盘退出只等待请求接受。请求超时表示结果未知，原始调用返回前不重复注销或重新连接；即使请求迟到后被接受，也要等旧会话消失或被替换后才能重新连接或启动程序。退出期间仍阻止重新连接，释放资源时不重复下发已接受的注销。进程退出不证明 Windows 已完成清理；超时也只表示程序未确认完成。接口语义见 [WTSLogoffSession](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtslogoffsession)。
 
 取消是协作式的。已经进入系统或外部 COM 的调用不一定能被 token 中止；代码不会把“调用方不再等待”当成“底层操作已经结束”。非正常关闭入口的 Dispose 兜底至多等待两秒，若请求仍在途则不重复下发；它不等待 Windows 清理完成。
+
+退出时给临时启动任务清理 10 秒等待期限；超时会提示重试并保持应用打开，后续请求继续等待同一次清理。只有清理完成才能正常退出。Windows 或进程强制退出时无法保证 COM 收尾完成，临时任务仍有过期删除和下次启动清扫作为兜底。
+
+## 设置与启动确认
+
+设置文件损坏、读取失败或来自较新版本时保留原文件，提示用户修复或升级并重新启动；本次运行中的设置更改不写回。处理方式参考 [VS Code 对无效设置的处理](https://code.visualstudio.com/docs/configure/settings)。管理员启动确认绑定当时显示的路径、参数、权限和会话代次；确认期间目标改变则取消本次启动或授权，不把旧确认用于新目标。
+
+影响远程桌面服务的修复检查已登录的非控制台会话，包括断开连接但仍处于登录状态的会话；等待用户自行注销后再重试。状态含义见 [WTS_CONNECTSTATE_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class)。
 
 ## 后台工作与状态
 

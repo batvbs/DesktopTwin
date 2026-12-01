@@ -147,7 +147,7 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     internal int EnableCalls { get; private set; }
     internal int Queries { get; private set; }
     internal List<uint> Logoffs { get; } = [];
-    internal List<(uint Session, string Path, bool Elevated)> Launches { get; } = [];
+    internal List<(uint Session, string Path, bool Elevated, string Arguments)> Launches { get; } = [];
     internal Task<uint?>? LogoffRequest { get; set; }
     internal Exception? SessionQueryError { get; set; }
     internal Task? Launch { get; set; }
@@ -174,7 +174,7 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     public Task LaunchAsync(uint sessionId, string path, string arguments, bool elevated, CancellationToken cancellationToken)
     {
         LaunchCancellation = cancellationToken;
-        Launches.Add((sessionId, path, elevated));
+        Launches.Add((sessionId, path, elevated, arguments));
         return Launch ?? Task.CompletedTask;
     }
     public bool IsLeastPrivilegeEnforced() => LeastPrivilege;

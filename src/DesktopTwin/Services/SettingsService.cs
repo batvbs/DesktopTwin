@@ -44,6 +44,8 @@ public sealed class SettingsService : IDisposable
 
     public string SettingsPath { get; }
 
+    public bool SettingsFileProtected { get; private set; }
+
     public void Update(Func<AppSettings, AppSettings> change)
     {
         ArgumentNullException.ThrowIfNull(change);
@@ -53,7 +55,7 @@ public sealed class SettingsService : IDisposable
             var next = change(_current) ?? throw new InvalidOperationException("A settings update must return a snapshot.");
             if (ReferenceEquals(next, _current)) return;
             _current = next;
-            ScheduleSave();
+            if (!SettingsFileProtected) ScheduleSave();
         }
     }
 
@@ -111,23 +113,30 @@ public sealed class SettingsService : IDisposable
     {
         try
         {
-            if (!File.Exists(SettingsPath))
-            {
-                return new AppSettings { SettingsVersion = AppSettings.CurrentVersion };
-            }
-
             var json = File.ReadAllText(SettingsPath);
             var settings = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions)
-                ?? new AppSettings { SettingsVersion = AppSettings.CurrentVersion };
+                ?? throw new JsonException("Settings must be a JSON object.");
+
+            if (settings.SettingsVersion > AppSettings.CurrentVersion)
+            {
+                SettingsFileProtected = true;
+                AppLog.Warn($"设置文件来自较新版本，已禁止覆盖：{SettingsPath}");
+            }
 
             _migrated = AppSettingsNormalizer.NormalizeAndMigrate(ref settings);
+            if (SettingsFileProtected) _migrated = false;
             return settings;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new AppSettings { SettingsVersion = AppSettings.CurrentVersion };
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
                                               or JsonException)
         {
-            AppLog.Warn($"读取设置失败，已回退到默认设置：{SettingsPath}", exception);
+            SettingsFileProtected = true;
+            AppLog.Warn($"读取设置失败，保留原文件并使用默认设置：{SettingsPath}", exception);
             return new AppSettings { SettingsVersion = AppSettings.CurrentVersion };
         }
     }
@@ -146,6 +155,8 @@ public sealed class SettingsService : IDisposable
 
     private void WriteToDisk(AppSettings snapshot)
     {
+        if (SettingsFileProtected)
+            throw new IOException("设置文件受保护，当前更改不能保存；请修复文件或使用较新版本后重新启动。");
         Directory.CreateDirectory(SettingsDirectory);
         var temporaryPath = SettingsPath + ".tmp";
         File.WriteAllText(temporaryPath, JsonSerializer.Serialize(snapshot, SerializerOptions));
