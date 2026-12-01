@@ -33,6 +33,54 @@ internal static class McpToolCatalog
         return new List<McpToolDefinition>
         {
             Tool(
+                "desktop_session_status",
+                "Get the hosting state of the child desktop: whether it is connected, the Windows session id, whether the session exists, desktop visibility, watch/control mode, audio mute and resolution.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_start",
+                "Start and connect the child desktop, reusing the same flow as the Start button (startup-item recovery, agent sync, first-run notice). Returns the resulting session status.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_logoff",
+                "Disconnect RDP and log off the child Windows session. Programs running in the child session are terminated. Returns the resulting session status.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_disconnect",
+                "Disconnect the RDP view but keep the child Windows session alive so its programs keep running. Use desktop_session_reconnect to attach again.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_reconnect",
+                "Reconnect RDP to an existing child Windows session without creating a new one. Fails when the session no longer exists; use desktop_session_start in that case.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_set_muted",
+                "Mute or unmute audio of the child desktop. The change applies by reconnecting RDP; the returned applying flag tells whether a reconnect was started.",
+                """
+                {"type":"object","properties":{"muted":{"type":"boolean"}},"required":["muted"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_set_resolution",
+                "Change the child desktop resolution. The change applies by reconnecting RDP; the returned applying flag tells whether a reconnect was started.",
+                """
+                {"type":"object","properties":{"width":{"type":"integer","minimum":200,"maximum":8192},"height":{"type":"integer","minimum":200,"maximum":8192}},"required":["width","height"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_set_input_mode",
+                "Switch the child desktop between watch mode (host mouse and keyboard do not enter the child session) and control mode.",
+                """
+                {"type":"object","properties":{"mode":{"type":"string","enum":["watch","control"]}},"required":["mode"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_get_info",
                 "Get the child desktop geometry, virtual screen bounds, cursor position, DPI and current session id.",
                 """
@@ -46,45 +94,45 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_mouse_move",
-                "Move the mouse pointer on the child desktop. x and y are absolute child-desktop screen coordinates.",
+                "Move the mouse pointer on the child desktop. x and y are absolute child-desktop screen coordinates. transport=rdp injects through the RDP client and works on elevated windows; transport=auto tries the agent first and falls back to RDP.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_click",
-                "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3.",
+                "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3. transport=rdp injects through the RDP client and works on elevated windows.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_drag",
-                "Drag from one child-desktop coordinate to another with a mouse button held down.",
+                "Drag from one child-desktop coordinate to another with a mouse button held down. transport=rdp injects through the RDP client and works on elevated windows.",
                 """
-                {"type":"object","properties":{"fromX":{"type":"integer"},"fromY":{"type":"integer"},"toX":{"type":"integer"},"toY":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"durationMs":{"type":"integer","minimum":0,"maximum":10000,"default":400}},"required":["fromX","fromY","toX","toY"],"additionalProperties":false}
+                {"type":"object","properties":{"fromX":{"type":"integer"},"fromY":{"type":"integer"},"toX":{"type":"integer"},"toY":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"durationMs":{"type":"integer","minimum":0,"maximum":10000,"default":400},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"}},"required":["fromX","fromY","toX","toY"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_scroll",
-                "Scroll at x,y on the child desktop. Positive delta scrolls up; horizontal scrolling uses the horizontal flag.",
+                "Scroll at x,y on the child desktop. Positive delta scrolls up; horizontal scrolling uses the horizontal flag. transport=rdp injects through the RDP client and works on elevated windows.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"delta":{"type":"integer"},"horizontal":{"type":"boolean","default":false}},"required":["x","y","delta"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"delta":{"type":"integer"},"horizontal":{"type":"boolean","default":false},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"}},"required":["x","y","delta"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_text",
-                "Type Unicode text into the focused child-desktop window using keyboard input.",
+                "Type text into the focused child-desktop window. transport=agent supports full Unicode; transport=rdp sends scan codes through the RDP client (ASCII only) and works on elevated windows.",
                 """
-                {"type":"object","properties":{"text":{"type":"string","maxLength":100000}},"required":["text"],"additionalProperties":false}
+                {"type":"object","properties":{"text":{"type":"string","maxLength":100000},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"}},"required":["text"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_key",
-                "Press, release or hold a keyboard key in the child desktop. Common key names such as Enter, Tab, Escape, F5, Left and letters are accepted.",
+                "Press, release or hold a keyboard key in the child desktop. Common key names such as Enter, Tab, Escape, F5, Left and letters are accepted. transport=rdp sends scan codes through the RDP client and works on elevated windows.",
                 """
-                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1}},"required":["key"],"additionalProperties":false}
+                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"}},"required":["key"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_hotkey",
-                "Press a key combination in the child desktop, for example [\"ctrl\",\"shift\",\"esc\"] or [\"alt\",\"f4\"]. The last key is the primary key.",
+                "Press a key combination in the child desktop, for example [\"ctrl\",\"shift\",\"esc\"] or [\"alt\",\"f4\"]. The last key is the primary key. transport=rdp sends scan codes through the RDP client and works on elevated windows.",
                 """
-                {"type":"object","properties":{"keys":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}}},"required":["keys"],"additionalProperties":false}
+                {"type":"object","properties":{"keys":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"}},"required":["keys"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_list_windows",

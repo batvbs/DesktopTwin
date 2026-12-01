@@ -1244,6 +1244,117 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             ref keyData[0]);
     }
 
+    /// <summary>
+    /// 通过 RDP 控件的非脚本化接口发送扫描码。与 <see cref="SendShortcut"/>
+    /// 不同，这里不要求输入窗口获得焦点，也不解除观看模式的输入屏蔽：
+    /// MCP 的按键走 RDP 协议，本来就不需要宿主桌面接收输入。
+    /// </summary>
+    internal bool TrySendRdpKeyStrokes(System.Collections.Generic.IReadOnlyList<RdpKeyStroke> strokes)
+    {
+        if (ConnectedState != 1)
+        {
+            return false;
+        }
+
+        if (strokes.Count == 0)
+        {
+            return true;
+        }
+
+        var keyUpStates = new short[strokes.Count];
+        var keyData = new int[strokes.Count];
+        for (var index = 0; index < strokes.Count; index++)
+        {
+            var stroke = strokes[index];
+            keyUpStates[index] = stroke.IsKeyUp ? VariantTrue : VariantFalse;
+            keyData[index] = stroke.ScanCode | (stroke.Extended ? 0x0100 : 0);
+        }
+
+        var nonScriptableClient = (IMsRdpClientNonScriptable)GetRequiredOcx();
+        nonScriptableClient.SendKeys(
+            strokes.Count,
+            ref keyUpStates[0],
+            ref keyData[0]);
+        return true;
+    }
+
+    internal const int MouseKeyLeft = 0x0001;
+    internal const int MouseKeyRight = 0x0002;
+    internal const int MouseKeyMiddle = 0x0010;
+
+    private const uint WmMouseMove = 0x0200;
+    private const uint WmLeftButtonDown = 0x0201;
+    private const uint WmLeftButtonUp = 0x0202;
+    private const uint WmRightButtonDown = 0x0204;
+    private const uint WmRightButtonUp = 0x0205;
+    private const uint WmMiddleButtonDown = 0x0207;
+    private const uint WmMiddleButtonUp = 0x0208;
+    private const uint WmMouseWheel = 0x020A;
+    private const uint WmMouseHWheel = 0x020E;
+
+    /// <summary>
+    /// 把分身桌面坐标映射到 RDP 输入窗口并投递鼠标消息。消息由 RDP 客户端
+    /// 转成协议事件，不受分身会话 UIPI 限制，可点到以管理员身份运行的窗口。
+    /// </summary>
+    internal bool TryPostRdpMouse(
+        DrawingSize desktopSize,
+        int x,
+        int y,
+        RdpMouseMessage message,
+        int keyState,
+        int wheelDelta = 0)
+    {
+        if (ConnectedState != 1
+            || !IsHandleCreated
+            || !ChildSessionNativeMethods.TryGetRdpInputWindowClientSize(
+                Handle,
+                out var clientWidth,
+                out var clientHeight)
+            || !RdpInputCoordinates.TryMap(
+                x,
+                y,
+                desktopSize.Width,
+                desktopSize.Height,
+                clientWidth,
+                clientHeight,
+                out var clientX,
+                out var clientY))
+        {
+            return false;
+        }
+
+        var nativeMessage = message switch
+        {
+            RdpMouseMessage.Move => WmMouseMove,
+            RdpMouseMessage.LeftDown => WmLeftButtonDown,
+            RdpMouseMessage.LeftUp => WmLeftButtonUp,
+            RdpMouseMessage.RightDown => WmRightButtonDown,
+            RdpMouseMessage.RightUp => WmRightButtonUp,
+            RdpMouseMessage.MiddleDown => WmMiddleButtonDown,
+            RdpMouseMessage.MiddleUp => WmMiddleButtonUp,
+            RdpMouseMessage.VerticalWheel => WmMouseWheel,
+            RdpMouseMessage.HorizontalWheel => WmMouseHWheel,
+            _ => 0u
+        };
+        if (nativeMessage == 0)
+        {
+            return false;
+        }
+
+        var screenCoordinates = message is RdpMouseMessage.VerticalWheel
+            or RdpMouseMessage.HorizontalWheel;
+        var parameter = screenCoordinates
+            ? unchecked((wheelDelta & 0xFFFF) << 16)
+            : keyState;
+        return ChildSessionNativeMethods.TryPostRdpMouseMessage(
+            Handle,
+            nativeMessage,
+            clientX,
+            clientY,
+            screenCoordinates,
+            parameter);
+    }
+
     private static int CreateRdpScanCode(RemoteKey key)
     {
         const int extendedScanCodeFlag = 0x0100;

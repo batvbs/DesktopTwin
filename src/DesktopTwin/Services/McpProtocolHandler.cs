@@ -29,11 +29,16 @@ internal sealed class McpProtocolHandler
 
     private readonly IMcpAgentBridge _agentBridge;
     private readonly Func<string?> _pipeNameProvider;
+    private readonly IMcpHostController? _hostController;
 
-    public McpProtocolHandler(IMcpAgentBridge agentBridge, Func<string?> pipeNameProvider)
+    public McpProtocolHandler(
+        IMcpAgentBridge agentBridge,
+        Func<string?> pipeNameProvider,
+        IMcpHostController? hostController = null)
     {
         _agentBridge = agentBridge;
         _pipeNameProvider = pipeNameProvider;
+        _hostController = hostController;
     }
 
     public async Task<JsonNode?> HandleAsync(
@@ -195,9 +200,33 @@ internal sealed class McpProtocolHandler
             return Error(id, -32602, argumentError);
         }
 
+        var transport = ReadString(arguments["transport"]);
+        var rdpTransport = string.Equals(transport, "rdp", StringComparison.OrdinalIgnoreCase);
+        var autoTransport = string.Equals(transport, "auto", StringComparison.OrdinalIgnoreCase);
+        var transportTool = McpHostController.RdpInputTools.Contains(toolName);
+
+        // 会话管理工具由主进程直接执行，不依赖分身端代理是否在线。
+        // 输入工具只有显式 transport=rdp 时才走主进程的 RDP 注入。
+        if (_hostController is not null
+            && _hostController.Handles(toolName)
+            && (!transportTool || rdpTransport))
+        {
+            return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
+            // 分身代理不在线时，auto/rdp 仍可改走主进程的 RDP 输入通道。
+            if (transportTool
+                && (autoTransport || rdpTransport)
+                && _hostController is not null)
+            {
+                return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
@@ -224,6 +253,23 @@ internal sealed class McpProtocolHandler
 
         if (!agentResult.Ok)
         {
+            // auto 模式：代理路径失败时尝试 RDP 注入。高权限窗口的 UIPI 失败
+            // 通常表现为代理返回错误，这里给调用方一次透明的回退机会。
+            if (transportTool && autoTransport && _hostController is not null)
+            {
+                var fallback = await _hostController
+                    .ExecuteAsync(toolName, arguments, cancellationToken)
+                    .ConfigureAwait(false);
+                if (fallback.Ok)
+                {
+                    return Result(id, BuildJsonResult(fallback.Payload));
+                }
+
+                AppLog.Warn(
+                    "MCP auto 模式回退 RDP 失败："
+                    + (fallback.ErrorMessage ?? "未知原因"));
+            }
+
             return Result(id, ToolError(
                 agentResult.ErrorCode ?? "agent_error",
                 agentResult.ErrorMessage ?? "分身代理执行失败。"));
@@ -239,6 +285,22 @@ internal sealed class McpProtocolHandler
             toolName == "desktop_screenshot"
                 ? BuildScreenshotResult(agentResult.Result)
                 : BuildJsonResult(agentResult.Result));
+    }
+
+    private async Task<JsonObject> ExecuteHostToolAsync(
+        JsonNode? id,
+        string toolName,
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        var hostResult = await _hostController!
+            .ExecuteAsync(toolName, arguments, cancellationToken)
+            .ConfigureAwait(false);
+        return hostResult.Ok
+            ? Result(id, BuildJsonResult(hostResult.Payload))
+            : Result(id, ToolError(
+                hostResult.ErrorCode ?? "session_error",
+                hostResult.ErrorMessage ?? "会话操作失败。"));
     }
 
     private static string? ValidateArguments(JsonObject schema, JsonObject arguments)
@@ -587,7 +649,19 @@ internal sealed class McpProtocolHandler
         };
     }
 
-    private static JsonObject BuildJsonResult(JsonElement result)
+    private static JsonObject BuildJsonResult(JsonObject result) =>
+        BuildJsonResultText(result.ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true
+        }));
+
+    private static JsonObject BuildJsonResult(JsonElement result) =>
+        BuildJsonResultText(JsonSerializer.Serialize(result, new JsonSerializerOptions
+        {
+            WriteIndented = true
+        }));
+
+    private static JsonObject BuildJsonResultText(string text)
     {
         return new JsonObject
         {
@@ -596,10 +670,7 @@ internal sealed class McpProtocolHandler
                 new JsonObject
                 {
                     ["type"] = "text",
-                    ["text"] = JsonSerializer.Serialize(result, new JsonSerializerOptions
-                    {
-                        WriteIndented = true
-                    })
+                    ["text"] = text
                 }
             },
             ["isError"] = false

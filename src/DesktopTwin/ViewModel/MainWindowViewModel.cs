@@ -409,8 +409,24 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
     /// </summary>
-    public async Task LogoffAndHideAsync()
+    public Task LogoffAndHideAsync() =>
+        LogoffAndHideCoreAsync(showErrors: true, CancellationToken.None);
+
+    /// <summary>
+    /// MCP 调用入口：注销流程与界面按钮一致，但失败只写日志，不弹提示。
+    /// </summary>
+    internal Task LogoffFromMcpAsync(CancellationToken cancellationToken) =>
+        InvokeOnUiAsync(
+            async () =>
+            {
+                await LogoffAndHideCoreAsync(showErrors: false, cancellationToken);
+                return true;
+            },
+            cancellationToken);
+
+    private async Task LogoffAndHideCoreAsync(bool showErrors, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (IsSessionClosing)
         {
             return;
@@ -423,6 +439,7 @@ public partial class MainWindowViewModel : ObservableObject
         {
             // 先让「正在关闭」状态完成渲染，再执行可能耗时的注销操作。
             await Dispatcher.Yield(DispatcherPriority.Render);
+            cancellationToken.ThrowIfCancellationRequested();
             await _childSessionService.LogoffAndHideAsync();
 
             // 注销分身会触发 UU 服务重启串流端：视角在主机时这次重启会进入僵尸态
@@ -442,9 +459,20 @@ public partial class MainWindowViewModel : ObservableObject
                 }
             }
         }
+        catch (OperationCanceledException)
+        {
+            AppLog.Info("注销分身已取消。");
+        }
         catch (Exception exception)
         {
-            ShowError(exception);
+            if (showErrors)
+            {
+                ShowError(exception);
+            }
+            else
+            {
+                AppLog.Warn("MCP 注销分身失败。", exception);
+            }
         }
         finally
         {
@@ -648,9 +676,24 @@ public partial class MainWindowViewModel : ObservableObject
     /// <see cref="OnChildSessionConnectionFailed"/> 自动弹出。
     /// </summary>
     [RelayCommand]
-    private async Task StartAsync()
+    private Task StartAsync() =>
+        StartSessionCoreAsync(CancellationToken.None, showErrors: true, disclose: true);
+
+    /// <summary>
+    /// MCP 调用入口：走与「启动并连接」完全相同的流程，但错误只写日志。
+    /// 调用方可能在 HTTP 线程上，这里先切回 UI 线程再执行。
+    /// </summary>
+    internal Task<bool> StartFromMcpAsync(CancellationToken cancellationToken) =>
+        InvokeOnUiAsync(
+            () => StartSessionCoreAsync(cancellationToken, showErrors: false, disclose: false),
+            cancellationToken);
+
+    private async Task<bool> StartSessionCoreAsync(
+        CancellationToken cancellationToken,
+        bool showErrors,
+        bool disclose)
     {
-        using var operation = _childSessionService.BeginSessionOperation();
+        using var operation = _childSessionService.BeginSessionOperation(cancellationToken);
 
         // 上次异常退出可能留下尚未恢复的启动项。恢复失败只记录日志，
         // 不阻止用户启动；恢复流程会在后续连接/退出时继续尝试。
@@ -684,30 +727,83 @@ public partial class MainWindowViewModel : ObservableObject
         {
             // 注销/取消不是错误：安静结束本次启动，不再弹失败提示。
             AppLog.Info("连接前准备已取消，跳过本次启动。");
-            return;
+            return false;
         }
 
         _startRequested = true;
         IsConnectionPromptVisible = false;
         try
         {
-            DiscloseSystemChangeOnce();
+            if (disclose)
+            {
+                DiscloseSystemChangeOnce();
+            }
+            else
+            {
+                AcceptSystemChangeNoticeSilently();
+            }
+
             operation.Token.ThrowIfCancellationRequested();
-            await _childSessionService.StartAsync(operation.Token, background: false);
+            return await _childSessionService.StartAsync(operation.Token, background: false);
         }
         catch (OperationCanceledException)
         {
             // 注销或退出取消整次启动，不再显示成连接故障。
+            return false;
         }
         catch (Exception exception)
         {
-            ShowError(exception);
+            if (showErrors)
+            {
+                ShowError(exception);
+            }
+            else
+            {
+                AppLog.Warn("MCP 启动分身失败。", exception);
+            }
+
+            return false;
         }
         finally
         {
             _startRequested = false;
             UpdateConnectionStatus();
         }
+    }
+
+    /// <summary>
+    /// MCP 无人值守启动时不能弹首启提示，但仍要记录用户已被告知系统级改动，
+    /// 避免之后从界面启动时再弹一次。
+    /// </summary>
+    private void AcceptSystemChangeNoticeSilently()
+    {
+        if (_settings.Current.ChildSessionNoticeAccepted)
+        {
+            return;
+        }
+
+        _settings.Current.ChildSessionNoticeAccepted = true;
+        _settings.SaveSoon();
+        AppLog.Info("MCP 首次启动：已记录系统级设置告知。");
+    }
+
+    /// <summary>
+    /// 把异步操作切到 UI 线程执行；已经在 UI 线程时直接运行。
+    /// </summary>
+    private static Task<T> InvokeOnUiAsync<T>(
+        Func<Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            return action();
+        }
+
+        return dispatcher
+            .InvokeAsync(action, DispatcherPriority.Normal, cancellationToken)
+            .Task
+            .Unwrap();
     }
 
     /// <summary>
@@ -1772,10 +1868,18 @@ public partial class MainWindowViewModel : ObservableObject
 
             if (_mcpServer is null)
             {
+                // 会话管理工具在主进程执行；启动/注销复用本 ViewModel 的完整流程，
+                // 与界面按钮保持一致。
+                var hostController = new McpHostController(
+                    _childSessionService,
+                    StartFromMcpAsync,
+                    LogoffFromMcpAsync,
+                    Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
                 _mcpServer = new McpLoopbackServer(
                     settings.AccessToken,
                     settings.Port,
-                    () => _settings.Current.Mcp.PipeName);
+                    () => _settings.Current.Mcp.PipeName,
+                    hostController: hostController);
                 _mcpServer.Start();
             }
 

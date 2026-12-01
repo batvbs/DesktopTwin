@@ -51,7 +51,8 @@ internal sealed class McpLoopbackServer : IDisposable
         int preferredPort,
         Func<string?> pipeNameProvider,
         IMcpAgentBridge? agentBridge = null,
-        Action<TcpListener>? stopListener = null)
+        Action<TcpListener>? stopListener = null,
+        IMcpHostController? hostController = null)
     {
         if (!McpSecretStore.IsSafeToken(accessToken))
         {
@@ -61,7 +62,10 @@ internal sealed class McpLoopbackServer : IDisposable
         _accessToken = accessToken;
         _expectedPath = "/mcp/" + accessToken;
         _pipeNameProvider = pipeNameProvider;
-        _handler = new McpProtocolHandler(agentBridge ?? new SessionAgentControlClient(), pipeNameProvider);
+        _handler = new McpProtocolHandler(
+            agentBridge ?? new SessionAgentControlClient(),
+            pipeNameProvider,
+            hostController);
         _stopListener = stopListener ?? (static listener => listener.Stop());
         PreferredPort = preferredPort;
     }

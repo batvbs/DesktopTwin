@@ -129,6 +129,22 @@ internal static class ChildSessionNativeMethods
     [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")]
     private static extern IntPtr GetForegroundWindowNative();
 
+    [DllImport("user32.dll", EntryPoint = "GetClientRect", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetClientRectNative(IntPtr window, out NativeRect rect);
+
+    [DllImport("user32.dll", EntryPoint = "ClientToScreen", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreenNative(IntPtr window, ref NativePoint point);
+
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessageNative(
+        IntPtr window,
+        uint message,
+        IntPtr wParam,
+        IntPtr lParam);
+
     internal static IntPtr GetForegroundWindow() => GetForegroundWindowNative();
 
     internal static void EnableChildSessions()
@@ -776,6 +792,73 @@ internal static class ChildSessionNativeMethods
         RdpInputWindows.TryRemove(rdpHostWindow, out _);
     }
 
+    /// <summary>
+    /// 读取 RDP 输入窗口的客户区尺寸。RDP 鼠标注入要把分身桌面坐标映射到
+    /// 这个窗口，而不是宿主窗口（后者还包含标题栏、边框或黑边）。
+    /// </summary>
+    internal static bool TryGetRdpInputWindowClientSize(
+        IntPtr rdpHostWindow,
+        out int width,
+        out int height)
+    {
+        width = 0;
+        height = 0;
+        var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
+        if (inputWindow == IntPtr.Zero
+            || !GetClientRectNative(inputWindow, out var rect))
+        {
+            return false;
+        }
+
+        width = rect.Right - rect.Left;
+        height = rect.Bottom - rect.Top;
+        return width > 0 && height > 0;
+    }
+
+    /// <summary>
+    /// 向 RDP 的 Input Capture Window 投递鼠标消息。
+    ///
+    /// 这是绕过分身会话 UIPI 的关键：消息由 RDP 客户端控件接收并转换成
+    /// RDP 协议的鼠标事件，不经过子会话的 SendInput 权限检查，因此对以管理员
+    /// 身份运行的窗口同样有效。窗口即使因观看模式被 EnableWindow(false)
+    /// 禁用，PostMessage 仍能送达。
+    /// </summary>
+    /// <param name="screenCoordinates">
+    /// 滚轮消息的 lParam 使用屏幕坐标；普通移动/按键使用客户区坐标。
+    /// </param>
+    internal static bool TryPostRdpMouseMessage(
+        IntPtr rdpHostWindow,
+        uint message,
+        int x,
+        int y,
+        bool screenCoordinates,
+        int keyState)
+    {
+        var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
+        if (inputWindow == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var pointX = x;
+        var pointY = y;
+        if (screenCoordinates)
+        {
+            var point = new NativePoint { X = x, Y = y };
+            if (!ClientToScreenNative(inputWindow, ref point))
+            {
+                return false;
+            }
+
+            pointX = point.X;
+            pointY = point.Y;
+        }
+
+        var lParam = unchecked((IntPtr)((pointY << 16) | (pointX & 0xFFFF)));
+        var wParam = unchecked((IntPtr)keyState);
+        return PostMessageNative(inputWindow, message, wParam, lParam);
+    }
+
     private static IntPtr FindRdpInputWindow(IntPtr rdpHostWindow, out bool fromCache)
     {
         fromCache = false;
@@ -828,6 +911,22 @@ internal static class ChildSessionNativeMethods
     }
 
     private delegate bool EnumChildWindowCallback(IntPtr window, IntPtr parameter);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        internal int Left;
+        internal int Top;
+        internal int Right;
+        internal int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        internal int X;
+        internal int Y;
+    }
 
     /// <summary>
     /// <c>WTS_SESSION_INFO</c> 的托管映射。

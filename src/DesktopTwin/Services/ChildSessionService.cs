@@ -1507,6 +1507,256 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 通过 RDP 控件投递鼠标移动。坐标是分身桌面坐标，会按控件客户区缩放。
+    /// </summary>
+    internal Task<RdpInputOutcome> SendRdpMouseMoveAsync(
+        int x,
+        int y,
+        CancellationToken cancellationToken) =>
+        RunRdpInputAsync(
+            host => host.TryPostRdpMouse(DesktopSize, x, y, RdpMouseMessage.Move, 0),
+            cancellationToken);
+
+    /// <summary>
+    /// 通过 RDP 控件点击。消息直接进入 RDP 客户端，因此可以点到分身里
+    /// 以管理员身份运行的窗口，不受子会话 UIPI 限制。
+    /// </summary>
+    internal async Task<RdpInputOutcome> SendRdpMouseClickAsync(
+        int x,
+        int y,
+        string button,
+        int clicks,
+        CancellationToken cancellationToken)
+    {
+        if (!RdpMouseButtons.TryResolve(button, out var down, out var up, out var keyState))
+        {
+            return RdpInputOutcome.Fail("button 必须是 left、right 或 middle。");
+        }
+
+        var count = Math.Clamp(clicks, 1, 3);
+        return await RunRdpInputAsync(
+            host =>
+            {
+                for (var index = 0; index < count; index++)
+                {
+                    if (!host.TryPostRdpMouse(DesktopSize, x, y, RdpMouseMessage.Move, 0)
+                        || !host.TryPostRdpMouse(DesktopSize, x, y, down, keyState)
+                        || !host.TryPostRdpMouse(DesktopSize, x, y, up, 0))
+                    {
+                        return false;
+                    }
+
+                    if (index < count - 1)
+                    {
+                        Thread.Sleep(60);
+                    }
+                }
+
+                return true;
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 通过 RDP 控件拖动。按下后分多步移动，让远程窗口收到连续的拖动轨迹。
+    /// 步间延迟在 UI 线程之外等待，不会卡住界面。
+    /// </summary>
+    internal async Task<RdpInputOutcome> SendRdpMouseDragAsync(
+        int fromX,
+        int fromY,
+        int toX,
+        int toY,
+        string button,
+        int durationMs,
+        CancellationToken cancellationToken)
+    {
+        if (!RdpMouseButtons.TryResolve(button, out var down, out var up, out var keyState))
+        {
+            return RdpInputOutcome.Fail("button 必须是 left、right 或 middle。");
+        }
+
+        var total = Math.Clamp(durationMs, 0, 10000);
+        var steps = Math.Clamp(total / 50, 1, 60);
+        var stepDelay = steps > 0 ? total / steps : 0;
+
+        var started = await RunRdpInputAsync(
+            host => host.TryPostRdpMouse(DesktopSize, fromX, fromY, RdpMouseMessage.Move, 0)
+                    && host.TryPostRdpMouse(DesktopSize, fromX, fromY, down, keyState),
+            cancellationToken).ConfigureAwait(false);
+        if (!started.Success)
+        {
+            return started;
+        }
+
+        var released = false;
+        try
+        {
+            for (var index = 1; index <= steps; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var x = fromX + ((toX - fromX) * index / steps);
+                var y = fromY + ((toY - fromY) * index / steps);
+                var moved = await RunRdpInputAsync(
+                    host => host.TryPostRdpMouse(DesktopSize, x, y, RdpMouseMessage.Move, keyState),
+                    cancellationToken).ConfigureAwait(false);
+                if (!moved.Success)
+                {
+                    return moved;
+                }
+
+                if (stepDelay > 0 && index < steps)
+                {
+                    await Task.Delay(stepDelay, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            var finished = await RunRdpInputAsync(
+                host => host.TryPostRdpMouse(DesktopSize, toX, toY, up, 0),
+                cancellationToken).ConfigureAwait(false);
+            released = finished.Success;
+            return finished;
+        }
+        finally
+        {
+            if (!released)
+            {
+                // 出错或取消时也必须补发抬起，避免远程桌面一直处于按住状态。
+                try
+                {
+                    await RunRdpInputAsync(
+                        host => host.TryPostRdpMouse(DesktopSize, toX, toY, up, 0),
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    AppLog.Warn("RDP 拖动失败后补发鼠标抬起也失败。", exception);
+                }
+            }
+        }
+    }
+
+    internal Task<RdpInputOutcome> SendRdpMouseScrollAsync(
+        int x,
+        int y,
+        int delta,
+        bool horizontal,
+        CancellationToken cancellationToken) =>
+        RunRdpInputAsync(
+            host => host.TryPostRdpMouse(
+                DesktopSize,
+                x,
+                y,
+                horizontal ? RdpMouseMessage.HorizontalWheel : RdpMouseMessage.VerticalWheel,
+                0,
+                delta),
+            cancellationToken);
+
+    internal async Task<RdpInputOutcome> SendRdpKeyboardKeyAsync(
+        string key,
+        string action,
+        int repeat,
+        CancellationToken cancellationToken)
+    {
+        if (!RdpInputKeyMap.TryBuildKeyStrokes(key, action, repeat, out var strokes, out var error))
+        {
+            return RdpInputOutcome.Fail(error ?? "无法转换按键。");
+        }
+
+        var result = await RunRdpInputAsync(
+            host => host.TrySendRdpKeyStrokes(strokes),
+            cancellationToken).ConfigureAwait(false);
+        return result.Success
+            ? RdpInputOutcome.Ok
+            : RdpInputOutcome.Fail("分身桌面尚未连接，RDP 按键未发送。");
+    }
+
+    internal async Task<RdpInputOutcome> SendRdpKeyboardHotkeyAsync(
+        IReadOnlyList<string> keys,
+        CancellationToken cancellationToken)
+    {
+        if (!RdpInputKeyMap.TryBuildHotkeyStrokes(keys, out var strokes, out var error))
+        {
+            return RdpInputOutcome.Fail(error ?? "无法转换组合键。");
+        }
+
+        var result = await RunRdpInputAsync(
+            host => host.TrySendRdpKeyStrokes(strokes),
+            cancellationToken).ConfigureAwait(false);
+        return result.Success
+            ? RdpInputOutcome.Ok
+            : RdpInputOutcome.Fail("分身桌面尚未连接，RDP 组合键未发送。");
+    }
+
+    internal async Task<RdpInputOutcome> SendRdpKeyboardTextAsync(
+        string text,
+        CancellationToken cancellationToken)
+    {
+        if (!RdpInputKeyMap.TryBuildTextStrokes(text, out var strokes, out var error))
+        {
+            return RdpInputOutcome.Fail(error ?? "无法转换文本。");
+        }
+
+        if (strokes.Count == 0)
+        {
+            return RdpInputOutcome.Ok;
+        }
+
+        var result = await RunRdpInputAsync(
+            host => host.TrySendRdpKeyStrokes(strokes),
+            cancellationToken).ConfigureAwait(false);
+        return result.Success
+            ? RdpInputOutcome.Ok
+            : RdpInputOutcome.Fail("分身桌面尚未连接，RDP 文本未发送。");
+    }
+
+    private async Task<RdpInputOutcome> RunRdpInputAsync(
+        Func<RdpActiveXHost, bool> action,
+        CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        try
+        {
+            var succeeded = await OnUiThreadAsync(
+                () =>
+                {
+                    var window = _desktopWindow;
+                    if (window is null || window.RdpHost.ConnectedState != 1)
+                    {
+                        throw new InvalidOperationException("分身桌面尚未连接。");
+                    }
+
+                    return action(window.RdpHost);
+                },
+                cancellationToken).ConfigureAwait(false);
+            return succeeded
+                ? RdpInputOutcome.Ok
+                : RdpInputOutcome.Fail("RDP 输入窗口未就绪，输入未能投递。");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("RDP 输入注入失败。", exception);
+            return RdpInputOutcome.Fail(exception.Message);
+        }
+    }
+
+    private Task<T> OnUiThreadAsync<T>(Func<T> action, CancellationToken cancellationToken)
+    {
+        if (_dispatcher.CheckAccess())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(action());
+        }
+
+        return _dispatcher
+            .InvokeAsync(action, DispatcherPriority.Normal, cancellationToken)
+            .Task;
+    }
+
+    /// <summary>
     /// 在分身中启动一条已配置的目标程序。
     /// </summary>
     public Task LaunchTargetAsync(LaunchTarget target)
