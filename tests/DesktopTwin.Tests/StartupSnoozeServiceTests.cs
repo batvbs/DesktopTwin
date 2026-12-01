@@ -316,7 +316,8 @@ public sealed class StartupSnoozeServiceTests
             Task("<Triggers><SessionStateChangeTrigger><StateChange>ConsoleConnect</StateChange><UserId>CONTOSO\\alice</UserId></SessionStateChangeTrigger></Triggers>"),
             currentUser));
 
-        // UserId 缺失或为空时必须结合 Principal：只有唯一、静态地指向当前用户才可排除。
+        // UserId 缺失或为空时，登录触发器对任意用户生效；Principal 只是
+        // 运行身份（例如 SYSTEM），不能据此排除当前用户登录。
         Assert.True(ScheduledTaskXml.HasSessionStartTrigger(
             Task(currentPrincipal + "<Triggers><LogonTrigger /></Triggers>"),
             currentUser));
@@ -327,11 +328,23 @@ public sealed class StartupSnoozeServiceTests
             Task(currentPrincipalSid + "<Triggers><LogonTrigger /></Triggers>"),
             currentUser,
             currentUserSid));
-        Assert.False(ScheduledTaskXml.HasSessionStartTrigger(
+        Assert.True(ScheduledTaskXml.HasSessionStartTrigger(
             Task(otherPrincipal + "<Triggers><LogonTrigger /></Triggers>"),
             currentUser));
-        Assert.False(ScheduledTaskXml.HasSessionStartTrigger(
+        Assert.True(ScheduledTaskXml.HasSessionStartTrigger(
             Task(otherPrincipal + "<Triggers><LogonTrigger><UserId /></LogonTrigger></Triggers>"),
+            currentUser));
+
+        // SYSTEM 主体 + 无 UserId 的登录触发器（Edge 更新任务就是这种形态）
+        // 仍会在当前用户登录时触发，必须纳入隔离。
+        const string systemPrincipal =
+            "<Principals><Principal id=\"Author\"><UserId>S-1-5-18</UserId></Principal></Principals>";
+        Assert.True(ScheduledTaskXml.HasSessionStartTrigger(
+            Task(systemPrincipal + "<Triggers><LogonTrigger /></Triggers>"),
+            currentUser));
+        Assert.True(ScheduledTaskXml.HasSessionStartTrigger(
+            Task(systemPrincipal
+                 + "<Triggers><SessionStateChangeTrigger><StateChange>SessionUnlock</StateChange></SessionStateChangeTrigger></Triggers>"),
             currentUser));
 
         // 没有 Principal、Principal 是组 / Everyone / Users / 多个主体：无法证明，必须失败关闭。

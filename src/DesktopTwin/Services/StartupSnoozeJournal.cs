@@ -224,8 +224,6 @@ public static class ScheduledTaskXml
             return false;
         }
 
-        var principal = ResolvePrincipal(root, currentUser, currentUserSid);
-
         foreach (var trigger in triggers.Elements())
         {
             if (trigger.Name != TaskNamespace + "LogonTrigger"
@@ -281,75 +279,13 @@ public static class ScheduledTaskXml
                 continue;
             }
 
-            // UserId 缺失或为空时，任务计划程序会按 Principal 解析身份。
-            // 只有 Principal 静态且唯一地指向当前用户时才可排除；Principal 缺失、
-            // 是组 / Everyone / Users / 任意用户或无法证明时，必须按影响当前用户
-            // 处理并纳入隔离（失败关闭），不能静默 continue。
-            switch (principal)
-            {
-                case PrincipalKind.CurrentUser:
-                    return true;
-                case PrincipalKind.OtherUser:
-                    continue;
-                default:
-                    return true;
-            }
+            // UserId 缺失或为空时，LogonTrigger/SessionStateChangeTrigger
+            // 对任意用户生效。Principal 只是任务的运行身份（例如 SYSTEM），
+            // 不能用来排除当前用户登录时的触发。
+            return true;
         }
 
         return false;
-    }
-
-    /// <summary>任务主体的静态身份分类。</summary>
-    private enum PrincipalKind
-    {
-        /// <summary>缺失、空、重复或无法唯一证明。</summary>
-        Unknown,
-        /// <summary>唯一主体明确是当前用户。</summary>
-        CurrentUser,
-        /// <summary>唯一主体明确是其他具体用户。</summary>
-        OtherUser,
-        /// <summary>组主体或 Everyone / Users 这类任意用户主体。</summary>
-        GroupOrAny
-    }
-
-    private static PrincipalKind ResolvePrincipal(
-        XElement task,
-        string? currentUser,
-        string? currentUserSid)
-    {
-        var principals = task.Element(TaskNamespace + "Principals")?
-            .Elements(TaskNamespace + "Principal")
-            .ToArray();
-        if (principals is null || principals.Length == 0)
-        {
-            return PrincipalKind.Unknown;
-        }
-
-        // 多个主体、或任何主体带 GroupId 时都无法静态证明任务只作用于当前用户。
-        if (principals.Length > 1
-            || principals.Any(item => !string.IsNullOrWhiteSpace(
-                item.Element(TaskNamespace + "GroupId")?.Value)))
-        {
-            return PrincipalKind.GroupOrAny;
-        }
-
-        var userId = principals[0].Element(TaskNamespace + "UserId")?.Value.Trim();
-        if (string.IsNullOrEmpty(userId))
-        {
-            return PrincipalKind.Unknown;
-        }
-
-        if (UserMatches(userId, currentUser, currentUserSid))
-        {
-            return PrincipalKind.CurrentUser;
-        }
-
-        if (IsBroadUserGroup(userId))
-        {
-            return PrincipalKind.GroupOrAny;
-        }
-
-        return PrincipalKind.OtherUser;
     }
 
     /// <summary>
