@@ -36,8 +36,11 @@ public sealed class ChildSessionService : IDisposable
     private Task? _logoffOperation;
     private Task<uint?>? _logoffRequest;
     private Task<uint?>? _nativeLogoffRequest;
+    private uint? _logoffTargetSessionId;
     private bool _exitRequested;
     private SessionViewState? _publishedState;
+
+    internal readonly record struct SessionSnapshot(uint? SessionId, int Generation);
 
     private readonly record struct SessionViewState(string Text, uint? SessionId, int Connection,
         bool Visible, bool Topmost, bool SmartSizing, bool Shortcuts,
@@ -149,10 +152,11 @@ public sealed class ChildSessionService : IDisposable
         RefreshState();
     }
 
-    public bool HasActiveChildSession()
+    internal SessionSnapshot CaptureSession()
     {
         ThrowIfDisposed();
-        return _platform.TryGetChildSessionId() is not null;
+        var generation = StartGeneration;
+        return new SessionSnapshot(_platform.TryGetChildSessionId(), generation);
     }
 
     public Task StartAsync() => StartAsync(null);
@@ -399,27 +403,52 @@ public sealed class ChildSessionService : IDisposable
     }
 
     public Task LogoffAndHideAsync(uint? expectedSessionId = null)
+        => LogoffAndHideAsync(expectedSessionId, requireMatch: false);
+
+    internal Task LogoffConfirmedSessionAsync(SessionSnapshot snapshot)
     {
         ThrowIfDisposed();
         if (!_dispatcher.CheckAccess())
-            return _dispatcher.InvokeAsync(() => LogoffAndHideAsync(expectedSessionId));
-        if (_logoffOperation is { IsCompleted: false } running) return running;
+            return _dispatcher.InvokeAsync(() => LogoffConfirmedSessionAsync(snapshot));
+        ValidateSessionSnapshot(snapshot);
+        return LogoffAndHideAsync(snapshot.SessionId, requireMatch: true);
+    }
+
+    private Task LogoffAndHideAsync(uint? expectedSessionId, bool requireMatch)
+    {
+        ThrowIfDisposed();
+        if (!_dispatcher.CheckAccess())
+            return _dispatcher.InvokeAsync(() => LogoffAndHideAsync(expectedSessionId, requireMatch));
+        if (requireMatch) EnsureSessionNotReplaced(expectedSessionId, _platform.TryGetChildSessionId());
+        if (_logoffOperation is { IsCompleted: false } running)
+        {
+            if (expectedSessionId is { } expected && _logoffTargetSessionId != expected)
+                throw new InvalidOperationException(Locale.Get("Svc.Error.DifferentLogoffPending"));
+            return running;
+        }
         if (HasUnfinishedLogoff())
             return Task.FromException(new InvalidOperationException("上一项注销尚未完成，请稍后重试。"));
         _logoffRequest = null;
-        return _logoffOperation = LogoffCoreAsync(expectedSessionId);
+        return _logoffOperation = LogoffCoreAsync(expectedSessionId, requireMatch);
     }
 
-    internal async Task RequestLogoffForExitAsync()
+    internal async Task RequestLogoffForExitAsync(SessionSnapshot? snapshot = null)
     {
         ThrowIfDisposed();
         if (!_dispatcher.CheckAccess())
         {
-            await _dispatcher.InvokeAsync(RequestLogoffForExitAsync);
+            await _dispatcher.InvokeAsync(() => RequestLogoffForExitAsync(snapshot));
             return;
         }
 
-        if (_exitRequested && _logoffRequest is { IsCompletedSuccessfully: true }) return;
+        if (snapshot is { } confirmed) ValidateSessionSnapshot(confirmed);
+        var expectedSessionId = snapshot?.SessionId;
+        if (_exitRequested && _logoffRequest is { IsCompletedSuccessfully: true })
+        {
+            if (snapshot is not null && expectedSessionId is { } expected && _logoffTargetSessionId != expected)
+                throw new InvalidOperationException(Locale.Get("Svc.Error.DifferentLogoffPending"));
+            return;
+        }
         if (_logoffOperation is not { IsCompleted: false }
             && _nativeLogoffRequest is { IsCompletedSuccessfully: true } accepted
             && accepted.Result is { } acceptedId && _platform.TryGetChildSessionId() == acceptedId)
@@ -431,7 +460,7 @@ public sealed class ChildSessionService : IDisposable
         }
         _exitRequested = true;
         Task completion;
-        try { completion = LogoffAndHideAsync(); }
+        try { completion = LogoffAndHideAsync(expectedSessionId, requireMatch: snapshot is not null); }
         catch { _exitRequested = false; throw; }
         var observing = ObserveExitLogoffAsync(completion);
         try { await (_logoffRequest is { } request ? request : completion); }
@@ -451,13 +480,15 @@ public sealed class ChildSessionService : IDisposable
         catch (Exception exception) { AppLog.Warn("退出时未确认分身注销完成。", exception); }
     }
 
-    private async Task LogoffCoreAsync(uint? expectedSessionId)
+    private async Task LogoffCoreAsync(uint? expectedSessionId, bool requireMatch)
     {
         ThrowIfDisposed();
         using var timing = new PerformanceTrace("分身注销（下发与完成观察）");
         var activeSessionId = _platform.TryGetChildSessionId();
-        if (expectedSessionId is { } expected && activeSessionId is { } active && active != expected)
-            throw new InvalidOperationException(Locale.Format("Svc.Status.SessionChanged", expected, active));
+        if (requireMatch || expectedSessionId is not null)
+            EnsureSessionNotReplaced(expectedSessionId, activeSessionId);
+
+        _logoffTargetSessionId = expectedSessionId ?? activeSessionId;
 
         _sessionClosing = true;
         InvalidateSessionOperations();
@@ -469,7 +500,7 @@ public sealed class ChildSessionService : IDisposable
             TryDisconnectRdpHost();
             RefreshState(Locale.Get("Svc.Status.LoggingOff"));
 
-            _nativeLogoffRequest = (expectedSessionId ?? activeSessionId) is { } targetSessionId
+            _nativeLogoffRequest = _logoffTargetSessionId is { } targetSessionId
                 ? _platform.RequestLogoffAsync(targetSessionId) : Task.FromResult<uint?>(null);
             var operation = new SessionLogoffOperation(_nativeLogoffRequest,
                 _platform.TryGetChildSessionId, TimeSpan.FromSeconds(15),
@@ -489,6 +520,21 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
+    private static void EnsureSessionNotReplaced(uint? expectedSessionId, uint? activeSessionId)
+    {
+        if (activeSessionId is not { } active || activeSessionId == expectedSessionId) return;
+        throw new InvalidOperationException(expectedSessionId is { } expected
+            ? Locale.Format("Svc.Status.SessionChanged", expected, active)
+            : Locale.Get("Svc.Error.NewSessionAppeared"));
+    }
+
+    private void ValidateSessionSnapshot(SessionSnapshot snapshot)
+    {
+        if (snapshot.Generation != StartGeneration)
+            throw new InvalidOperationException(Locale.Get("Svc.Error.NewSessionAppeared"));
+        EnsureSessionNotReplaced(snapshot.SessionId, _platform.TryGetChildSessionId());
+    }
+
     private bool HasUnfinishedLogoff()
     {
         if (_nativeLogoffRequest is not { } request) return false;
@@ -504,6 +550,8 @@ public sealed class ChildSessionService : IDisposable
     public void DisableChildSessionsFeature()
     {
         ThrowIfDisposed();
+        if (_platform.TryGetChildSessionId() is not null || _connection.IsActive)
+            throw new InvalidOperationException(Locale.Get("Svc.Error.NewSessionAppeared"));
         _platform.DisableChildSessions();
         RefreshState(Locale.Get("Svc.Status.ChildSessionsDisabled"));
     }

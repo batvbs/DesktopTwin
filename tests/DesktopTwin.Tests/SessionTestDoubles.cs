@@ -145,6 +145,7 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     internal bool Enabled { get; private set; }
     internal bool LeastPrivilege { get; set; } = true;
     internal int EnableCalls { get; private set; }
+    internal int DisableCalls { get; private set; }
     internal int Queries { get; private set; }
     internal List<uint> Logoffs { get; } = [];
     internal List<(uint Session, string Path, bool Elevated, string Arguments)> Launches { get; } = [];
@@ -161,7 +162,7 @@ internal sealed class FakeSessionPlatform : IChildSessionPlatform
     }
     public bool IsSessionActive(uint sessionId) => SessionActive;
     public void EnableChildSessions() { EnableCalls++; Enabled = true; }
-    public void DisableChildSessions() => Enabled = false;
+    public void DisableChildSessions() { DisableCalls++; Enabled = false; }
     public (string State, string StartType) QueryTermService() => ("Running", "Manual");
     public Task<uint?> RequestLogoffAsync(uint sessionId)
     {

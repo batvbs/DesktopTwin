@@ -860,17 +860,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task DisableChildSessionsAsync()
     {
-        var confirmed = await Dialogs.ConfirmAsync(
-                Locale.Get("Diag.DisableChildSessions.Message"),
-                Locale.Get("Menu.Diagnostics.DisableChildSessions"));
-        if (!confirmed)
-        {
-            return;
-        }
-
         try
         {
-            await _childSessionService.LogoffAndHideAsync();
+            var session = _childSessionService.CaptureSession();
+            var confirmed = await Dialogs.ConfirmAsync(
+                    Locale.Get("Diag.DisableChildSessions.Message"),
+                    Locale.Get("Menu.Diagnostics.DisableChildSessions"));
+            if (!confirmed) return;
+
+            await _childSessionService.LogoffConfirmedSessionAsync(session);
             _childSessionService.DisableChildSessionsFeature();
             ShowNotification(
                 Locale.Get("Notify.ChildSessionsOff.Title"),

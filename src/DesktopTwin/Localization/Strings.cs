@@ -221,6 +221,8 @@ internal static class Strings
         Pair("Svc.Status.ResolutionApplied", "分辨率已设为 {0} × {1}"),
         Pair("Svc.Error.NoTargetProgram", "还没有选择要在桌面分身中启动的程序。"),
         Pair("Svc.Status.SessionChanged", "桌面分身会话已从 {0} 变更为 {1}，已取消注销操作。"),
+        Pair("Svc.Error.NewSessionAppeared", "检测到新的分身会话或正在连接的会话，操作已取消，请重新确认。"),
+        Pair("Svc.Error.DifferentLogoffPending", "另一个会话的注销仍在处理中，请稍后重新确认。"),
         Pair("Svc.Status.LoggingOff", "正在断开 RDP 并注销桌面分身会话"),
         Pair("Svc.Status.NoSessionHidden", "当前没有分身会话，窗口已隐藏"),
         Pair("Svc.Status.SessionLoggedOff", "分身会话 {0} 已注销，窗口已隐藏"),

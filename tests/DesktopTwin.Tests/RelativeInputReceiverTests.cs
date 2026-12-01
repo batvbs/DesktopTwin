@@ -9,6 +9,60 @@ namespace DesktopTwin.Tests;
 
 public sealed class RelativeInputReceiverTests
 {
+    [Fact]
+    public async Task CancelledBootstrapDoesNotWaitForANoncooperativeLaunch()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = new CancellationTokenSource();
+        var connecting = RelativeInputSession.ConnectAsync((uint)Process.GetCurrentProcess().SessionId,
+            cancellation.Token, (_, _, _) => { started.TrySetResult(); return launch.Task; });
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting.WaitAsync(TimeSpan.FromSeconds(2)));
+        }
+        finally
+        {
+            launch.TrySetResult();
+            try { (await connecting.WaitAsync(TimeSpan.FromSeconds(5))).Dispose(); }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    [Fact]
+    public async Task CancellationAfterHandshakeClosesReceiverWithoutWaitingForLaunchReceipt()
+    {
+        using var session = new RelativeInputSession();
+        using var cancellation = new CancellationTokenSource();
+        var launch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Process? receiver = null;
+        var starting = session.StartAsync((uint)Process.GetCurrentProcess().SessionId, cancellation.Token,
+            (path, arguments, _) =>
+            {
+                receiver = Process.Start(new ProcessStartInfo(path, arguments) { UseShellExecute = false, CreateNoWindow = true });
+                return launch.Task;
+            });
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (session.Status is null) await Task.Delay(20, deadline.Token);
+            Assert.False(session.Ready);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => starting.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.NotNull(receiver);
+            await receiver.WaitForExitAsync(deadline.Token);
+            Assert.False(session.Ready);
+        }
+        finally
+        {
+            session.Dispose();
+            launch.TrySetResult();
+            if (receiver is not null) { await StopAsync(receiver); receiver.Dispose(); }
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
