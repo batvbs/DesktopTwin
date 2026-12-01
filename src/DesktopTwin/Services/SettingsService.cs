@@ -82,6 +82,26 @@ public sealed class SettingsService : IDisposable
     }
 
     /// <summary>
+    /// 在保存锁内修改启动目标列表。计时器会在同一把锁内序列化 Current，
+    /// 避免 UI 的 Add/Remove 与写盘枚举重叠。
+    /// </summary>
+    public void UpdateLaunchTargets(Action<List<LaunchTarget>> update)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        lock (_syncRoot)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            update(Current.Launch.Targets);
+            _savePending = true;
+            _saveTimer.Change(SaveDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>
     /// 立即写盘，用于「改完马上就要被别的进程读到」的场景。
     /// </summary>
     public void Flush()
@@ -128,7 +148,16 @@ public sealed class SettingsService : IDisposable
             }
 
             _savePending = false;
-            WriteToDisk();
+            try
+            {
+                WriteToDisk();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                // 计时器回调里的异常会逃到线程池；保存失败只记录，不能让进程退出。
+                AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
+            }
         }
     }
 
@@ -278,7 +307,9 @@ public sealed class SettingsService : IDisposable
             File.WriteAllText(temporaryPath, JsonSerializer.Serialize(Current, SerializerOptions));
             File.Move(temporaryPath, SettingsPath, overwrite: true);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or InvalidOperationException)
         {
             AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
         }

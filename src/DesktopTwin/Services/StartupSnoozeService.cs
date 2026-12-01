@@ -310,13 +310,14 @@ public sealed class StartupSnoozeService
     {
         var items = new List<StartupIsolationPreviewItem>();
         var warnings = new List<string>();
+        var exceptions = LoadExceptions();
 
         try
         {
             var registry = CollectRegistryEntries(
                 warnings,
                 new List<string>(),
-                LoadExceptions(),
+                exceptions,
                 new List<string>());
             foreach (var entry in registry)
             {
@@ -335,6 +336,12 @@ public sealed class StartupSnoozeService
         {
             foreach (var task in CollectScheduledTasks(warnings, new List<string>()))
             {
+                // 例外清单中的任务实际不会被关停，预览也不应显示为“将禁用”。
+                if (exceptions.Contains(task.Relative, StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 var name = string.IsNullOrWhiteSpace(task.TaskPath)
                     ? task.TaskName
                     : task.TaskPath.TrimEnd('\\') + @"\" + task.TaskName;
@@ -988,8 +995,11 @@ public sealed class StartupSnoozeService
             {
                 AppLog.Warn("关停启动项时出错，正在回滚。", exception);
                 var rollback = RestoreCore();
+                var rollbackText = rollback.Success
+                    ? "已回滚："
+                    : "回滚未完成，启动项日志仍保留：";
                 return StartupSnoozeResult.Fail(
-                    "关停启动项失败，已回滚：" + exception.Message + "；" + rollback.Message,
+                    "关停启动项失败，" + rollbackText + exception.Message + "；" + rollback.Message,
                     warnings);
             }
 

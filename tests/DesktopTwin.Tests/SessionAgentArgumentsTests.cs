@@ -424,10 +424,13 @@ public sealed class SessionAgentArgumentsTests
     [Fact]
     public void Test_flag_parsed()
     {
-        var r = Read(ParseArguments(new[] { "--test", "--no-hotkey" }));
+        var invalid = Read(ParseArguments(new[] { "--test", "--no-hotkey" }));
+        Assert.False(invalid.IsValid);
+
+        var r = Read(ParseArguments(new[] { "--test", "--hotkey", "Ctrl+Alt+U" }));
         Assert.True(r.IsValid);
         Assert.True(r.TestMode);
-        Assert.True(r.NoHotkey);
+        Assert.False(r.NoHotkey);
     }
 
     [Fact]

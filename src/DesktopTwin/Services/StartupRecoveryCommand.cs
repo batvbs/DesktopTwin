@@ -182,7 +182,7 @@ internal static class StartupRecoveryCommand
             StartupSnoozeResult result;
             try
             {
-                result = service.Restore();
+                result = service.RestoreIfChildAbsent();
             }
             catch (Exception exception)
             {

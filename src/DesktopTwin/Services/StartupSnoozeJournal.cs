@@ -281,11 +281,70 @@ public static class ScheduledTaskXml
 
             // UserId 缺失或为空时，LogonTrigger/SessionStateChangeTrigger
             // 对任意用户生效。Principal 只是任务的运行身份（例如 SYSTEM），
-            // 不能用来排除当前用户登录时的触发。
+            // 不能用来排除当前用户登录时的触发；但如果主体明确是某个组，
+            // 仍需确认当前用户属于该组。
+            var principalGroupId = ResolvePrincipalGroupId(root);
+            if (!string.IsNullOrEmpty(principalGroupId)
+                && !IsBroadUserGroup(principalGroupId)
+                && !CurrentUserBelongsToGroup(principalGroupId))
+            {
+                continue;
+            }
+
             return true;
         }
 
         return false;
+    }
+
+    private static string? ResolvePrincipalGroupId(XElement task)
+    {
+        var principals = task.Element(TaskNamespace + "Principals")?
+            .Elements(TaskNamespace + "Principal")
+            .ToArray();
+        if (principals is null || principals.Length != 1)
+        {
+            return null;
+        }
+
+        return principals[0].Element(TaskNamespace + "GroupId")?.Value.Trim();
+    }
+
+    private static bool CurrentUserBelongsToGroup(string group)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            SecurityIdentifier? groupSid = null;
+            try
+            {
+                groupSid = new SecurityIdentifier(group);
+            }
+            catch (ArgumentException)
+            {
+                try
+                {
+                    groupSid = new NTAccount(group).Translate(typeof(SecurityIdentifier))
+                        as SecurityIdentifier;
+                }
+                catch (Exception exception) when (exception is IdentityNotMappedException
+                                                      or ArgumentException
+                                                      or SystemException)
+                {
+                    // 无法解析组名时不能证明当前用户不属于该组，失败关闭。
+                    return true;
+                }
+            }
+
+            return groupSid is not null && identity.Groups?.Contains(groupSid) == true;
+        }
+        catch (Exception exception) when (exception is SecurityException
+                                              or UnauthorizedAccessException
+                                              or InvalidOperationException
+                                              or PlatformNotSupportedException)
+        {
+            return true;
+        }
     }
 
     /// <summary>

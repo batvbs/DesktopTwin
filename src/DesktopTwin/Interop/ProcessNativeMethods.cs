@@ -16,7 +16,6 @@ namespace DesktopTwin.Interop;
 internal static class ProcessNativeMethods
 {
     private const uint ProcessTerminate = 0x0001;
-    private const uint ProcessQueryInformation = 0x0400;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint Synchronize = 0x00100000;
     private const uint WaitObject0 = 0;
@@ -153,7 +152,7 @@ internal static class ProcessNativeMethods
         }
 
         var handle = OpenProcess(
-            ProcessTerminate | ProcessQueryInformation | Synchronize,
+            ProcessTerminate | ProcessQueryLimitedInformation | Synchronize,
             inheritHandle: false,
             processId);
         if (handle == IntPtr.Zero)
@@ -342,12 +341,15 @@ internal static class ProcessNativeMethods
                 return false;
             }
 
-            if (!ProcessIdToSessionId((uint)processId, out var sessionId)
-                || sessionId == 0)
+            if (!ProcessIdToSessionId((uint)processId, out var sessionId))
             {
-                errorCode = sessionId == 0
-                    ? ErrorInvalidData
-                    : Marshal.GetLastPInvokeError();
+                errorCode = Marshal.GetLastPInvokeError();
+                return false;
+            }
+
+            if (sessionId == 0)
+            {
+                errorCode = ErrorInvalidData;
                 return false;
             }
 

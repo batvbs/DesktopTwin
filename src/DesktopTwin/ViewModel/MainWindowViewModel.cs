@@ -559,7 +559,7 @@ public partial class MainWindowViewModel : ObservableObject
     {
         if (LaunchTargets.Remove(item))
         {
-            _settings.Current.Launch.Targets.Remove(item.Model);
+            _settings.UpdateLaunchTargets(targets => targets.Remove(item.Model));
             OnLaunchTargetsChanged();
         }
     }
@@ -609,7 +609,10 @@ public partial class MainWindowViewModel : ObservableObject
     internal async Task<bool> AddLaunchTargetAsync(string path, bool runAsAdministrator)
     {
         if (LaunchTargets.Any(item =>
-                string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase)))
+                string.Equals(
+                    NormalizeLaunchPath(item.Path),
+                    NormalizeLaunchPath(path),
+                    StringComparison.OrdinalIgnoreCase)))
         {
             ShowNotification(
                 Locale.Get("LaunchManager.Duplicate.Title"),
@@ -626,7 +629,7 @@ public partial class MainWindowViewModel : ObservableObject
         };
         var item = new LaunchTargetItem(target, OnLaunchTargetsChanged);
         LaunchTargets.Add(item);
-        _settings.Current.Launch.Targets.Add(target);
+        _settings.UpdateLaunchTargets(targets => targets.Add(target));
         OnLaunchTargetsChanged();
 
         if (target.RunAsAdministrator && !await EnsureElevatedLaunchConsentAsync(item))
@@ -2464,12 +2467,14 @@ public partial class MainWindowViewModel : ObservableObject
         {
             try
             {
+                // 先记录本次探测所属会话，再检查在线状态；检查期间切换会话时，
+                // 快照不会把 A 的结果标到 B 上。
+                var probedSessionId = _childSessionService.ChildSessionId;
                 if (!_sessionAgent.NeedsRestart && _sessionAgent.IsAgentOnline())
                 {
-                    // 快照必须绑定探测时的会话；否则 A 的迟到结果会让 B 显示 Ready。
                     Volatile.Write(
                         ref _sessionAgentOnlineSessionId,
-                        _childSessionService.ChildSessionId is { } sessionId ? (int)sessionId : -1);
+                        probedSessionId is { } sessionId ? (int)sessionId : -1);
                     Volatile.Write(ref _sessionAgentOnlineSnapshot, 1);
                     return;
                 }

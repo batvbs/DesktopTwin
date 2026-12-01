@@ -592,7 +592,10 @@ namespace DesktopTwinSessionAgent
                 var width = HasValue(args, "width") ? GetInt(args, "width", 1, 16384) : desktop.Width;
                 var height = HasValue(args, "height") ? GetInt(args, "height", 1, 16384) : desktop.Height;
                 region = new Rectangle(left, top, width, height);
-                if (!desktop.Contains(region))
+                if ((long)left < desktop.Left
+                    || (long)top < desktop.Top
+                    || (long)left + width > desktop.Right
+                    || (long)top + height > desktop.Bottom)
                 {
                     throw new AgentOperationException(
                         "invalid_region",
@@ -663,9 +666,7 @@ namespace DesktopTwinSessionAgent
             Thread.Sleep(15);
             for (var i = 0; i < clicks; i++)
             {
-                SendMouse(flags.Down);
-                Thread.Sleep(20);
-                SendMouse(flags.Up);
+                SendMousePress(flags.Down, flags.Up);
                 if (i + 1 < clicks)
                 {
                     Thread.Sleep(70);
@@ -757,7 +758,8 @@ namespace DesktopTwinSessionAgent
         public static object KeyboardText(Dictionary<string, object> args)
         {
             var text = GetString(args, "text", true);
-            if (text.Length > 100000)
+            var characterCount = CountUnicodeCharacters(text);
+            if (characterCount > 100000)
             {
                 throw new AgentOperationException("invalid_arguments", "文本超过 100000 字符上限。");
             }
@@ -802,7 +804,7 @@ namespace DesktopTwinSessionAgent
 
             return new Dictionary<string, object>
             {
-                { "length", text.Length }
+                { "length", characterCount }
             };
         }
 
@@ -826,8 +828,7 @@ namespace DesktopTwinSessionAgent
             {
                 for (var i = 0; i < repeat; i++)
                 {
-                    SendVirtualKey(virtualKey, extended, true);
-                    SendVirtualKey(virtualKey, extended, false);
+                    SendKeyPress(virtualKey, extended);
                     if (i + 1 < repeat)
                     {
                         Thread.Sleep(40);
@@ -1235,7 +1236,7 @@ namespace DesktopTwinSessionAgent
             return RetryClipboard(delegate
             {
                 var text = Clipboard.ContainsText() ? Clipboard.GetText() : String.Empty;
-                if (text.Length > MaxClipboardTextCharacters)
+                if (CountUnicodeCharacters(text) > MaxClipboardTextCharacters)
                 {
                     throw new AgentOperationException(
                         "clipboard_too_large",
@@ -1249,7 +1250,8 @@ namespace DesktopTwinSessionAgent
         public static object ClipboardWrite(Dictionary<string, object> args)
         {
             var text = GetString(args, "text", true);
-            if (text.Length > MaxClipboardTextCharacters)
+            var characterCount = CountUnicodeCharacters(text);
+            if (characterCount > MaxClipboardTextCharacters)
             {
                 throw new AgentOperationException(
                     "invalid_arguments",
@@ -1262,7 +1264,7 @@ namespace DesktopTwinSessionAgent
                 return new Dictionary<string, object>
                 {
                     { "written", true },
-                    { "length", text.Length }
+                    { "length", characterCount }
                 };
             });
         }
@@ -1286,6 +1288,24 @@ namespace DesktopTwinSessionAgent
             throw new AgentOperationException(
                 "clipboard_failed",
                 "分身剪贴板正被其他程序占用: " + (last == null ? "未知错误" : last.Message));
+        }
+
+        private static int CountUnicodeCharacters(string text)
+        {
+            var count = 0;
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (Char.IsHighSurrogate(text[i])
+                    && i + 1 < text.Length
+                    && Char.IsLowSurrogate(text[i + 1]))
+                {
+                    i++;
+                }
+
+                count++;
+            }
+
+            return count;
         }
 
         private static Rectangle GetVirtualScreen()
@@ -1327,6 +1347,59 @@ namespace DesktopTwinSessionAgent
         private static void SendMouse(uint flags)
         {
             SendMouseInput(0, 0, 0, flags);
+        }
+
+        private static void SendMousePress(uint down, uint up)
+        {
+            var downSent = false;
+            try
+            {
+                SendMouse(down);
+                downSent = true;
+                Thread.Sleep(20);
+                SendMouse(up);
+                downSent = false;
+            }
+            finally
+            {
+                if (downSent)
+                {
+                    try
+                    {
+                        SendMouse(up);
+                    }
+                    catch
+                    {
+                        // 保留原始抬起失败；这里只做一次补偿。
+                    }
+                }
+            }
+        }
+
+        private static void SendKeyPress(int virtualKey, bool extended)
+        {
+            var downSent = false;
+            try
+            {
+                SendVirtualKey(virtualKey, extended, true);
+                downSent = true;
+                SendVirtualKey(virtualKey, extended, false);
+                downSent = false;
+            }
+            finally
+            {
+                if (downSent)
+                {
+                    try
+                    {
+                        SendVirtualKey(virtualKey, extended, false);
+                    }
+                    catch
+                    {
+                        // 保留原始抬起失败；这里只做一次补偿。
+                    }
+                }
+            }
         }
 
         private static void SendMouseInput(int dx, int dy, int data, uint flags)

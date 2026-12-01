@@ -322,6 +322,20 @@ public sealed class McpProtocolHandlerTests
         Assert.Null(accepted!["error"]);
         Assert.Equal(12, bridge.LastArguments.GetProperty("x").GetInt64());
         Assert.Equal(34, bridge.LastArguments.GetProperty("y").GetInt64());
+
+        var rounded = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 3,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "desktop_mouse_move",
+                ["arguments"] = JsonNode.Parse("""{"x":12.000000000000000000000000000001,"y":34}""")
+            }
+        };
+        var roundedResponse = await handler.HandleAsync(rounded, CancellationToken.None);
+        Assert.Equal(-32602, roundedResponse!["error"]!["code"]!.GetValue<int>());
     }
 
     [Fact]

@@ -416,26 +416,135 @@ internal sealed class McpProtocolHandler
             return direct;
         }
 
-        // 按原始 JSON 数字文本做精确判断：转成 double 会把
-        // 12.0000000000000001 变成 12。decimal 能保留零小数部分的等价
-        // 写法（12.0、1.2e1），也能拒绝真正带小数的值。
+        // 按原始 JSON 数字文本精确判断整数性：转成 double/decimal 都可能
+        // 把超出精度的尾数舍入掉。这里只做字符串级别的有效数字/指数判断。
         var raw = jsonValue.TryGetValue<JsonElement>(out var element)
                   && element.ValueKind == JsonValueKind.Number
             ? element.GetRawText()
             : jsonValue.ToJsonString();
-        if (!decimal.TryParse(
-                raw,
-                NumberStyles.Float,
-                CultureInfo.InvariantCulture,
-                out var numeric)
-            || decimal.Truncate(numeric) != numeric
-            || numeric < long.MinValue
-            || numeric > long.MaxValue)
+        return TryParseJsonInteger(raw, out var parsed) ? parsed : null;
+    }
+
+    private static bool TryParseJsonInteger(string raw, out long value)
+    {
+        value = 0;
+        if (string.IsNullOrEmpty(raw) || raw.Length > 128)
         {
-            return null;
+            return false;
         }
 
-        return (long)numeric;
+        var text = raw;
+        var negative = false;
+        if (text[0] == '-')
+        {
+            negative = true;
+            text = text[1..];
+        }
+
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        var exponent = 0;
+        var exponentIndex = text.IndexOfAny(['e', 'E']);
+        if (exponentIndex >= 0)
+        {
+            if (!int.TryParse(
+                    text[(exponentIndex + 1)..],
+                    NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture,
+                    out exponent)
+                || exponent is < -1000 or > 1000)
+            {
+                return false;
+            }
+
+            text = text[..exponentIndex];
+        }
+
+        var dotIndex = text.IndexOf('.');
+        string integerPart;
+        string fractionPart;
+        if (dotIndex >= 0)
+        {
+            integerPart = text[..dotIndex];
+            fractionPart = text[(dotIndex + 1)..];
+        }
+        else
+        {
+            integerPart = text;
+            fractionPart = string.Empty;
+        }
+
+        if (integerPart.Length == 0 && fractionPart.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var character in integerPart)
+        {
+            if (character is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+
+        foreach (var character in fractionPart)
+        {
+            if (character is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+
+        var digits = (integerPart + fractionPart).TrimStart('0');
+        if (digits.Length == 0)
+        {
+            // 所有有效数字都是 0；无论指数多大，值都是 0。
+            return true;
+        }
+
+        var scale = exponent - fractionPart.Length;
+        if (scale >= 0)
+        {
+            // long 最多 19 位十进制数字；再补零必然越界。
+            if (scale > 19 || digits.Length + scale > 19)
+            {
+                return false;
+            }
+
+            digits += new string('0', scale);
+        }
+        else
+        {
+            var remove = -scale;
+            if (remove >= digits.Length)
+            {
+                return false;
+            }
+
+            for (var index = digits.Length - remove; index < digits.Length; index++)
+            {
+                if (digits[index] != '0')
+                {
+                    return false;
+                }
+            }
+
+            digits = digits[..(digits.Length - remove)];
+        }
+
+        if (digits.Length > 19)
+        {
+            return false;
+        }
+
+        return long.TryParse(
+            (negative ? "-" : string.Empty) + digits,
+            NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture,
+            out value);
     }
 
     private static JsonObject BuildScreenshotResult(JsonElement result)

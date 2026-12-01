@@ -570,6 +570,38 @@ public sealed class ChildSessionService : IDisposable
             .Task.Unwrap().ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 已连接控制但本轮 Explorer/输入隔离验证可能仍在进行时，等待验证结果，
+    /// 不能把 ConnectedState==1 直接当成启动成功。
+    /// </summary>
+    private async Task<bool> WaitForEstablishedSessionAsync(CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _sessionEstablished) == 1)
+        {
+            return true;
+        }
+
+        var deadline = DateTime.UtcNow + ConnectionTimeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ConnectedState != 1)
+            {
+                return false;
+            }
+
+            if (Volatile.Read(ref _sessionEstablished) == 1)
+            {
+                return true;
+            }
+
+            await Task.Delay(200, cancellationToken).ConfigureAwait(true);
+        }
+
+        return ConnectedState == 1
+               && Volatile.Read(ref _sessionEstablished) == 1;
+    }
+
     private async Task<bool> StartCoreAsync(
         CancellationToken cancellationToken,
         bool background)
@@ -579,7 +611,10 @@ public sealed class ChildSessionService : IDisposable
         _connectionAttemptGeneration++;
         _controlRecreatedForAttempt = false;
         RefreshState();
-        if (ConnectedState == 1) return true;
+        if (ConnectedState == 1)
+        {
+            return await WaitForEstablishedSessionAsync(cancellationToken).ConfigureAwait(true);
+        }
 
         // 新一次连接开始：旧会话的「已建立」标记失效，避免这轮失败被误当成
         // 已连接会话的断开而跳过诊断。
@@ -658,7 +693,10 @@ public sealed class ChildSessionService : IDisposable
         }
 
         RefreshState();
-        if (ConnectedState == 1) return true;
+        if (ConnectedState == 1)
+        {
+            return await WaitForEstablishedSessionAsync(cancellationToken).ConfigureAwait(true);
+        }
 
         // 取消可能发生在 RefreshState/环境检查之间：此时不能再进入隔离准备，
         // 更不能在跳过隔离后继续调用原生 Connect。
@@ -2195,11 +2233,14 @@ public sealed class ChildSessionService : IDisposable
 
         // 注销是异步排队的。会话断开/注销触发的计划任务可能在启动项恢复后启动，
         // 因此必须先确认会话真正消失，不能在 WTSLogoffSession 返回后立刻写回。
-        var sessionExited = sessionQuerySucceeded
-                            && (sessionId is null
-                                || ChildSessionNativeMethods.WaitForSessionExit(
-                                    sessionId.Value,
-                                    TimeSpan.FromSeconds(10)));
+        // 没有任何隔离日志时无需等待，避免默认配置退出多等最多 10 秒。
+        var needsStartupRestore = _startupSnooze.IsSnoozed;
+        var sessionExited = !needsStartupRestore
+                            || (sessionQuerySucceeded
+                                && (sessionId is null
+                                    || ChildSessionNativeMethods.WaitForSessionExit(
+                                        sessionId.Value,
+                                        TimeSpan.FromSeconds(10))));
         var needsDetachedRecovery = !sessionExited;
         if (!sessionExited)
         {

@@ -984,6 +984,13 @@ namespace DesktopTwinSessionAgent
                 return result;
             }
 
+            if (result.TestMode && result.NoHotkey)
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "--test 必须启用热键，不能与 --no-hotkey 同时使用";
+                return result;
+            }
+
             if (!result.NoHotkey)
             {
                 string hotkeyText;

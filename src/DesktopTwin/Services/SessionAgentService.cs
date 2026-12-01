@@ -794,6 +794,11 @@ internal sealed class SessionAgentService : IDisposable
         lock (_agentInstallSync)
         lock (_agentStartSync)
         {
+            if (_disposed)
+            {
+                return false;
+            }
+
             if (_startBlockedForStartupIsolation)
             {
                 AppLog.Info("分身端已因启动项隔离停用，忽略排队的启动请求。");
@@ -1728,8 +1733,7 @@ internal sealed class SessionAgentService : IDisposable
             }
         }
 
-        var hasAgentInstallation = File.Exists(AgentPath)
-                                   || (_manageLegacyDefaultInstallation && File.Exists(_legacyAgentPath));
+        var hasAgentInstallation = HasManagedAgentRegistration();
         if (_manageLegacyDefaultInstallation && hasAgentInstallation)
         {
             if (!_startupRegistration.TryDeleteLogonTask(out var taskError))
@@ -2004,6 +2008,33 @@ internal sealed class SessionAgentService : IDisposable
     {
         using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
         return key?.GetValue(RunValueName) as string;
+    }
+
+    /// <summary>
+    /// 是否还存在需要清理的分身端启动入口。代理文件可能已被用户删除，
+    /// 但受管 Run 值仍可能指向它；不能只看文件是否存在。
+    /// </summary>
+    private bool HasManagedAgentRegistration()
+    {
+        if (File.Exists(AgentPath)
+            || (_manageLegacyDefaultInstallation && File.Exists(_legacyAgentPath)))
+        {
+            return true;
+        }
+
+        try
+        {
+            return IsManagedAgentRunValue(ReadRunKey(), AgentPath, _legacyAgentPath);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException
+                                              or System.Security.SecurityException
+                                              or IOException
+                                              or InvalidOperationException)
+        {
+            // 读不到启动入口时失败关闭，继续走清理流程；默认配置下 Run 通常可读。
+            AppLog.Warn("读取分身端 Run 自启项失败，按存在启动入口处理。", exception);
+            return true;
+        }
     }
 
     /// <summary>
