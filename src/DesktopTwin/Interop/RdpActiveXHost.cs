@@ -1273,9 +1273,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         }
 
         var extendedDisconnectReason = TryGetExtendedDisconnectReason();
-        if (_connectionFailureReported
-            || (!failedWhileConnecting
-                && IsNormalDisconnect(disconnectReason, extendedDisconnectReason)))
+
+        // 已建立连接后的断开（用户在分身内注销/断开、网络中断、系统回收）按正常
+        // 结束处理：不重连、不弹诊断面板；连接状态由 WTS 轮询更新。
+        // 只有连接尝试期间的失败才需要报告给上层。
+        if (_connectionFailureReported || !failedWhileConnecting)
         {
             return;
         }
@@ -1491,16 +1493,6 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 RecoverableByRecreatingHost = recoverableByRecreatingHost,
                 IsInteractiveLogon = isInteractiveLogon
             });
-    }
-
-    private static bool IsNormalDisconnect(
-        int disconnectReason,
-        int extendedDisconnectReason)
-    {
-        // 1～3 分别表示本地主动断开、远端用户断开和服务器主动断开，并非连接错误。
-        // 扩展原因 1、2 分别表示 API 主动断开和 API 主动注销。
-        return disconnectReason is 1 or 2 or 3
-               && extendedDisconnectReason is 0 or 1 or 2;
     }
 
     private static string FormatErrorCode(int errorCode)

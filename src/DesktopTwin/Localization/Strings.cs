@@ -480,6 +480,7 @@ internal static class Strings
         Pair("LaunchManager.Save", "保存"),
         Pair("LaunchManager.EmptyTargets", "还没有配置程序。"),
         Pair("LaunchManager.BlockToggle", "阻止在分身内启动"),
+        Pair("LaunchManager.BlockHint", "下次连接生效；当前分身需要先注销再重新连接。"),
         Pair("LaunchManager.PreviewDisabledHint", "开启后会在这里列出连接时将被禁用的启动项（下次连接生效）。"),
         Pair("LaunchManager.PreviewLoading", "正在读取启动项…"),
         Pair("LaunchManager.PreviewEmpty", "没有发现可禁用的启动项。"),

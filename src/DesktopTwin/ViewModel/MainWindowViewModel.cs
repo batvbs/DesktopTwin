@@ -1776,11 +1776,15 @@ public partial class MainWindowViewModel : ObservableObject
     private void EnsureMcpWatchMode()
     {
         // MCP 承诺剪贴板只留在分身内。已连接的会话如果建立时没有关闭
-        // RDP 剪贴板重定向，必须先断开重连，不能直接开放 MCP。
+        // RDP 剪贴板重定向，直接结束会话内的 rdpclip 即可生效，不需要重连。
         if (_childSessionService.ConnectedState == 1
             && !_childSessionService.IsClipboardIsolationActive)
         {
-            throw new InvalidOperationException(Locale.Get("Mcp.ClipboardIsolationRequired"));
+            if (!_childSessionService.TryStopRdpClipForClipboardIsolation(out var clipboardError))
+            {
+                // 优先保证 MCP 可用：隔离失败只记录，用户仍可选择关闭 MCP 恢复剪贴板。
+                AppLog.Warn("MCP 剪贴板隔离未完成，继续启用：" + clipboardError);
+            }
         }
 
         if (!_childSessionService.WatchModeEnabled)

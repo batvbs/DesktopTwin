@@ -62,6 +62,15 @@ internal sealed class LaunchManagerWindow : FluentWindow
         _previewStatus.Opacity = 0.7;
         _previewStatus.Margin = new Thickness(0, 6, 0, 0);
 
+        var blockHint = new TextBlock
+        {
+            Text = Locale.Get("LaunchManager.BlockHint"),
+            Opacity = 0.65,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+
         var addButton = new Wpf.Ui.Controls.Button
         {
             Content = Locale.Get("LaunchManager.Add"),
@@ -73,9 +82,31 @@ internal sealed class LaunchManagerWindow : FluentWindow
         var closeButton = new Wpf.Ui.Controls.Button
         {
             Content = Locale.Get("Common.Close"),
-            MinWidth = 88
+            MinWidth = 80,
+            HorizontalAlignment = HorizontalAlignment.Right
         };
         closeButton.Click += (_, _) => Close();
+
+        var introRow = new DockPanel { LastChildFill = false };
+        DockPanel.SetDock(closeButton, Dock.Right);
+        introRow.Children.Add(closeButton);
+        introRow.Children.Add(new TextBlock
+        {
+            Text = Locale.Get("LaunchManager.Intro"),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        });
+
+        var headerRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 14, 0, 0) };
+        DockPanel.SetDock(addButton, Dock.Right);
+        headerRow.Children.Add(addButton);
+        headerRow.Children.Add(new TextBlock
+        {
+            Text = Locale.Get("LaunchManager.TargetsHeader"),
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
 
         var targetScroll = new ScrollViewer
         {
@@ -93,27 +124,9 @@ internal sealed class LaunchManagerWindow : FluentWindow
             Margin = new Thickness(0, 6, 0, 0)
         };
 
-        var buttonRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 18, 0, 0)
-        };
-        buttonRow.Children.Add(addButton);
-        buttonRow.Children.Add(closeButton);
-
         var panel = new StackPanel { Margin = new Thickness(24, 18, 24, 20) };
-        panel.Children.Add(new TextBlock
-        {
-            Text = Locale.Get("LaunchManager.Intro"),
-            TextWrapping = TextWrapping.Wrap
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = Locale.Get("LaunchManager.TargetsHeader"),
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 14, 0, 0)
-        });
+        panel.Children.Add(introRow);
+        panel.Children.Add(headerRow);
         panel.Children.Add(new TextBlock
         {
             Text = Locale.Get("LaunchManager.ClickToEditHint"),
@@ -123,9 +136,9 @@ internal sealed class LaunchManagerWindow : FluentWindow
         });
         panel.Children.Add(targetScroll);
         panel.Children.Add(_blockToggle);
+        panel.Children.Add(blockHint);
         panel.Children.Add(_previewStatus);
         panel.Children.Add(previewScroll);
-        panel.Children.Add(buttonRow);
         Content = panel;
 
         RefreshTargets();

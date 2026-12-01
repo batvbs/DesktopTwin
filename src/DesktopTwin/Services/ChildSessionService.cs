@@ -338,6 +338,70 @@ public sealed class ChildSessionService : IDisposable
         ConnectedState == 1 && _desktopWindow?.RdpHost.ClipboardIsolationApplied == true;
 
     /// <summary>
+    /// MCP 在已连接会话上启用时，结束子会话内的 rdpclip 来实现剪贴板隔离。
+    ///
+    /// rdpclip 是 RDP 剪贴板同步的会话端执行者；结束它后主/子剪贴板立即断开，
+    /// 不需要重连。只处理与当前子会话号、系统目录路径都匹配的进程。
+    /// </summary>
+    internal bool TryStopRdpClipForClipboardIsolation(out string error)
+    {
+        error = string.Empty;
+        var sessionId = ChildSessionNativeMethods.GetChildSessionIdStrict();
+        if (sessionId is null)
+        {
+            error = "尚未连接分身。";
+            return false;
+        }
+
+        var expectedPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "rdpclip.exe");
+        var remaining = 0;
+        foreach (var process in Process.GetProcessesByName("rdpclip"))
+        {
+            try
+            {
+                if (process.SessionId != sessionId.Value)
+                {
+                    continue;
+                }
+
+                var imagePath = process.MainModule?.FileName;
+                if (!string.Equals(imagePath, expectedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                process.Kill();
+                if (!process.WaitForExit(3000) || !process.HasExited)
+                {
+                    remaining++;
+                }
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                                                  or SystemException
+                                                  or Win32Exception)
+            {
+                AppLog.Warn("结束分身剪贴板进程失败。", exception);
+                remaining++;
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        if (remaining > 0)
+        {
+            error = "无法结束分身内的 rdpclip，剪贴板隔离未完成。";
+            return false;
+        }
+
+        AppLog.Info("已结束分身内 rdpclip，剪贴板隔离生效（无需重连）。");
+        return true;
+    }
+
+    /// <summary>
     /// 分身桌面的逻辑分辨率。
     /// </summary>
     public DrawingSize DesktopSize => new(
@@ -497,6 +561,10 @@ public sealed class ChildSessionService : IDisposable
         _controlRecreatedForAttempt = false;
         RefreshState();
         if (ConnectedState == 1) return true;
+
+        // 新一次连接开始：旧会话的「已建立」标记失效，避免这轮失败被误当成
+        // 已连接会话的断开而跳过诊断。
+        Volatile.Write(ref _sessionEstablished, 0);
 
         // 环境预检只负责给诊断面板提供结论，绝不参与「能不能启动」的决策。
         // 任何检查失败都只记日志，继续往下走；真正的失败由 RDP 连接结果决定。
@@ -2180,8 +2248,9 @@ public sealed class ChildSessionService : IDisposable
 
         if (window.RdpHost.ConnectedState == 0)
         {
-            // 会话是新建的才需要自动拉起目标程序；接管已有会话时不能替用户再开一份。
-            _autoLaunchPending = existingSessionId is null
+            // 用户主动「启动并连接」时总是按当前列表自动启动；只有后台重连
+            // （UU 切回等）在接管已有会话时才跳过，避免替用户重复开程序。
+            _autoLaunchPending = (!background || existingSessionId is null)
                                  && _settings.Current.Launch.Targets.Any(target =>
                                      target.LaunchOnConnect
                                      && !string.IsNullOrWhiteSpace(target.Path));
@@ -2396,29 +2465,6 @@ public sealed class ChildSessionService : IDisposable
         if (!ChildSessionNativeMethods.IsChildSessionsEnabled())
         {
             ChildSessionNativeMethods.EnableChildSessions();
-        }
-    }
-
-    /// <summary>
-    /// 判断「普通权限运行」是否真的会降权。
-    ///
-    /// 计划任务的 TASK_RUNLEVEL_LUA 只在 UAC 启用时才产生受限令牌；
-    /// UAC 关闭（EnableLUA=0）或使用内置 Administrator 账户时，LUA 等同于最高权限。
-    /// 读不到注册表时按「不降权」处理，宁可多弹一次确认也不要静默提权。
-    /// </summary>
-    private static bool IsLeastPrivilegeEnforced()
-    {
-        try
-        {
-            using var policiesKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
-                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System");
-            return policiesKey?.GetValue("EnableLUA") is int enableLua && enableLua != 0;
-        }
-        catch (Exception exception) when (exception is System.Security.SecurityException
-                                              or UnauthorizedAccessException
-                                              or IOException)
-        {
-            return false;
         }
     }
 
@@ -3198,16 +3244,10 @@ public sealed class ChildSessionService : IDisposable
                                     fileName));
                             }
                         }
-                        else if (!IsLeastPrivilegeEnforced())
-                        {
-                            // 安全边界：UAC 关闭时 TASK_RUNLEVEL_LUA 不降权，普通权限的
-                            // 目标程序仍然以高完整性运行，等于变相提权。
-                            skipped.Add(Locale.Format(
-                                "Svc.Status.AutoLaunchSkippedNoUacItem",
-                                fileName));
-                        }
                         else
                         {
+                            // 关闭 UAC 的环境本来就允许任意提权，不需要为了
+                            // 「防止变相提权」跳过普通权限的自动启动。
                             await LaunchProgramCoreAsync(
                                 target.Path,
                                 target.Arguments,
