@@ -136,6 +136,7 @@ internal sealed class SessionAgentService : IDisposable
     private DispatcherTimer? _pollTimer;
     private DateTime _lastRequestSeen = DateTime.MinValue;
     private long _lastLaunchTickCount = -1;
+    private ChildSessionIdentity? _lastLaunchIdentity;
     private string? _hotkeyArgument;
     private string? _controlPipeArgument;
 
@@ -718,6 +719,7 @@ internal sealed class SessionAgentService : IDisposable
         catch (Exception exception) when (exception is UnauthorizedAccessException
                                               or System.Security.SecurityException
                                               or IOException
+                                              or InvalidDataException
                                               or COMException
                                               or InvalidOperationException)
         {
@@ -878,7 +880,10 @@ internal sealed class SessionAgentService : IDisposable
             {
                 NeedsRestart = false;
                 // 进入启动宽限期：这段时间内即使没有心跳也按「在线」处理。
+                // 宽限必须绑定到本次下发任务的登录身份：会话号可能被复用，
+                // 新会话里的代理不能继承旧会话的宽限。
                 _lastLaunchTickCount = Environment.TickCount64;
+                _lastLaunchIdentity = identity;
             }
 
             return ok;
@@ -920,7 +925,16 @@ internal sealed class SessionAgentService : IDisposable
                 unchecked(Environment.TickCount64 - _lastLaunchTickCount));
             if (sinceLaunch >= TimeSpan.Zero && sinceLaunch < LaunchGracePeriod)
             {
-                return true;
+                if (_lastLaunchIdentity is { IsComplete: true } launchedIdentity
+                    && TryCaptureChildSessionIdentity(out var currentIdentity, out _)
+                    && currentIdentity == launchedIdentity)
+                {
+                    return true;
+                }
+
+                // 登录身份已变化或无法确认：旧宽限不能再让新会话冒充在线。
+                _lastLaunchTickCount = -1;
+                _lastLaunchIdentity = null;
             }
         }
 

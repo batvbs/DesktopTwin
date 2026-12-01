@@ -1498,6 +1498,8 @@ namespace DesktopTwinSessionAgent
                         processId);
                     if (handle == IntPtr.Zero)
                     {
+                        // 先保存失败原因；下面的会话查询/进程名检查也会设置 LastError。
+                        var openError = Marshal.GetLastWin32Error();
                         uint failedSessionId;
                         if (ProcessIdToSessionId(processId, out failedSessionId)
                             && failedSessionId == (uint)currentSessionId
@@ -1506,7 +1508,7 @@ namespace DesktopTwinSessionAgent
                             error = "无法打开当前会话中的 explorer 进程 PID="
                                 + processId.ToString(CultureInfo.InvariantCulture)
                                 + "，错误码="
-                                + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture)
+                                + openError.ToString(CultureInfo.InvariantCulture)
                                 + "；拒绝在身份未确认时继续。";
                             return false;
                         }
@@ -1549,6 +1551,8 @@ namespace DesktopTwinSessionAgent
                         found = true;
                         if (!TerminateProcess(handle, 1))
                         {
+                            // 先保存终止失败原因；WaitForSingleObject 也会改写 LastError。
+                            var terminateError = Marshal.GetLastWin32Error();
                             if (WaitForSingleObject(handle, 0) == WaitObject0)
                             {
                                 continue;
@@ -1557,7 +1561,7 @@ namespace DesktopTwinSessionAgent
                             error = "无法终止当前子会话的系统 Explorer PID="
                                 + processId.ToString(CultureInfo.InvariantCulture)
                                 + "，错误码="
-                                + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture)
+                                + terminateError.ToString(CultureInfo.InvariantCulture)
                                 + "。";
                             return false;
                         }
@@ -1734,6 +1738,8 @@ namespace DesktopTwinSessionAgent
                         processId);
                     if (handle == IntPtr.Zero)
                     {
+                        // 先保存失败原因；下面的会话查询/进程名检查也会设置 LastError。
+                        var openError = Marshal.GetLastWin32Error();
                         uint failedSessionId;
                         if (ProcessIdToSessionId(processId, out failedSessionId)
                             && failedSessionId == (uint)currentSessionId
@@ -1742,7 +1748,7 @@ namespace DesktopTwinSessionAgent
                             error = "无法打开当前会话中的 explorer 进程 PID="
                                 + processId.ToString(CultureInfo.InvariantCulture)
                                 + "，错误码="
-                                + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture)
+                                + openError.ToString(CultureInfo.InvariantCulture)
                                 + "；拒绝重复启动外壳。";
                             return false;
                         }

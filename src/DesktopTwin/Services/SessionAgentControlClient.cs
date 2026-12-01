@@ -133,10 +133,16 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
                     envelope.Error?.Message ?? "分身代理执行失败。");
             }
 
-            return McpAgentResult.Success(
-                envelope.Result.ValueKind == JsonValueKind.Undefined
-                    ? JsonDocument.Parse("{}").RootElement.Clone()
-                    : envelope.Result.Clone());
+            if (envelope.Result.ValueKind != JsonValueKind.Object)
+            {
+                // ok:true 但没有 result（或 result 不是对象）不是有效成功帧。
+                // 不能补一个 {} 让上层误以为操作成功。
+                return McpAgentResult.Failure(
+                    "invalid_agent_response",
+                    "分身代理返回了缺少 result 对象的成功响应。");
+            }
+
+            return McpAgentResult.Success(envelope.Result.Clone());
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

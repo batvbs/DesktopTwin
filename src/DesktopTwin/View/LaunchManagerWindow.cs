@@ -239,6 +239,18 @@ internal sealed class LaunchManagerWindow : FluentWindow
             }
         };
 
+        var edit = new Wpf.Ui.Controls.Button
+        {
+            Content = Locale.Get("LaunchManager.Edit"),
+            MinWidth = 56,
+            Margin = new Thickness(8, 0, 0, 0)
+        };
+        edit.Click += (_, _) =>
+        {
+            item.BeginEdit();
+            RefreshTargets();
+        };
+
         var remove = new Wpf.Ui.Controls.Button
         {
             Content = Locale.Get("LaunchManager.Remove"),
@@ -253,9 +265,11 @@ internal sealed class LaunchManagerWindow : FluentWindow
 
         var line = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(remove, Dock.Right);
+        DockPanel.SetDock(edit, Dock.Right);
         DockPanel.SetDock(launch, Dock.Right);
         DockPanel.SetDock(admin, Dock.Right);
         line.Children.Add(remove);
+        line.Children.Add(edit);
         line.Children.Add(launch);
         line.Children.Add(admin);
         line.Children.Add(name);
@@ -382,6 +396,7 @@ internal sealed class LaunchManagerWindow : FluentWindow
         if (preview.Items.Count == 0)
         {
             _previewStatus.Text = Locale.Get("LaunchManager.PreviewEmpty");
+            AppendPreviewWarnings(preview);
             return;
         }
 
@@ -410,6 +425,11 @@ internal sealed class LaunchManagerWindow : FluentWindow
             }
         }
 
+        AppendPreviewWarnings(preview);
+    }
+
+    private void AppendPreviewWarnings(StartupIsolationPreview preview)
+    {
         foreach (var warning in preview.Warnings)
         {
             _previewPanel.Children.Add(new TextBlock

@@ -22,6 +22,9 @@ internal sealed class McpProtocolHandler
         LatestProtocolVersion
     };
 
+    internal static bool IsSupportedProtocolVersion(string version) =>
+        SupportedProtocolVersions.Contains(version);
+
     private readonly IMcpAgentBridge _agentBridge;
     private readonly Func<string?> _pipeNameProvider;
 
@@ -69,7 +72,21 @@ internal sealed class McpProtocolHandler
         CancellationToken cancellationToken)
     {
         var hasId = request.TryGetPropertyValue("id", out var idNode);
-        var id = hasId ? idNode?.DeepClone() : null;
+        JsonNode? id = null;
+        if (hasId)
+        {
+            // JSON-RPC 的 id 只允许字符串或整数。显式 null、对象、数组等
+            // 仍然算一次「带 id 的请求」，不能当通知静默吞掉，也不能先执行
+            // 桌面操作再返回一个没有有效 id 的响应。
+            if (idNode is not JsonValue idValue
+                || (idValue.GetValueKind() is not JsonValueKind.String
+                    && !IsInteger(idValue)))
+            {
+                return Error(null, -32600, "Invalid Request");
+            }
+
+            id = idValue.DeepClone();
+        }
 
         if (!string.Equals(ReadString(request["jsonrpc"]), "2.0", StringComparison.Ordinal))
         {
@@ -103,7 +120,7 @@ internal sealed class McpProtocolHandler
             {
                 ["tools"] = McpToolCatalog.ToJsonArray()
             }),
-            "tools/call" => Result(id, await CallToolAsync(parameters, cancellationToken).ConfigureAwait(false)),
+            "tools/call" => await CallToolAsync(id, parameters, cancellationToken).ConfigureAwait(false),
             "resources/list" => Result(id, new JsonObject { ["resources"] = new JsonArray() }),
             "prompts/list" => Result(id, new JsonObject { ["prompts"] = new JsonArray() }),
             _ => Error(id, -32601, "Method not found")
@@ -137,24 +154,25 @@ internal sealed class McpProtocolHandler
     }
 
     private async Task<JsonObject> CallToolAsync(
+        JsonNode? id,
         JsonObject parameters,
         CancellationToken cancellationToken)
     {
         var toolName = ReadString(parameters["name"]);
         if (string.IsNullOrWhiteSpace(toolName))
         {
-            return ToolError("invalid_arguments", "tools/call 缺少 name。");
+            return Error(id, -32602, "tools/call 缺少 name。");
         }
 
         if (!McpToolCatalog.Contains(toolName))
         {
-            return ToolError("unknown_tool", $"未知工具：{toolName}");
+            return Error(id, -32602, $"未知工具：{toolName}");
         }
 
         var argumentsNode = parameters["arguments"];
         if (argumentsNode is not null && argumentsNode is not JsonObject)
         {
-            return ToolError("invalid_arguments", "tools/call 的 arguments 必须是 JSON 对象。");
+            return Error(id, -32602, "tools/call 的 arguments 必须是 JSON 对象。");
         }
 
         var arguments = argumentsNode as JsonObject ?? new JsonObject();
@@ -162,13 +180,13 @@ internal sealed class McpProtocolHandler
         var argumentError = ValidateArguments(tool.InputSchema, arguments);
         if (argumentError is not null)
         {
-            return ToolError("invalid_arguments", argumentError);
+            return Error(id, -32602, argumentError);
         }
 
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
-            return ToolError("agent_unavailable", "分身控制通道尚未启动。");
+            return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
         McpAgentResult agentResult;
@@ -189,24 +207,26 @@ internal sealed class McpProtocolHandler
         catch (Exception exception)
         {
             AppLog.Warn($"MCP 工具 {toolName} 执行失败。", exception);
-            return ToolError("agent_error", exception.Message);
+            return Result(id, ToolError("agent_error", exception.Message));
         }
 
         if (!agentResult.Ok)
         {
-            return ToolError(
+            return Result(id, ToolError(
                 agentResult.ErrorCode ?? "agent_error",
-                agentResult.ErrorMessage ?? "分身代理执行失败。");
+                agentResult.ErrorMessage ?? "分身代理执行失败。"));
         }
 
         if (agentResult.Result.ValueKind != JsonValueKind.Object)
         {
-            return ToolError("invalid_agent_response", "分身代理返回的结果不是 JSON 对象。");
+            return Result(id, ToolError("invalid_agent_response", "分身代理返回的结果不是 JSON 对象。"));
         }
 
-        return toolName == "desktop_screenshot"
-            ? BuildScreenshotResult(agentResult.Result)
-            : BuildJsonResult(agentResult.Result);
+        return Result(
+            id,
+            toolName == "desktop_screenshot"
+                ? BuildScreenshotResult(agentResult.Result)
+                : BuildJsonResult(agentResult.Result));
     }
 
     private static string? ValidateArguments(JsonObject schema, JsonObject arguments)
@@ -232,27 +252,35 @@ internal sealed class McpProtocolHandler
             }
         }
 
-        foreach (var argument in arguments)
+        foreach (var key in arguments.Select(pair => pair.Key).ToList())
         {
-            if (!properties.TryGetPropertyValue(argument.Key, out var propertyNode))
+            if (!properties.TryGetPropertyValue(key, out var propertyNode))
             {
                 if (allowsAdditional)
                 {
                     continue;
                 }
 
-                return $"未知参数：{argument.Key}。";
+                return $"未知参数：{key}。";
             }
 
             if (propertyNode is not JsonObject propertySchema)
             {
-                return $"参数 {argument.Key} 的 schema 无效。";
+                return $"参数 {key} 的 schema 无效。";
             }
 
-            var error = ValidateValue(argument.Value, propertySchema, argument.Key);
+            var argumentValue = arguments[key];
+            var error = ValidateValue(argumentValue, propertySchema, key);
             if (error is not null)
             {
                 return error;
+            }
+
+            // 数值合法的 12.0 在这里规范化成 12，代理只处理真正的整数。
+            if (ReadString(propertySchema["type"]) == "integer"
+                && ReadInteger(argumentValue) is { } integer)
+            {
+                arguments[key] = JsonValue.Create(integer);
             }
         }
 
@@ -373,11 +401,47 @@ internal sealed class McpProtocolHandler
             return direct;
         }
 
-        return jsonValue.TryGetValue<JsonElement>(out var element)
-               && element.ValueKind == JsonValueKind.Number
-               && element.TryGetInt64(out var parsed)
-            ? parsed
+        // JSON Schema 的 integer 是数值语义：12.0 与 12 等价，12.5 不是整数。
+        // .NET 的 Int64 读取只接受整数字面量，这里补一次数值校验，避免因为
+        // 客户端写出 12.0 就拒绝一个合法坐标。
+        if (jsonValue.TryGetValue<double>(out var numeric))
+        {
+            return ToInteger(numeric);
+        }
+
+        if (jsonValue.TryGetValue<JsonElement>(out var element)
+            && element.ValueKind == JsonValueKind.Number)
+        {
+            return element.TryGetInt64(out var parsed)
+                ? parsed
+                : element.TryGetDouble(out var parsedDouble)
+                    ? ToInteger(parsedDouble)
+                    : null;
+        }
+
+        // JsonValue 也可能直接包着 int/long/decimal 等托管数值，此时上面
+        // 两种读取都不适用；序列化成 JSON 元素后统一按数值判定。
+        var serialized = JsonSerializer.SerializeToElement(jsonValue);
+        return serialized.ValueKind == JsonValueKind.Number
+            ? serialized.TryGetInt64(out var serializedInteger)
+                ? serializedInteger
+                : serialized.TryGetDouble(out var serializedDouble)
+                    ? ToInteger(serializedDouble)
+                    : null
             : null;
+    }
+
+    private static long? ToInteger(double value)
+    {
+        if (!double.IsFinite(value)
+            || Math.Truncate(value) != value
+            || value < long.MinValue
+            || value > long.MaxValue)
+        {
+            return null;
+        }
+
+        return (long)value;
     }
 
     private static JsonObject BuildScreenshotResult(JsonElement result)

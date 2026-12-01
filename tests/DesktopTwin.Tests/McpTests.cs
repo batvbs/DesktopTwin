@@ -96,7 +96,7 @@ public sealed class McpProtocolHandlerTests
             {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_mouse_move","arguments":[1,2]}}
             """), CancellationToken.None);
 
-        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(-32602, response!["error"]!["code"]!.GetValue<int>());
         Assert.Null(bridge.LastOperation);
     }
 
@@ -124,10 +124,8 @@ public sealed class McpProtocolHandlerTests
 
         var response = await handler.HandleAsync(request, CancellationToken.None);
 
-        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
-        Assert.StartsWith(
-            "invalid_arguments:",
-            response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+        Assert.Equal(-32602, response!["error"]!["code"]!.GetValue<int>());
+        Assert.False(string.IsNullOrWhiteSpace(response["error"]!["message"]!.GetValue<string>()));
         Assert.Null(bridge.LastOperation);
     }
 
@@ -158,8 +156,8 @@ public sealed class McpProtocolHandlerTests
 
         var response = await handler.HandleAsync(request, CancellationToken.None);
 
-        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
-        Assert.Contains(expectedText, response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+        Assert.Equal(-32602, response!["error"]!["code"]!.GetValue<int>());
+        Assert.Contains(expectedText, response["error"]!["message"]!.GetValue<string>());
         Assert.Null(bridge.LastOperation);
     }
 
@@ -176,10 +174,10 @@ public sealed class McpProtocolHandlerTests
             "desktop_clipboard_write",
             new JsonObject { ["text"] = new string('x', 1000001) }), CancellationToken.None);
 
-        Assert.True(keyboardResponse!["result"]!["isError"]!.GetValue<bool>());
-        Assert.True(clipboardResponse!["result"]!["isError"]!.GetValue<bool>());
-        Assert.Contains("100000", keyboardResponse["result"]!["content"]![0]!["text"]!.GetValue<string>());
-        Assert.Contains("1000000", clipboardResponse["result"]!["content"]![0]!["text"]!.GetValue<string>());
+        Assert.Equal(-32602, keyboardResponse!["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(-32602, clipboardResponse!["error"]!["code"]!.GetValue<int>());
+        Assert.Contains("100000", keyboardResponse["error"]!["message"]!.GetValue<string>());
+        Assert.Contains("1000000", clipboardResponse["error"]!["message"]!.GetValue<string>());
         Assert.Null(bridge.LastOperation);
     }
 
@@ -198,6 +196,58 @@ public sealed class McpProtocolHandlerTests
 
         Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
         Assert.Equal("desktop_keyboard_hotkey", bridge.LastOperation);
+    }
+
+    [Fact]
+    public async Task 带零小数部分的整数按数值接受并规范化为整数()
+    {
+        var bridge = new RecordingBridge();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var request = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "desktop_mouse_move",
+                ["arguments"] = JsonNode.Parse("""{"x":12.0,"y":34.0}""")
+            }
+        };
+
+        var response = await handler.HandleAsync(request, CancellationToken.None);
+
+        Assert.Null(response!["error"]);
+        Assert.Equal("desktop_mouse_move", bridge.LastOperation);
+        Assert.Equal(12, bridge.LastArguments.GetProperty("x").GetInt64());
+        Assert.Equal(34, bridge.LastArguments.GetProperty("y").GetInt64());
+    }
+
+    [Fact]
+    public async Task 无效的请求_ID_不会执行工具()
+    {
+        var bridge = new RecordingBridge();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+
+        foreach (var idJson in new[] { "null", "{}", "[]", "true", "1.5" })
+        {
+            var request = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = JsonNode.Parse(idJson),
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "desktop_mouse_move",
+                    ["arguments"] = new JsonObject { ["x"] = 1, ["y"] = 1 }
+                }
+            };
+
+            var response = await handler.HandleAsync(request, CancellationToken.None);
+
+            Assert.Equal(-32600, response!["error"]!["code"]!.GetValue<int>());
+            Assert.Null(bridge.LastOperation);
+        }
     }
 
     private static JsonObject CreateToolCall(string toolName, JsonObject arguments) => new()
@@ -220,12 +270,14 @@ public sealed class McpProtocolHandlerTests
         var batch = new JsonArray();
         for (var index = 0; index <= McpProtocolHandler.MaxBatchItems; index++)
         {
-            batch.Add(new JsonObject
-            {
-                ["jsonrpc"] = "2.0",
-                ["id"] = index,
-                ["method"] = "ping"
-            });
+            batch.Add(index == 0
+                ? CreateToolCall("desktop_mouse_move", new JsonObject { ["x"] = 1, ["y"] = 1 })
+                : new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = index,
+                    ["method"] = "ping"
+                });
         }
 
         var response = await handler.HandleAsync(batch, CancellationToken.None);
@@ -383,6 +435,27 @@ public sealed class McpSecretStoreTests
 
 public sealed class McpLoopbackServerTests
 {
+    [Fact]
+    public async Task 不支持的协议版本头返回400()
+    {
+        using var server = CreateServer();
+        server.Start();
+        var path = new Uri(server.Endpoint).PathAndQuery;
+        var json = """{"jsonrpc":"2.0","id":1,"method":"ping"}""";
+        var request =
+            $"POST {path} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{server.Port}\r\n" +
+            "Content-Type: application/json\r\n" +
+            "MCP-Protocol-Version: 1900-01-01\r\n" +
+            $"Content-Length: {Encoding.UTF8.GetByteCount(json)}\r\n" +
+            "Connection: close\r\n\r\n" +
+            json;
+
+        var statusLine = await ReadStatusLineAsync(server, request);
+
+        Assert.StartsWith("HTTP/1.1 400", statusLine, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task 带路径令牌的请求可完成初始化()
     {
@@ -823,14 +896,22 @@ public sealed class McpLoopbackServerTests
         await bridge.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var stopwatch = Stopwatch.StartNew();
-        server.Dispose();
-        stopwatch.Stop();
+        try
+        {
+            server.Dispose();
+            stopwatch.Stop();
 
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(4), $"Dispose 耗时 {stopwatch.Elapsed}。");
-        Assert.False(server.IsListening);
-        bridge.Release.TrySetResult(McpAgentResult.Success(
-            JsonSerializer.SerializeToElement(new { ok = true })));
-        await Task.Delay(100);
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(4), $"Dispose 耗时 {stopwatch.Elapsed}。");
+            Assert.False(server.IsListening);
+        }
+        finally
+        {
+            // 断言失败也必须解除阻塞，否则后台请求会一直挂着。
+            bridge.Release.TrySetResult(McpAgentResult.Success(
+                JsonSerializer.SerializeToElement(new { ok = true })));
+        }
+
+        await bridge.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Theory]
@@ -975,6 +1056,9 @@ public sealed class McpLoopbackServerTests
         public TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public TaskCompletionSource Completed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public TaskCompletionSource<McpAgentResult> Release { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -985,7 +1069,19 @@ public sealed class McpLoopbackServerTests
             CancellationToken cancellationToken)
         {
             Started.TrySetResult();
-            return Release.Task;
+            return AwaitReleaseAsync();
+        }
+
+        private async Task<McpAgentResult> AwaitReleaseAsync()
+        {
+            try
+            {
+                return await Release.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                Completed.TrySetResult();
+            }
         }
     }
 }

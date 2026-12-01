@@ -169,6 +169,12 @@ public sealed class ChildSessionService : IDisposable
     /// 预检被移到后台后，启动流程中间多了一个等待点，等待期间用户完全可能点了注销。
     /// </summary>
     private int _startGeneration;
+
+    /// <summary>
+    /// 同步状态刷新的版本号。后台轮询采到的快照只有在版本未变时才能发布，
+    /// 避免旧的「有子会话」结果把同步刷新刚发布的「无会话」覆盖回去。
+    /// </summary>
+    private int _statusSnapshotVersion;
     private int _isolationFailureInProgress;
 
     /// <summary>
@@ -1905,6 +1911,8 @@ public sealed class ChildSessionService : IDisposable
 
         try
         {
+            // 同步刷新代表最新事实：先推进版本，让在途的后台快照作废。
+            Interlocked.Increment(ref _statusSnapshotVersion);
             var connectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
             ApplyStatusSnapshot(QueryStatusSnapshot(), connectedState);
         }
@@ -1930,6 +1938,7 @@ public sealed class ChildSessionService : IDisposable
 
         StatusSnapshot snapshot;
         var connectedState = 0;
+        var snapshotVersion = Volatile.Read(ref _statusSnapshotVersion);
         try
         {
             connectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
@@ -1953,7 +1962,8 @@ public sealed class ChildSessionService : IDisposable
         // 等待后台查询期间登录可能已经完成，同步刷新先发布了 1；这里再读一次，
         // 不能用旧快照把状态盖回 2，也不能据此重新开启凭据弹窗监听。
         var currentState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
-        if (currentState != connectedState)
+        if (currentState != connectedState
+            || snapshotVersion != Volatile.Read(ref _statusSnapshotVersion))
         {
             return;
         }
@@ -2414,15 +2424,37 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
-    private async Task LaunchProgramCoreAsync(
+    private Task LaunchProgramCoreAsync(
         string executablePath,
         string arguments,
         bool runAsAdministrator,
-        bool isAutomatic)
+        bool isAutomatic) =>
+        LaunchProgramCoreAsync(
+            executablePath,
+            arguments,
+            runAsAdministrator,
+            isAutomatic,
+            expectedLoginGeneration: null);
+
+    private async Task<bool> LaunchProgramCoreAsync(
+        string executablePath,
+        string arguments,
+        bool runAsAdministrator,
+        bool isAutomatic,
+        int? expectedLoginGeneration)
     {
         await _launchSemaphore.WaitAsync();
         try
         {
+            // 排队期间用户可能已经注销并开始新一轮登录；取得启动锁后、
+            // 解析目标会话前复核代际，旧批次不能把程序启动进新会话。
+            if (expectedLoginGeneration is { } expected
+                && !IsCurrentLoginGeneration(expected, Volatile.Read(ref _startGeneration)))
+            {
+                AppLog.Info("登录代际已变化，丢弃过期的自动启动目标：" + executablePath);
+                return false;
+            }
+
             var childSessionId = GetRequiredChildSessionId();
 
             // 目标程序可能读取同一个程序目录下的配置，启动前先把设置刷到磁盘。
@@ -2440,6 +2472,7 @@ public sealed class ChildSessionService : IDisposable
             RefreshState(
                 Locale.Format("Svc.Status.Launched", childSessionId, fileName)
                 + (runAsAdministrator ? Locale.Get("Svc.Status.LaunchedElevated") : string.Empty));
+            return true;
         }
         finally
         {
@@ -3249,6 +3282,17 @@ public sealed class ChildSessionService : IDisposable
                     .ToList();
                 foreach (var target in targets)
                 {
+                    // 注销会等待启动锁并推进代际；每个目标启动前复核，
+                    // 已经失效的批次不再启动剩余程序。
+                    if (!IsCurrentLoginGeneration(
+                            loginGeneration,
+                            Volatile.Read(ref _startGeneration))
+                        || Volatile.Read(ref _isolationFailureInProgress) != 0)
+                    {
+                        AppLog.Info("登录代际已变化，停止剩余自动启动目标。");
+                        return;
+                    }
+
                     var fileName = Path.GetFileName(target.Path);
                     try
                     {
@@ -3262,11 +3306,15 @@ public sealed class ChildSessionService : IDisposable
                                     target.Path,
                                     target.Arguments))
                             {
-                                await LaunchProgramCoreAsync(
-                                    target.Path,
-                                    target.Arguments,
-                                    runAsAdministrator: true,
-                                    isAutomatic: true);
+                                if (!await LaunchProgramCoreAsync(
+                                        target.Path,
+                                        target.Arguments,
+                                        runAsAdministrator: true,
+                                        isAutomatic: true,
+                                        expectedLoginGeneration: loginGeneration))
+                                {
+                                    return;
+                                }
                             }
                             else
                             {
@@ -3279,11 +3327,15 @@ public sealed class ChildSessionService : IDisposable
                         {
                             // 关闭 UAC 的环境本来就允许任意提权，不需要为了
                             // 「防止变相提权」跳过普通权限的自动启动。
-                            await LaunchProgramCoreAsync(
-                                target.Path,
-                                target.Arguments,
-                                runAsAdministrator: false,
-                                isAutomatic: true);
+                            if (!await LaunchProgramCoreAsync(
+                                    target.Path,
+                                    target.Arguments,
+                                    runAsAdministrator: false,
+                                    isAutomatic: true,
+                                    expectedLoginGeneration: loginGeneration))
+                            {
+                                return;
+                            }
                         }
                     }
                     catch (Exception exception) when (IsExpectedChildSessionException(exception))

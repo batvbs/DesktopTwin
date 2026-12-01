@@ -45,6 +45,7 @@ public partial class MainWindowViewModel : ObservableObject
     private volatile bool _sessionAgentStartupNeedsReconcile;
     private int _sessionAgentHealthProbeInProgress;
     private int _sessionAgentStartupReconcileInProgress;
+    private bool _sessionAgentOnlineSnapshot;
     private GlobalHotkeyService? _globalHotkey;
     private McpLoopbackServer? _mcpServer;
     private Window? _hotkeyWindow;
@@ -231,7 +232,13 @@ public partial class MainWindowViewModel : ObservableObject
                     rollbackOnFailure: false),
                 syncSessionAgent: () => SyncSessionAgent(),
                 stopMcp: StopMcpService,
-                setUiEnabled: value => McpEnabled = value,
+                setUiEnabled: value =>
+                {
+                    McpEnabled = value;
+                    // 回滚到原本的 false 时属性值没有变化，不会自动通知；
+                    // 显式通知让单向绑定的菜单项取消勾选。
+                    OnPropertyChanged(nameof(McpEnabled));
+                },
                 updateStatus: UpdateMcpStatus,
                 notifyError: (title, message, exception) =>
                 {
@@ -625,15 +632,24 @@ public partial class MainWindowViewModel : ObservableObject
         // 否则旧的可写代理仍可能在下次登录时执行。同步失败则中止连接。
         // 文件替换、ACL 和计划任务注册都可能被安全软件扫描数秒，必须离开 UI 线程。
         // 恢复期间用户可能已注销：先检查取消，避免再改登录任务。
-        operation.Token.ThrowIfCancellationRequested();
-        if (!await Task.Run(() => SyncSessionAgent(startInChildSession: false), operation.Token))
+        try
         {
-            AppLog.Warn("连接前同步分身代理失败，已阻止启动。");
-            ShowNotification(
-                Locale.Get("Agent.SyncFailed.Title"),
-                Locale.Get("Agent.SyncFailed.Message"),
-                InfoBarSeverity.Error,
-                TimeSpan.FromSeconds(15));
+            operation.Token.ThrowIfCancellationRequested();
+            if (!await Task.Run(() => SyncSessionAgent(startInChildSession: false), operation.Token))
+            {
+                AppLog.Warn("连接前同步分身代理失败，已阻止启动。");
+                ShowNotification(
+                    Locale.Get("Agent.SyncFailed.Title"),
+                    Locale.Get("Agent.SyncFailed.Message"),
+                    InfoBarSeverity.Error,
+                    TimeSpan.FromSeconds(15));
+                return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 注销/取消不是错误：安静结束本次启动，不再弹失败提示。
+            AppLog.Info("连接前准备已取消，跳过本次启动。");
             return;
         }
 
@@ -1750,8 +1766,9 @@ public partial class MainWindowViewModel : ObservableObject
 
             // 协调器路径：停止、状态回滚、同步和唯一通知全部由协调器统一执行。
             // 这里不得再次回滚或通知，否则会递归并产生双通知。
+            // 把具体异常抛给协调器，让它把真实失败原因写进唯一通知。
             AppLog.Error("MCP 控制服务启动失败，将由协调器回滚。", exception);
-            return false;
+            throw;
         }
     }
 
@@ -1857,7 +1874,9 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        McpStatusText = _sessionAgent.IsAgentOnline()
+        // 只读后台健康探针发布的快照；状态文本每 500ms 刷新一次，
+        // 不能在 UI 线程同步做 WTS 查询、进程枚举和心跳读取。
+        McpStatusText = Volatile.Read(ref _sessionAgentOnlineSnapshot)
             ? Locale.Format("Mcp.Status.Ready", _mcpServer.Port)
             : Locale.Format("Mcp.Status.WaitingForAgent", _mcpServer.Port);
     }
@@ -2374,8 +2393,11 @@ public partial class MainWindowViewModel : ObservableObject
             {
                 if (!_sessionAgent.NeedsRestart && _sessionAgent.IsAgentOnline())
                 {
+                    Volatile.Write(ref _sessionAgentOnlineSnapshot, true);
                     return;
                 }
+
+                Volatile.Write(ref _sessionAgentOnlineSnapshot, false);
 
                 // 状态事件来自 500ms 轮询，不加节流会反复下发启动任务。
                 var now = Environment.TickCount64;

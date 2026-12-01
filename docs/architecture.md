@@ -83,13 +83,15 @@ PrepareStartupIsolationAsync(startupAppsEnabled)
   │    ├─ StartupSnoozeJournal 先落盘原值（是否存在 / REG_DWORD / 值）
   │    ├─ 四处固定的 Explorer Run/RunOnce 策略写入 REG_DWORD 1
   │    ├─ 启动文件夹、计划任务、商店应用逐项关停并回读确认
-  │    └─ 任一步失败按日志写回；日志读不出来就保留日志等下次恢复
+  │    └─ 单项失败只恢复该项并记录警告，其余启动项继续；Explorer 策略按整组回滚；日志读不出来就保留日志等下次恢复
   ├─ StartStartupGuard(已确认关闭的启动程序)
   └─ 连接（见上一节）
 ```
 
 - 只改 Explorer 的 Run/RunOnce 策略，不直接改写 `Run`、`Run32` 或受安全软件保护的
   原始值；日志没写成功就一条也不动。
+- 启动项隔离是尽力而为，不是保证：枚举或关停单个项目失败时跳过该项并记录警告，
+  不阻断连接；无法覆盖的项会列在托盘提示里，仍需用户留意。
 - 恢复按原值写回，只删除本次确认写入的值；值被外部改动时失败关闭，不猜造。
 - 恢复失败会保留日志：下次启动先补恢复，恢复成功前不允许连接。
 - `StartupGuardService` 处理绕过启动入口的副本（例如 Session 0 服务重新拉起）：

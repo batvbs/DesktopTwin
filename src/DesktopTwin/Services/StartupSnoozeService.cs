@@ -333,7 +333,7 @@ public sealed class StartupSnoozeService
 
         try
         {
-            foreach (var task in CollectScheduledTasks())
+            foreach (var task in CollectScheduledTasks(warnings, new List<string>()))
             {
                 var name = string.IsNullOrWhiteSpace(task.TaskPath)
                     ? task.TaskName
@@ -762,7 +762,7 @@ public sealed class StartupSnoozeService
                                 blockedStartupItems,
                                 includeRunValues: false)
                             : [];
-                    journal.Tasks = CollectScheduledTasks();
+                    journal.Tasks = CollectScheduledTasks(warnings, blockedStartupItems);
                     journal.Uwp = CollectUwpTasks();
                     if (!isolateRegistryStartupEntries)
                     {
@@ -2377,17 +2377,20 @@ public sealed class StartupSnoozeService
         return ReadApprovalValue(key, valueName, out exists, out problem);
     }
 
-    private List<StartupSnoozeTaskEntry> CollectScheduledTasks()
+    private List<StartupSnoozeTaskEntry> CollectScheduledTasks(
+        List<string> warnings,
+        List<string> blockedStartupItems)
     {
         var entries = new List<StartupSnoozeTaskEntry>();
         using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var tree = baseKey.OpenSubKey(TaskCacheTreePath, writable: false);
         if (tree is null)
         {
-            // 读不到计划任务树就无法证明没有登录启动任务。此时继续连接会
-            // 让任务栏 / 托盘程序在分身里重复启动，因此必须按隔离失败处理。
-            throw new InvalidOperationException(
-                "无法读取计划任务注册表，无法确认登录启动任务是否已关停。");
+            // 隔离是尽力而为：读不到任务树时记录未覆盖并继续，让连接仍然可用。
+            warnings.Add("无法读取计划任务注册表，本次不隔离计划任务");
+            blockedStartupItems.Add("计划任务（注册表不可读）");
+            AppLog.Warn("无法读取计划任务注册表，跳过计划任务隔离。");
+            return entries;
         }
 
         Collect(tree, string.Empty, depth: 0);
@@ -2397,9 +2400,9 @@ public sealed class StartupSnoozeService
         {
             if (depth > 32)
             {
-                // 正常任务路径远达不到这个深度；超过它说明注册表结构异常，
-                // 不能静默跳过可能存在的登录启动任务。
-                throw new InvalidOperationException("计划任务树嵌套过深，拒绝在覆盖不完整时继续。");
+                warnings.Add(relative + "：任务树嵌套过深，跳过该分支");
+                AppLog.Warn("计划任务树嵌套过深，跳过分支：" + relative);
+                return;
             }
 
             var isTask = node.GetValue("Id") is not null;
@@ -2413,44 +2416,49 @@ public sealed class StartupSnoozeService
                 {
                     if (!query.IsPresent)
                     {
-                        // TaskCache 声称任务存在，但定义文件状态无法确认时就读
-                        // 不到 XML，也就无法判断它是否会在登录/会话切换时启动
-                        // 程序。静默跳过会把重复启动留给分身，因此按「无法完整
-                        // 隔离」拒绝继续。
-                        throw new InvalidOperationException($"无法读取计划任务 XML：{relative}");
+                        // 单项读不到定义时跳过并记录，不再中止整次连接准备。
+                        warnings.Add(relative + "：无法读取任务定义，保持原状");
+                        blockedStartupItems.Add(relative + "（无法读取任务定义）");
+                        AppLog.Warn("无法读取计划任务 XML，跳过该项并继续：" + relative);
                     }
-
-                    var xml = query.Xml!;
-                    var identity = ScheduledTaskXml.GetIdentity(xml);
-                    if (identity is null)
+                    else
                     {
-                        // 读到了字符串但解析失败时，不能把任务当成“未启用”跳过。
-                        throw new InvalidOperationException($"无法解析计划任务 XML：{relative}");
-                    }
-
-                    switch (ScheduledTaskIsolation.Classify(xml))
-                    {
-                        case ScheduledTaskIsolationDecision.Block:
-                            // Settings/Enabled 缺失以外的未知值、空值、重复元素或
-                            // XML 语义异常都无法证明任务是否会在登录时启动。这里
-                            // 必须失败关闭，不能把 Unknown 当成「已禁用」跳过。
-                            throw new InvalidOperationException(
-                                $"无法确定计划任务的启用状态：{relative}");
-
-                        case ScheduledTaskIsolationDecision.Isolate:
+                        var xml = query.Xml!;
+                        var identity = ScheduledTaskXml.GetIdentity(xml);
+                        if (identity is null)
                         {
-                            var trimmed = relative.TrimStart('\\');
-                            var slash = trimmed.LastIndexOf('\\');
-                            entries.Add(new StartupSnoozeTaskEntry
+                            warnings.Add(relative + "：无法解析任务定义，保持原状");
+                            blockedStartupItems.Add(relative + "（无法解析任务定义）");
+                            AppLog.Warn("无法解析计划任务 XML，跳过该项并继续：" + relative);
+                        }
+                        else
+                        {
+                            switch (ScheduledTaskIsolation.Classify(xml))
                             {
-                                Relative = relative,
-                                TaskName = slash < 0 ? trimmed : trimmed.Substring(slash + 1),
-                                TaskPath = slash < 0 ? "\\" : "\\" + trimmed.Substring(0, slash) + "\\",
-                                Identity = identity,
-                                Executable = ScheduledTaskXml.GetExecutable(xml),
-                                OriginalEnabled = true
-                            });
-                            break;
+                                case ScheduledTaskIsolationDecision.Block:
+                                    // 无法证明是否会在登录时启动时跳过并记录；
+                                    // 用户会在托盘气泡里看到未覆盖项。
+                                    warnings.Add(relative + "：启用状态无法确定，保持原状");
+                                    blockedStartupItems.Add(relative + "（启用状态无法确定）");
+                                    AppLog.Warn("无法确定计划任务的启用状态，跳过该项并继续：" + relative);
+                                    break;
+
+                                case ScheduledTaskIsolationDecision.Isolate:
+                                {
+                                    var trimmed = relative.TrimStart('\\');
+                                    var slash = trimmed.LastIndexOf('\\');
+                                    entries.Add(new StartupSnoozeTaskEntry
+                                    {
+                                        Relative = relative,
+                                        TaskName = slash < 0 ? trimmed : trimmed.Substring(slash + 1),
+                                        TaskPath = slash < 0 ? "\\" : "\\" + trimmed.Substring(0, slash) + "\\",
+                                        Identity = identity,
+                                        Executable = ScheduledTaskXml.GetExecutable(xml),
+                                        OriginalEnabled = true
+                                    });
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -2687,15 +2695,27 @@ public sealed class StartupSnoozeService
 
         var root = Path.GetFullPath(
             taskRoot ?? Path.Combine(Environment.SystemDirectory, "Tasks"));
+
+        // 根目录本身都找不到时，没有任何证据能证明任务缺失；不能把根目录
+        // 探测失败当成「确认删除」，否则恢复会丢掉仍有定义的任务记录。
+        FileAttributes rootAttributes;
         try
         {
-            var rootAttributes = File.GetAttributes(root);
-            if ((rootAttributes & FileAttributes.Directory) == 0
-                || (rootAttributes & FileAttributes.ReparsePoint) != 0)
-            {
-                return false;
-            }
+            rootAttributes = File.GetAttributes(root);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
 
+        if ((rootAttributes & FileAttributes.Directory) == 0
+            || (rootAttributes & FileAttributes.ReparsePoint) != 0)
+        {
+            return false;
+        }
+
+        try
+        {
             var current = root;
             for (var i = 0; i < parts.Length - 1; i++)
             {
@@ -4316,7 +4336,7 @@ public sealed class StartupSnoozeService
             var problem = ProbeWritable(entry);
             if (problem is not null)
             {
-                warnings.Add(entry.ValueName + "：系统拒绝写入（" + problem + "），无法安全隔离，已取消连接");
+                warnings.Add(entry.ValueName + "：系统拒绝写入（" + problem + "），该启动项未隔离");
                 AppLog.Warn("启动项写入被系统拒绝：" + key + " -> " + problem);
 
                 // 日志里要留下精确程序，子会话登录后的短时守卫才能把它挡在分身内。

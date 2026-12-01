@@ -280,7 +280,10 @@ internal sealed class McpLoopbackServer : IDisposable
                 }
                 catch (OperationCanceledException) when (!serverCancellation.IsCancellationRequested)
                 {
-                    await TryWriteErrorAsync(client.GetStream(), 408, "Request Timeout").ConfigureAwait(false);
+                    if (!drainPlan.ResponseStarted)
+                    {
+                        await TryWriteErrorAsync(client.GetStream(), 408, "Request Timeout").ConfigureAwait(false);
+                    }
                 }
                 catch (RequestTooLargeException exception)
                 {
@@ -330,6 +333,7 @@ internal sealed class McpLoopbackServer : IDisposable
         var head = await ReadRequestHeadAsync(stream, readTimeout.Token).ConfigureAwait(false);
         if (head is null)
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(stream, 431, null, cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -341,24 +345,28 @@ internal sealed class McpLoopbackServer : IDisposable
 
         if (!IsExpectedHost(requestHead.Headers, out var hostError))
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(stream, 403, ErrorBody(hostError), cancellationToken).ConfigureAwait(false);
             return;
         }
 
         if (!IsExpectedPath(requestHead.Target))
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(stream, 404, ErrorBody("Not Found"), cancellationToken).ConfigureAwait(false);
             return;
         }
 
         if (!IsAllowedOrigin(requestHead.Headers))
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(stream, 403, ErrorBody("Origin is not allowed."), cancellationToken).ConfigureAwait(false);
             return;
         }
 
         if (!IsAuthorized(requestHead.Headers))
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(
                 stream,
                 401,
@@ -370,6 +378,7 @@ internal sealed class McpLoopbackServer : IDisposable
 
         if (!string.Equals(requestHead.Method, "POST", StringComparison.OrdinalIgnoreCase))
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(
                 stream,
                 405,
@@ -381,10 +390,27 @@ internal sealed class McpLoopbackServer : IDisposable
 
         if (!IsJsonContentType(requestHead.Headers))
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(
                 stream,
                 415,
                 ErrorBody("Content-Type must be application/json."),
+                cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var protocolVersion = requestHead.Headers.TryGetValue("mcp-protocol-version", out var version)
+            ? version?.Trim()
+            : null;
+        if (protocolVersion is not null
+            && (protocolVersion.Length == 0
+                || !McpProtocolHandler.IsSupportedProtocolVersion(protocolVersion)))
+        {
+            drainPlan.ResponseStarted = true;
+            await WriteResponseAsync(
+                stream,
+                400,
+                ErrorBody("Unsupported MCP-Protocol-Version."),
                 cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -400,6 +426,7 @@ internal sealed class McpLoopbackServer : IDisposable
         catch (JsonException)
         {
             var parseError = McpProtocolHandler.Error(null, -32700, "Parse error");
+            drainPlan.ResponseStarted = true;
             await WriteJsonAsync(stream, 400, parseError, cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -417,16 +444,19 @@ internal sealed class McpLoopbackServer : IDisposable
         {
             AppLog.Warn("MCP 方法处理失败。", exception);
             var internalError = McpProtocolHandler.Error(null, -32603, "Internal error");
+            drainPlan.ResponseStarted = true;
             await WriteJsonAsync(stream, 500, internalError, cancellationToken).ConfigureAwait(false);
             return;
         }
 
         if (response is null)
         {
+            drainPlan.ResponseStarted = true;
             await WriteResponseAsync(stream, 202, null, cancellationToken).ConfigureAwait(false);
             return;
         }
 
+        drainPlan.ResponseStarted = true;
         await WriteJsonAsync(stream, 200, response, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1041,6 +1071,12 @@ internal sealed class McpLoopbackServer : IDisposable
     private sealed class ResponseDrainPlan
     {
         public int? RemainingBodyBytes { get; set; }
+
+        /// <summary>
+        /// 是否已经写出任何响应字节。状态行一旦发出，就不能再补写第二个
+        /// 状态行（408/500），只能关闭连接。
+        /// </summary>
+        public bool ResponseStarted { get; set; }
     }
 
     private sealed class MalformedRequestHeadException : IOException

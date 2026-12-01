@@ -204,9 +204,15 @@ public sealed class WatchModeConnectionReuseTests
         Directory.CreateDirectory(directory);
         try
         {
+            // 先落盘与目标相反的值，模拟用户上次的开关状态。
+            using (var seed = new SettingsService(directory))
+            {
+                seed.Current.Session.WatchMode = !enabled;
+                seed.Flush();
+            }
+
             using (var settings = new SettingsService(directory))
             {
-                settings.Current.Session.WatchMode = !enabled;
                 var connection = new FakeWatchModeConnection(
                     RdpInputWindowApplyResult.Applied,
                     isConnected: true);
@@ -217,10 +223,10 @@ public sealed class WatchModeConnectionReuseTests
                     settings.Current.Session,
                     settings.SaveSoon,
                     _ => { });
-
-                settings.Flush();
             }
 
+            // Dispose 只提交 SaveSoon 标记的待写盘变更；这里刻意不调用 Flush，
+            // 切换流程漏调 SaveSoon 时重载必须读到旧值。
             using var reloaded = new SettingsService(directory);
             Assert.Equal(enabled, reloaded.Current.Session.WatchMode);
         }

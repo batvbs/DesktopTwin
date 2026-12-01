@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -151,27 +152,52 @@ namespace DesktopTwinSessionAgent
             object idObject;
             request.TryGetValue("id", out idObject);
             var id = idObject == null ? null : Convert.ToString(idObject, CultureInfo.InvariantCulture);
+            object result;
             try
             {
                 var operation = GetString(request, "op", true);
                 var arguments = GetDictionary(request, "args", false);
-                var result = Execute(operation, arguments ?? new Dictionary<string, object>());
+                result = Execute(operation, arguments ?? new Dictionary<string, object>());
+            }
+            catch (AgentOperationException exception)
+            {
+                WriteError(pipe, serializer, id, exception.Code, exception.Message);
+                return;
+            }
+            catch (Exception exception)
+            {
+                Log("控制操作失败: " + exception);
+                WriteError(pipe, serializer, id, "internal_error", "分身代理执行操作时发生内部错误。");
+                return;
+            }
+
+            byte[] payload;
+            try
+            {
                 var response = new Dictionary<string, object>
                 {
                     { "ok", true },
                     { "id", id },
                     { "result", result }
                 };
-                WriteFrame(pipe, serializer.Serialize(response));
-            }
-            catch (AgentOperationException exception)
-            {
-                WriteError(pipe, serializer, id, exception.Code, exception.Message);
+                payload = Encoding.UTF8.GetBytes(serializer.Serialize(response));
             }
             catch (Exception exception)
             {
-                Log("控制操作失败: " + exception);
-                WriteError(pipe, serializer, id, "internal_error", "分身代理执行操作时发生内部错误。");
+                // 序列化仍在写帧之前，错误帧不会破坏已有帧边界。
+                Log("控制响应序列化失败: " + exception);
+                WriteError(pipe, serializer, id, "internal_error", "分身代理无法序列化操作结果。");
+                return;
+            }
+
+            try
+            {
+                WriteFrame(pipe, payload);
+            }
+            catch (Exception exception)
+            {
+                // 长度前缀可能已经写出：不能再追加错误帧，让 Run 关闭这条管道。
+                Log("控制响应发送失败，关闭连接: " + exception.Message);
             }
         }
 
@@ -664,6 +690,13 @@ namespace DesktopTwinSessionAgent
             var button = GetString(args, "button", false) ?? "left";
             var duration = HasValue(args, "durationMs") ? GetInt(args, "durationMs", 0, 10000) : 400;
             var flags = GetButtonFlags(button);
+
+            // 先验证两个端点再按下鼠标：终点越界时不能留下已经发生的点击/拖动。
+            // 逐步 MoveMouse 仍会再检查，以应对拖动期间虚拟屏幕变化。
+            var desktop = GetVirtualScreen();
+            EnsurePointInsideVirtualScreen(desktop, fromX, fromY);
+            EnsurePointInsideVirtualScreen(desktop, toX, toY);
+
             MoveMouse(fromX, fromY);
             Thread.Sleep(15);
             SendMouse(flags.Down);
@@ -705,8 +738,9 @@ namespace DesktopTwinSessionAgent
             var horizontal = GetBool(args, "horizontal", false);
             MoveMouse(x, y);
             Thread.Sleep(15);
-            SendMouseInput(0, 0, delta, DesktopNative.MouseEventWheel
-                | (horizontal ? DesktopNative.MouseEventHWheel : 0));
+            SendMouseInput(0, 0, delta, horizontal
+                ? DesktopNative.MouseEventHWheel
+                : DesktopNative.MouseEventWheel);
             return new Dictionary<string, object>
             {
                 { "x", x },
@@ -851,6 +885,7 @@ namespace DesktopTwinSessionAgent
             }
 
             var pressed = new List<int>();
+            Exception operationException = null;
             try
             {
                 for (var i = 0; i < modifiers.Count; i++)
@@ -864,19 +899,39 @@ namespace DesktopTwinSessionAgent
                 Thread.Sleep(30);
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), false);
             }
-            finally
+            catch (Exception exception)
             {
-                for (var i = pressed.Count - 1; i >= 0; i--)
+                operationException = exception;
+            }
+
+            Exception cleanupException = null;
+            for (var i = pressed.Count - 1; i >= 0; i--)
+            {
+                try
                 {
-                    try
+                    SendVirtualKey(pressed[i], ExtendedKeys.Contains(pressed[i]), false);
+                }
+                catch (Exception exception)
+                {
+                    // 继续释放其余修饰键，但保留第一个清理错误。
+                    if (cleanupException == null)
                     {
-                        SendVirtualKey(pressed[i], ExtendedKeys.Contains(pressed[i]), false);
-                    }
-                    catch
-                    {
-                        // 已经失败的输入路径不必再遮蔽原始错误。
+                        cleanupException = exception;
                     }
                 }
+            }
+
+            if (operationException != null)
+            {
+                ExceptionDispatchInfo.Capture(operationException).Throw();
+            }
+
+            if (cleanupException != null)
+            {
+                // 修饰键可能仍处于按下状态，不能把这次热键报告为成功。
+                throw new AgentOperationException(
+                    "keyboard_failed",
+                    "热键已发送，但释放修饰键失败: " + cleanupException.Message);
             }
 
             return new Dictionary<string, object> { { "keys", keys } };
@@ -1120,13 +1175,19 @@ namespace DesktopTwinSessionAgent
 
                     var name = process.ProcessName;
                     process.Kill();
-                    process.WaitForExit(3000);
-                    return new Dictionary<string, object>
+                    var exited = process.WaitForExit(3000);
+                    var result = new Dictionary<string, object>
                     {
                         { "processId", processId },
                         { "name", name },
-                        { "terminated", true }
+                        { "terminated", exited }
                     };
+                    if (!exited)
+                    {
+                        result["message"] = "终止已请求，但进程未在 3 秒内确认退出。";
+                    }
+
+                    return result;
                 }
             }
             catch (AgentOperationException)
@@ -1209,12 +1270,7 @@ namespace DesktopTwinSessionAgent
         private static void MoveMouse(int x, int y)
         {
             var desktop = GetVirtualScreen();
-            if (desktop.Width <= 1 || desktop.Height <= 1
-                || x < desktop.Left || x >= desktop.Right
-                || y < desktop.Top || y >= desktop.Bottom)
-            {
-                throw new AgentOperationException("invalid_coordinates", "鼠标坐标位于分身桌面虚拟屏幕之外。");
-            }
+            EnsurePointInsideVirtualScreen(desktop, x, y);
 
             DesktopNative.SetCursorPos(x, y);
             var normalizedX = (int)Math.Round((x - desktop.Left) * 65535.0 / (desktop.Width - 1));
@@ -1226,6 +1282,16 @@ namespace DesktopTwinSessionAgent
                 DesktopNative.MouseEventMove
                     | DesktopNative.MouseEventAbsolute
                     | DesktopNative.MouseEventVirtualDesk);
+        }
+
+        private static void EnsurePointInsideVirtualScreen(Rectangle desktop, int x, int y)
+        {
+            if (desktop.Width <= 1 || desktop.Height <= 1
+                || x < desktop.Left || x >= desktop.Right
+                || y < desktop.Top || y >= desktop.Bottom)
+            {
+                throw new AgentOperationException("invalid_coordinates", "鼠标坐标位于分身桌面虚拟屏幕之外。");
+            }
         }
 
         private static void SendMouse(uint flags)

@@ -143,7 +143,7 @@ namespace DesktopTwinSessionAgent
         public static extern bool BringWindowToTop(IntPtr window);
 
         [DllImport("user32.dll")]
-        public static extern bool SetFocus(IntPtr window);
+        public static extern IntPtr SetFocus(IntPtr window);
 
         [DllImport("user32.dll")]
         public static extern bool AttachThreadInput(uint attachId, uint attachToId, bool attach);

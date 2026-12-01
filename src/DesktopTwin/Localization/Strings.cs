@@ -105,7 +105,6 @@ internal static class Strings
         Pair("Mcp.Status.WaitingForAgent", "MCP 监听中（127.0.0.1:{0}），正在启动分身代理"),
         Pair("Mcp.Status.Ready", "MCP 已就绪（127.0.0.1:{0}）"),
         Pair("Mcp.WatchMode.Failed", "无法为 MCP 控制启用观看模式，已拒绝启动 MCP 服务以防止主桌面键鼠被联动。"),
-        Pair("Mcp.ClipboardIsolationRequired", "当前连接没有隔离剪贴板，无法安全启用 MCP。请先断开桌面分身再重新连接，然后启用 MCP 桌面控制。"),
         Pair("Rdp.Error.WatchModeEnforceFailed", "观看模式未能锁定 RDP 输入窗口，已按安全策略断开并注销分身会话。"),
 
         // ---- 自动登录设置对话框 ----
@@ -470,7 +469,8 @@ internal static class Strings
         Pair("LaunchManager.Title", "启动管理"),
         Pair("LaunchManager.Intro", "配置连接成功后要在分身内启动的程序，以及是否阻止开机启动项。"),
         Pair("LaunchManager.TargetsHeader", "分身内启动的程序"),
-        Pair("LaunchManager.ClickToEditHint", "双击文件名可修改完整路径和命令行参数。"),
+        Pair("LaunchManager.ClickToEditHint", "双击文件名或点「编辑」可修改完整路径和命令行参数。"),
+        Pair("LaunchManager.Edit", "编辑"),
         Pair("LaunchManager.Add", "添加…"),
         Pair("LaunchManager.Remove", "删除"),
         Pair("LaunchManager.Browse", "浏览…"),

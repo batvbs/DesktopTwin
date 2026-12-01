@@ -98,6 +98,7 @@ public sealed class StartupSnoozeServiceTests
             </Task>
             """;
 
+        Assert.Equal(TaskEnabledState.Disabled, ScheduledTaskXml.GetEnabledState(runningButDisabled));
         Assert.False(ScheduledTaskXml.IsEnabled(runningButDisabled));
     }
 
@@ -151,7 +152,7 @@ public sealed class StartupSnoozeServiceTests
     }
 
     [Fact]
-    public void 计划任务收集对无法确定的_Enabled_失败关闭而不是静默跳过()
+    public void 计划任务分类对无法确定的_Enabled_失败关闭而不是静默跳过()
     {
         const string currentUser = @"CONTOSO\alice";
 
@@ -768,17 +769,21 @@ public sealed class StartupSnoozeServiceTests
             File.WriteAllBytes(app, [0]);
             File.WriteAllText(text, "echo test");
 
+            var explorer = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "explorer.exe");
             var targets = StartupGuardService.NormalizeTargets(
             [
                 app,
                 duplicate,
                 text,
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                explorer,
                 Path.Combine(directory, "missing.exe")
             ]);
 
             Assert.Contains(app, targets);
             Assert.Contains(duplicate, targets);
+            Assert.DoesNotContain(explorer, targets);
             Assert.Contains(Path.Combine(directory, "missing.exe"), targets);
         }
         finally
