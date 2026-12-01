@@ -343,6 +343,7 @@ public sealed class RdpInputIsolationTests
             RdpActiveXHost.RunIsolationPreflightBeforeConnect(
                 expectedKeyboardHookMode: 0,
                 readKeyboardHookMode: () => 1,
+                requireClipboardIsolation: true,
                 readClipboardRedirect: () =>
                 {
                     clipboardRead = true;
@@ -364,11 +365,33 @@ public sealed class RdpInputIsolationTests
             RdpActiveXHost.RunIsolationPreflightBeforeConnect(
                 expectedKeyboardHookMode: 0,
                 readKeyboardHookMode: () => 0,
+                requireClipboardIsolation: true,
                 readClipboardRedirect: () => null,
                 connect: () => connected = true));
 
         Assert.Contains("剪贴板", exception.Message);
         Assert.False(connected);
+    }
+
+    [Fact]
+    public void 未启用剪贴板隔离时不读取剪贴板也不阻止连接()
+    {
+        var clipboardRead = false;
+        var connected = 0;
+
+        RdpActiveXHost.RunIsolationPreflightBeforeConnect(
+            expectedKeyboardHookMode: 0,
+            readKeyboardHookMode: () => (short)0,
+            requireClipboardIsolation: false,
+            readClipboardRedirect: () =>
+            {
+                clipboardRead = true;
+                return true;
+            },
+            connect: () => connected++);
+
+        Assert.False(clipboardRead);
+        Assert.Equal(1, connected);
     }
 
     [Fact]
@@ -379,6 +402,7 @@ public sealed class RdpInputIsolationTests
         RdpActiveXHost.RunIsolationPreflightBeforeConnect(
             expectedKeyboardHookMode: 0,
             readKeyboardHookMode: () => (short)0,
+            requireClipboardIsolation: true,
             readClipboardRedirect: () => false,
             connect: () => connected++);
 

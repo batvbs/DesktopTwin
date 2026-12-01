@@ -1595,7 +1595,9 @@ public partial class MainWindowViewModel : ObservableObject
             Locale.Format("Notify.Hotkey.Failed.Message", error),
             InfoBarSeverity.Warning,
             TimeSpan.FromSeconds(10));
-        return false;
+        // 热键没注册成功不等于分身端安装失败：MCP 仍可能依赖同一个代理，
+        // 继续按当前开关同步，返回值只反映分身端是否可用。
+        return !syncSessionAgent || SyncSessionAgent();
     }
 
     /// <summary>
@@ -1791,6 +1793,14 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     private void EnsureMcpWatchMode()
     {
+        // MCP 承诺剪贴板只留在分身内。已连接的会话如果建立时没有关闭
+        // RDP 剪贴板重定向，必须先断开重连，不能直接开放 MCP。
+        if (_childSessionService.ConnectedState == 1
+            && !_childSessionService.IsClipboardIsolationActive)
+        {
+            throw new InvalidOperationException(Locale.Get("Mcp.ClipboardIsolationRequired"));
+        }
+
         if (!_childSessionService.WatchModeEnabled)
         {
             _childSessionService.SetWatchModeEnabled(true);

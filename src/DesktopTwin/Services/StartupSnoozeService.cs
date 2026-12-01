@@ -839,7 +839,9 @@ public sealed class StartupSnoozeService
 
             try
             {
-                if (isolateRegistryStartupEntries)
+                // Explorer 策略模式只隔离 Run/RunOnce，但启动文件夹的 StartupApproved
+                // 仍要逐项写回：收集阶段已经排除了 Run 值，这里直接应用即可。
+                if (isolateRegistryStartupEntries || explorerPolicies)
                 {
                     ApplyRegistryEntries(journal, warnings, blockedStartupItems);
                 }

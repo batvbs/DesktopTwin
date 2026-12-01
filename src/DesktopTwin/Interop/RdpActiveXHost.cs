@@ -46,6 +46,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     private bool _audioMuted;
 
     /// <summary>
+    /// 是否要求把 RDP 剪贴板重定向隔离在子会话内。只有启用 MCP 时才需要；
+    /// 由服务在挂载控件时注入读取器，连接时再取值，默认保留 RDP 原有行为。
+    /// </summary>
+    private Func<bool>? _clipboardIsolationProvider;
+
+    /// <summary>
     /// 待重连的代际号。取消（DisconnectSession / ResetDisconnectState）时自增，
     /// 让已经排上、还在等「会话释放」的那次重连作废——否则它醒来后照样去连，
     /// 把刚刚发起的断开又接回来。
@@ -106,14 +112,27 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     /// <summary>
+    /// 设置剪贴板隔离的取值来源。启用 MCP 时需要把 RDP 剪贴板重定向隔离在子会话内；
+    /// 未启用时必须保持 RDP 默认行为，避免升级后用户莫名失去剪贴板同步。
+    /// </summary>
+    internal void SetClipboardIsolationProvider(Func<bool>? provider)
+    {
+        _clipboardIsolationProvider = provider;
+    }
+
+    /// <summary>
+    /// 当前这次连接是否实际应用了剪贴板隔离。MCP 在已连接状态下启用时要检查它。
+    /// </summary>
+    internal bool ClipboardIsolationApplied { get; private set; }
+
+    /// <summary>
     /// 指定替代资源管理器的隐藏外壳门卫。该入口仅保留给旧日志兼容与隔离测试；
     /// 正常可见桌面路径必须调用 <see cref="ClearShellGate"/>，不得安装或启用门卫。
     /// 路径必须已经由 <see cref="SessionAgentService.TryEnsureShellGateInstalled"/>
     /// 释放并验证。这里再次校验固定文件名、同目录关系、普通文件和绝对路径，
     /// 避免任意程序被误写进 RDP 的 StartProgram。
     /// </summary>
-    internal void SetShellGate(string programPath, string workingDirectory)
-    {
+    internal void SetShellGate(string programPath, string workingDirectory)    {
         if (!Path.IsPathFullyQualified(programPath)
             || !Path.IsPathFullyQualified(workingDirectory))
         {
@@ -210,6 +229,8 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         // 整个连接只认调用开始时的模式。后面的 COM 调用可能处理消息并发生重入，
         // 若逐步读取字段，连接参数、读回校验和 Connect 前的预检可能属于两种模式。
         var useAlternateShell = _useAlternateShell;
+        var clipboardIsolationRequired = _clipboardIsolationProvider?.Invoke() == true;
+        ClipboardIsolationApplied = clipboardIsolationRequired;
         var shellGateProgram = useAlternateShell
             ? _shellGateProgramPath
               ?? throw new COMException("尚未配置并验证外壳门卫，拒绝连接分身。")
@@ -284,8 +305,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             SetComProperty(advancedSettings, "EnableCredSspSupport", true));
         RunComStep(Locale.Get("Rdp.Step.ClipboardRedirect"), () =>
         {
-            // RDP 剪贴板重定向默认开启。若不显式关闭，分身里的剪贴板读写会
-            // 经 RDP 通道桥接主桌面，违背“只操作分身”的隔离承诺。
+            if (!clipboardIsolationRequired)
+            {
+                // 未启用 MCP：保持 RDP 默认的剪贴板重定向，不改变既有行为。
+                return;
+            }
+
+            // MCP 开启时，分身里的剪贴板读写不能经 RDP 通道桥接主桌面，
+            // 否则违背“只操作分身”的隔离承诺。
             SetComProperty(advancedSettings, "RedirectClipboard", false);
             var actual = GetComProperty(advancedSettings, "RedirectClipboard");
             if (!IsConfirmedFalse(actual))
@@ -313,9 +340,17 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         Action connect = () => RunIsolationPreflightBeforeConnect(
             hookMode,
             () => GetComProperty(securedSettings, "KeyboardHookMode"),
+            clipboardIsolationRequired,
             () => GetComProperty(advancedSettings, "RedirectClipboard"),
             () =>
             {
+                // 上一次尝试的失败标记必须先清掉：ApplyCredentials 失败时会主动
+                // 报告连接失败，如果这里还留着上次的 true，报告会被当成重复丢弃，
+                // 既不会重建控件，也不会重试，只能干等到超时。
+                _connectionFailureReported = false;
+                _lastConnectionDiagnostic = null;
+                _disconnectRequested = false;
+
                 if (!ApplyCredentials(client))
                 {
                     _connectionAttemptInProgress = false;
@@ -323,9 +358,6 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 }
 
                 _connectionAttemptInProgress = true;
-                _connectionFailureReported = false;
-                _lastConnectionDiagnostic = null;
-                _disconnectRequested = false;
                 try
                 {
                     RunComStep(
@@ -618,12 +650,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     /// <summary>
-    /// 在触发 RDP 原生 <c>Connect</c> 前重新读回两项隔离属性。
-    /// 任一读回缺失、类型异常或不匹配时都必须抛错且不得调用 <c>connect</c>。
+    /// 在触发 RDP 原生 <c>Connect</c> 前重新读回隔离属性。
+    /// 剪贴板隔离只在启用 MCP 时要求；任一读回缺失、类型异常或不匹配时
+    /// 都必须抛错且不得调用 <c>connect</c>。
     /// </summary>
     internal static void RunIsolationPreflightBeforeConnect(
         int expectedKeyboardHookMode,
         Func<object?> readKeyboardHookMode,
+        bool requireClipboardIsolation,
         Func<object?> readClipboardRedirect,
         Action connect)
     {
@@ -638,11 +672,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 $"连接前 KeyboardHookMode 读回 {hookMode ?? "(空)"}，期望 {expectedKeyboardHookMode}。");
         }
 
-        var clipboardRedirect = readClipboardRedirect();
-        if (!IsConfirmedFalse(clipboardRedirect))
+        if (requireClipboardIsolation)
         {
-            throw new COMException(
-                $"连接前 RDP 剪贴板重定向读回 {clipboardRedirect ?? "(空)"}，拒绝建立隔离。");
+            var clipboardRedirect = readClipboardRedirect();
+            if (!IsConfirmedFalse(clipboardRedirect))
+            {
+                throw new COMException(
+                    $"连接前 RDP 剪贴板重定向读回 {clipboardRedirect ?? "(空)"}，拒绝建立隔离。");
+            }
         }
 
         connect();

@@ -322,6 +322,15 @@ public sealed class ChildSessionService : IDisposable
     public bool WatchModeEnabled => _settings.Current.Session.WatchMode;
 
     /// <summary>
+    /// 当前已连接的会话是否按 MCP 要求关闭了 RDP 剪贴板重定向。
+    ///
+    /// MCP 在已连接状态下启用时必须检查：连接时未隔离剪贴板的话，
+    /// 子会话的剪贴板会桥接主桌面，违背「只操作分身」的承诺。
+    /// </summary>
+    internal bool IsClipboardIsolationActive =>
+        ConnectedState == 1 && _desktopWindow?.RdpHost.ClipboardIsolationApplied == true;
+
+    /// <summary>
     /// 分身桌面的逻辑分辨率。
     /// </summary>
     public DrawingSize DesktopSize => new(
@@ -592,9 +601,19 @@ public sealed class ChildSessionService : IDisposable
                     "启动项隔离未完成，已取消连接：" + startupIsolation.Message);
             }
 
-            StartStartupGuard(
-                startupIsolation.StartupExecutables,
-                startupIsolation.ManagedStartupExecutables);
+            try
+            {
+                StartStartupGuard(
+                    startupIsolation.StartupExecutables,
+                    startupIsolation.ManagedStartupExecutables);
+            }
+            catch
+            {
+                // 守卫构造失败也属于本次启动失败：隔离日志可能已经落盘，
+                // 必须按日志恢复，不能让启动项一直停在关闭状态等孤儿恢复。
+                await RestoreStartupIsolationAfterGuardFailureAsync().ConfigureAwait(true);
+                throw;
+            }
         }
 
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1586,6 +1605,34 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 守卫构造失败后按日志恢复启动项。隔离已经写入日志，不能让启动项一直关着。
+    /// </summary>
+    private async Task RestoreStartupIsolationAfterGuardFailureAsync()
+    {
+        try
+        {
+            if (!_startupSnooze.IsSnoozed)
+            {
+                return;
+            }
+
+            var restore = await Task.Run(RestoreStartupIsolationCore).ConfigureAwait(true);
+            if (restore.Success)
+            {
+                StopStartupGuard();
+            }
+            else
+            {
+                AppLog.Warn("启动守卫失败后暂未恢复启动项：" + restore.Message);
+            }
+        }
+        catch (Exception exception) when (IsStartupSnoozeException(exception))
+        {
+            AppLog.Warn("启动守卫失败后恢复启动项时出错。", exception);
+        }
+    }
+
+    /// <summary>
     /// 把启动项按日志写回原样。同步版本，调用方负责扔到后台线程。
     /// </summary>
     private StartupSnoozeResult RestoreStartupIsolationCore()
@@ -2092,8 +2139,6 @@ public sealed class ChildSessionService : IDisposable
 
         if (window.RdpHost.ConnectedState == 0)
         {
-            ConfigureRdpShell(window);
-
             // 会话是新建的才需要自动拉起目标程序；接管已有会话时不能替用户再开一份。
             _autoLaunchPending = existingSessionId is null
                                  && _settings.Current.Launch.AutoLaunchOnConnect
@@ -2140,6 +2185,11 @@ public sealed class ChildSessionService : IDisposable
         window.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
         window.RdpHost.SetAudioMuted(AudioMuted);
         window.RdpHost.SetInputBlocked(WatchModeEnabled);
+        // 新建和重建控件都要重新选默认 Explorer 外壳：控件实例换了之后
+        // ConnectToChildSession 会拒绝未配置外壳的连接。
+        ConfigureRdpShell(window);
+        // 剪贴板隔离只跟随 MCP 开关；未启用 MCP 时保持 RDP 默认剪贴板重定向。
+        window.RdpHost.SetClipboardIsolationProvider(() => _settings.Current.Mcp.Enabled);
 
         // 配置完再订阅：配置中途抛异常时，重建流程才能安全地把订阅补回去。
         SubscribeRdpHostEvents(window);
@@ -2938,6 +2988,9 @@ public sealed class ChildSessionService : IDisposable
 
         var usesAlternateShell = rdpHost.UsesAlternateShell;
         var watchMode = WatchModeEnabled;
+        // 只有发起这次登录的连接尝试才能提交成功；下面的桌面验证要等十几秒，
+        // 期间可能已经超时并开始了新一轮，不能把成功写到新一轮的完成源上。
+        var attemptCompletion = _connectionAttemptCompletionSource;
 
         // 登录已经完成，再盯着凭据弹窗只会误填下一个（比如用户手动打开的安全对话框）。
         _autoLogin?.StopWatching();
@@ -2999,7 +3052,8 @@ public sealed class ChildSessionService : IDisposable
         if (!IsCurrentLoginGeneration(
                 loginGeneration,
                 Volatile.Read(ref _startGeneration))
-            || Volatile.Read(ref _isolationFailureInProgress) != 0)
+            || Volatile.Read(ref _isolationFailureInProgress) != 0
+            || !ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion))
         {
             // 门卫验证成功也不能让旧连接或已判定隔离失败的连接继续消费
             // 新连接的完成源、自动启动标记或设置状态。
@@ -3016,7 +3070,7 @@ public sealed class ChildSessionService : IDisposable
         _suppressCredentialDialogFill = false;
         ChildSessionEnvironmentCheck.ClearConnectionFailure();
 
-        _connectionAttemptCompletionSource?.TrySetResult(true);
+        attemptCompletion?.TrySetResult(true);
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         if (completedSettingChanges != RdpSettingChange.None)

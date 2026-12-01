@@ -112,7 +112,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_launch_process",
-                "Launch an application or document inside the child session. target is an executable path, shell URI, or document path.",
+                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened.",
                 """
                 {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"}},"required":["target"],"additionalProperties":false}
                 """),

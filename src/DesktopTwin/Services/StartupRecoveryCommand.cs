@@ -344,8 +344,8 @@ internal static class StartupRecoveryCommand
         catch (Exception exception) when (exception is InvalidOperationException
                                               or System.ComponentModel.Win32Exception)
         {
-            // 无法核对身份时不强行宣称已退出，但仍会受恢复互斥体保护尝试一次。
-            AppLog.Warn("查询主进程退出状态失败，将在互斥体保护下尝试恢复。", exception);
+            // 无法核对身份时不强行宣称已退出；本次不启动恢复，保留日志给下次启动。
+            AppLog.Warn("查询主进程退出状态失败，本次不启动恢复；启动项关停日志已保留，将在下次启动时重试。", exception);
             return false;
         }
     }
