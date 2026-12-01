@@ -5,7 +5,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace DesktopTwin.Services;
+namespace DesktopTwin.Tests;
 
 internal static class BoundedProcessRunner
 {
@@ -36,7 +36,7 @@ internal static class BoundedProcessRunner
         }
         catch (Exception error) when (error is InvalidOperationException or Win32Exception or IOException)
         {
-            AppLog.Warn($"运行 {Path.GetFileName(fileName)} 失败。", error);
+            Console.Error.WriteLine($"Could not run {Path.GetFileName(fileName)}: {error.Message}");
             return (null, -1);
         }
     }
@@ -51,7 +51,7 @@ internal static class BoundedProcessRunner
         }
         catch (Exception error) when (error is InvalidOperationException or Win32Exception or TimeoutException)
         {
-            AppLog.Warn("外部命令超时，未能确认进程树已结束。", error);
+            Console.Error.WriteLine($"Could not confirm that the timed-out process tree exited: {error.Message}");
         }
     }
 

@@ -1,6 +1,9 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.IO;
+using System.Diagnostics;
+using System.Reflection;
+using System.Windows.Threading;
 using DesktopTwin.Services;
 using DesktopTwin.ViewModel;
 
@@ -9,6 +12,31 @@ namespace DesktopTwin.Tests;
 [Collection(WindowsDesktopTestGroup.Name)]
 public sealed class PresentationLifecycleTests
 {
+    [Fact]
+    public void SaveFailureAppearsAndClearsAfterSettingsCanBeWritten() => RunOnSta(() =>
+    {
+        using var rig = new SessionTestRig();
+        using var viewModel = new MainWindowViewModel(rig.Service, rig.Settings);
+        var blocked = rig.Settings.SettingsPath + ".tmp";
+        Directory.CreateDirectory(blocked);
+        try
+        {
+            rig.Settings.Update(s => s with { ChildSessionNoticeAccepted = true });
+            PumpUntil(() => viewModel.IsNotificationOpen && viewModel.IsNotificationActive);
+            Assert.Contains(rig.Settings.SettingsPath, viewModel.NotificationMessage);
+            Assert.Equal(Wpf.Ui.Controls.InfoBarSeverity.Warning, viewModel.NotificationSeverity);
+            var warningTitle = viewModel.NotificationTitle;
+            typeof(MainWindowViewModel).GetMethod("ShowNotification", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(viewModel, new object?[] { "temporary", "message", viewModel.NotificationSeverity, TimeSpan.FromMilliseconds(50) });
+            PumpUntil(() => viewModel.NotificationTitle == warningTitle);
+            Directory.Delete(blocked);
+            rig.Settings.Flush();
+            PumpUntil(() => !viewModel.IsNotificationOpen);
+            Assert.Null(rig.Settings.SaveFailure);
+        }
+        finally { if (Directory.Exists(blocked)) Directory.Delete(blocked); }
+    });
+
     [Theory]
     [InlineData(false, "target")]
     [InlineData(false, "arguments")]
@@ -103,6 +131,13 @@ public sealed class PresentationLifecycleTests
         Assert.True(result.ExitCode == 0, result.Output ?? "Close confirmation probe failed or exceeded its deadline.");
     }
 
+    [Fact]
+    public async Task CancelingExitAfterSaveFailureKeepsTheSessionAndChanges()
+    {
+        var result = await BoundedProcessRunner.RunAsync("dotnet", $"\"{NativeSmokePath()}\" --settings-save-exit", TimeSpan.FromSeconds(30));
+        Assert.True(result.ExitCode == 0, result.Output ?? "Settings exit probe failed or exceeded its deadline.");
+    }
+
     private static string NativeSmokePath()
     {
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name
@@ -125,5 +160,16 @@ public sealed class PresentationLifecycleTests
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(15)), "Presentation lifecycle did not complete.");
         failure?.Throw();
+    }
+
+    private static void PumpUntil(Func<bool> complete)
+    {
+        var started = Stopwatch.StartNew();
+        while (!complete())
+        {
+            Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "UI notification did not update.");
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Thread.Sleep(20);
+        }
     }
 }

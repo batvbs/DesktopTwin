@@ -738,8 +738,14 @@ public partial class MainWindow : FluentWindow
         using var timing = new PerformanceTrace("退出（注销请求与启动任务清理至应用关闭）");
         try
         {
-            if (DataContext is MainWindowViewModel viewModel)
-                viewModel.IsSessionClosing = true;
+            var viewModel = DataContext as MainWindowViewModel;
+            if (viewModel is not null) viewModel.IsSessionClosing = true;
+            session ??= _childSessionService.CaptureSession();
+            if (!await SaveSettingsBeforeExitAsync())
+            {
+                if (viewModel is not null) viewModel.IsSessionClosing = false;
+                return;
+            }
             await _childSessionService.RequestLogoffForExitAsync(session);
             await ExitApplicationAsync();
         }
@@ -750,6 +756,23 @@ public partial class MainWindow : FluentWindow
             await Dialogs.ErrorAsync(error.Message, Locale.Get("Main.Title"));
         }
         finally { _exitRequestInProgress = false; }
+    }
+
+    private async Task<bool> SaveSettingsBeforeExitAsync()
+    {
+        try
+        {
+            if (await _settings.FlushPendingAsync(TimeSpan.FromSeconds(10))) return true;
+            await Dialogs.ErrorAsync(Locale.Get("Notify.SettingsExitTimeout"), Locale.Get("Notify.SettingsSaveFailed.Title"));
+            return false;
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return await Dialogs.ConfirmAsync(
+                Locale.Format("Notify.SettingsExitWithoutSave.Message", error.GetBaseException().Message),
+                Locale.Get("Notify.SettingsSaveFailed.Title"),
+                Locale.Get("Notify.SettingsExitWithoutSave.Continue"), Locale.Get("Common.Cancel"));
+        }
     }
 
     private async Task ExitApplicationAsync()

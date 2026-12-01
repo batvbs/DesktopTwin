@@ -20,7 +20,6 @@
 | `ChildSessionEnvironmentCheck` / `EnvironmentFixer` | 诊断采集与显式系统修复 |
 | `AsyncSnapshotRefresh<T>` | 合并界面的异步采集请求，丢弃过期/关闭后的结果 |
 | `SettingsService` | 发布不可变设置快照；事务更新、合并保存与同步冲刷，磁盘锁不阻塞普通更新 |
-| `BoundedProcessRunner` | 输出读取与退出共用截止时间；超时关闭输出并尽力终止仍运行的进程树 |
 | `AppSettingsNormalizer` | 无 IO 的设置修复与版本迁移；SettingsService 负责存储和延迟写入，原有 JSON 字段名保持兼容 |
 | `DiagnosticIssueHistory` | 独立维护诊断历史与已解决证据；DiagnosticsWindow 负责渲染 |
 
@@ -87,6 +86,8 @@ ActiveX 的 [EnableAutoReconnect](https://learn.microsoft.com/en-us/windows/win3
 ## 设置与启动确认
 
 设置文件损坏、读取失败或来自较新版本时保留原文件，提示用户修复或升级并重新启动；本次运行中的设置更改不写回。处理方式参考 [VS Code 对无效设置的处理](https://code.visualstudio.com/docs/configure/settings)。管理员启动确认绑定当时显示的路径、参数、权限和会话代次；确认期间目标改变则取消本次启动或授权，不把旧确认用于新目标。
+
+普通设置合并后异步保存；写入失败时界面持续显示文件路径和错误，下次修改设置或退出时重新尝试。正常退出在注销会话之前等待待保存的快照，失败时由用户选择返回或不保存退出；等待超时则保持窗口打开，后续退出复用仍在执行的写入。系统强制终止或断电仍可能中断保存。
 
 影响远程桌面服务的修复检查已登录的非控制台会话，包括断开连接但仍处于登录状态的会话；等待用户自行注销后再重试。状态含义见 [WTS_CONNECTSTATE_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class)。
 
