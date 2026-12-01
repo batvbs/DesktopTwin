@@ -3223,10 +3223,16 @@ public sealed class StartupSnoozeServiceTests
             var service = CreatePolicyTestService(directory, store);
             var result = service.EnsureSnoozed(StartupIsolationMode.ExplorerRunPolicies);
 
-            Assert.False(result.Success);
-            Assert.Contains("不是 REG_DWORD", result.Message);
+            // 非 DWORD 的整组策略跳过并记警告，但不影响连接；没有其他类别可隔离时
+            // 仍返回成功（未覆盖项通过警告和托盘气泡展示）。
+            Assert.True(result.Success);
+            Assert.Contains(result.Warnings, warning => warning.Contains("不是 REG_DWORD"));
             Assert.Equal(0, store.WriteCount);
-            Assert.False(service.HasPendingJournal);
+
+            var skipped = store.Read(ExplorerRunPolicyTargets.All[2]);
+            Assert.True(skipped.ValueExists);
+            Assert.Equal(RegistryValueKind.String, skipped.Kind);
+            Assert.True(service.HasPendingJournal);
         }
         finally
         {
@@ -3238,7 +3244,7 @@ public sealed class StartupSnoozeServiceTests
     }
 
     [Fact]
-    public void Explorer策略写入中途失败时回滚已写值()
+    public void Explorer策略单项失败时继续其余项并保留恢复日志()
     {
         var directory = Path.Combine(
             Path.GetTempPath(),
@@ -3254,13 +3260,17 @@ public sealed class StartupSnoozeServiceTests
 
             var result = service.EnsureSnoozed(StartupIsolationMode.ExplorerRunPolicies);
 
-            Assert.False(result.Success);
-            Assert.Contains("已回滚", result.Message);
+            // 策略必须整组写入：中途失败时回滚已写值、跳过整组，但不影响连接。
+            Assert.True(result.Success);
+            Assert.Contains(result.Warnings, warning => warning.Contains("模拟策略写入失败"));
             Assert.Equal(2, store.WriteCount);
+            Assert.Equal(1, store.DeleteCount);
             Assert.All(
                 ExplorerRunPolicyTargets.All,
                 target => Assert.False(store.Read(target).ValueExists));
-            Assert.False(service.HasPendingJournal);
+
+            // 回滚后没有残留的策略记录，但仍保留日志给其他项/下次恢复使用。
+            Assert.True(service.HasPendingJournal);
         }
         finally
         {

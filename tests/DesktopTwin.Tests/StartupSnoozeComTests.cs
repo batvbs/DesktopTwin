@@ -326,12 +326,57 @@ public sealed class StartupSnoozeComTests
                 var warnings = new List<string>();
                 var blocked = new List<string>();
 
-                Assert.Throws<InvalidOperationException>(
-                    () => InvokeApplyScheduledTasks(service, journal, warnings, blocked));
+                InvokeApplyScheduledTasks(service, journal, warnings, blocked);
 
+                // 读取失败只跳过这一项：不写入、不中断其余任务，并记录未覆盖。
                 Assert.Empty(fake.WriteCalls);
-                Assert.Empty(blocked);
+                Assert.Single(blocked);
+                Assert.Single(warnings);
                 Assert.Single(journal.Tasks);
+                Assert.False(journal.Tasks[0].ConfirmedDisabled);
+            }
+            finally
+            {
+                fake.Dispose();
+            }
+        });
+    }
+
+    [Fact]
+    public void 单个任务读取失败不影响后续任务()
+    {
+        WithTestDirectory(directory =>
+        {
+            var xml = TaskXml(enabled: true);
+            var fake = new FakeScheduledTaskComClient(xml);
+            fake.ReadExceptions[@"\BrokenTask"] = new COMException(
+                "SCHED_E_ACCOUNT_INFORMATION_NOT_SET",
+                unchecked((int)0x8004130F));
+            try
+            {
+                var service = CreateService(directory, fake);
+                var journal = CreateJournal(xml);
+                journal.Tasks.Insert(0, new StartupSnoozeTaskEntry
+                {
+                    Relative = @"\BrokenTask",
+                    TaskName = "BrokenTask",
+                    TaskPath = "\\",
+                    Identity = ScheduledTaskXml.GetIdentity(xml),
+                    Executable = @"C:/App/broken.exe",
+                    OriginalEnabled = true,
+                    WriteAttempted = true
+                });
+
+                var warnings = new List<string>();
+                var blocked = new List<string>();
+
+                InvokeApplyScheduledTasks(service, journal, warnings, blocked);
+
+                // 第一项读不到定义：跳过它，第二项仍然照常禁用。
+                Assert.Single(fake.WriteCalls);
+                Assert.Single(blocked);
+                Assert.False(journal.Tasks[0].ConfirmedDisabled);
+                Assert.True(journal.Tasks[1].ConfirmedDisabled);
             }
             finally
             {
@@ -646,7 +691,9 @@ public sealed class StartupSnoozeComTests
 
     private static StartupSnoozeJournal CreateJournal(
         string taskXml,
-        bool confirmedDisabled = false)
+        bool confirmedDisabled = false,
+        string relative = RelativeTaskPath,
+        string taskName = "ContosoStartup")
     {
         var identity = ScheduledTaskXml.GetIdentity(taskXml);
         Assert.NotNull(identity);
@@ -659,8 +706,8 @@ public sealed class StartupSnoozeComTests
         };
         journal.Tasks.Add(new StartupSnoozeTaskEntry
         {
-            Relative = RelativeTaskPath,
-            TaskName = "ContosoStartup",
+            Relative = relative,
+            TaskName = taskName,
             TaskPath = "\\",
             Identity = identity,
             Executable = "C:/App/app.exe",
@@ -763,6 +810,9 @@ public sealed class StartupSnoozeComTests
 
         public Exception? ReadException { get; set; }
 
+        public Dictionary<string, Exception> ReadExceptions { get; } =
+            new(StringComparer.OrdinalIgnoreCase);
+
         public Func<string, bool, string?, ScheduledTaskComWriteResult>? WriteResultFactory { get; set; }
 
         public int ReadCalls { get; private set; }
@@ -772,6 +822,11 @@ public sealed class StartupSnoozeComTests
         public ScheduledTaskComReadResult ReadXml(string relativeTaskPath)
         {
             ReadCalls++;
+            if (ReadExceptions.TryGetValue(relativeTaskPath, out var failure))
+            {
+                return ScheduledTaskComReadResult.Failed(failure);
+            }
+
             return ReadException is null
                 ? ScheduledTaskComReadResult.Success(_taskXml)
                 : ScheduledTaskComReadResult.Failed(ReadException);
@@ -782,7 +837,6 @@ public sealed class StartupSnoozeComTests
             bool enabled,
             string? expectedIdentity)
         {
-            Assert.Equal(RelativeTaskPath, relativeTaskPath);
             WriteCalls.Add((enabled, expectedIdentity));
             if (WriteResultFactory is not null)
             {

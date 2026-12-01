@@ -699,7 +699,9 @@ public sealed class StartupSnoozeService
             {
                 try
                 {
-                    journal.ExplorerRunPolicies = CaptureExplorerRunPolicies();
+                    journal.ExplorerRunPolicies = CaptureExplorerRunPolicies(
+                    warnings,
+                    blockedStartupItems);
                 }
                 catch (Exception exception) when (exception is SecurityException
                                                       or UnauthorizedAccessException
@@ -786,12 +788,11 @@ public sealed class StartupSnoozeService
                     blockedStartupItems = blockedStartupItems
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
-                    var blockedReason = BuildBlockedReason(blockedStartupItems);
-                    AppLog.Warn(blockedReason);
-                    var blockedRollback = RestoreCore();
-                    return StartupSnoozeResult.Fail(
-                        blockedReason + "。启动项回滚：" + blockedRollback.Message,
-                        warnings.Concat(blockedStartupItems).ToArray());
+                    // 清单里所有项都无法隔离时不再回滚并中止启动：用户启用的是
+                    // 可选能力，不能因为某一项被安全软件保护就完全无法建立会话。
+                    // 未覆盖项交给托盘气泡列出，子会话守卫仍会兜底可解析的程序。
+                    AppLog.Warn("没有可隔离的启动项，以下项将保持运行：" + BuildBlockedReason(blockedStartupItems));
+                    warnings.AddRange(blockedStartupItems);
                 }
 
                 if (requireAbsentSession)
@@ -831,7 +832,9 @@ public sealed class StartupSnoozeService
                 // 误认成上次运行遗留的日志并拒绝继续。
                 _appliedInThisInstance = true;
                 return StartupSnoozeResult.Ok(
-                    "没有需要关停的启动项。",
+                    blockedStartupItems.Count == 0
+                        ? "没有需要关停的启动项。"
+                        : "没有可隔离的启动项，继续连接；未覆盖项见警告。",
                     warnings,
                     NormalizeStartupExecutables(journal),
                     NormalizeManagedStartupExecutables(journal));
@@ -850,7 +853,7 @@ public sealed class StartupSnoozeService
                 ApplyUwpTasks(journal, warnings, blockedStartupItems);
                 if (explorerPolicies)
                 {
-                    ApplyExplorerRunPolicies(journal);
+                    ApplyExplorerRunPolicies(journal, warnings, blockedStartupItems);
                 }
 
                 // Shell 必须最后写入：前面的任务/UWP 开关失败时，登录外壳尚未
@@ -909,16 +912,16 @@ public sealed class StartupSnoozeService
                 .ToList();
             if (blockedStartupItems.Count > 0)
             {
-                // 只要还有一个非例外启动项可能进入子会话，就不能把“部分关停”
-                // 当成隔离成功。继续连接会让单实例程序把主桌面窗口拉出来，
-                // 因此先按日志回滚，再让连接流程失败关闭。
-                var reason = BuildBlockedReason(blockedStartupItems);
-                AppLog.Warn(reason);
-                var rollback = RestoreCore();
-                return StartupSnoozeResult.Fail(
-                    reason + "。启动项回滚：" + rollback.Message,
-                    warnings.Concat(blockedStartupItems).ToArray());
+                // 已完成的隔离不回滚：单项失败不能再拖累其余启动项和本次连接。
+                // 未覆盖项写入警告，由托盘气泡明确列出；子会话守卫仍按
+                // NormalizeStartupExecutables 对未确认关闭的程序兜底。
+                AppLog.Warn("部分启动项未能隔离，继续连接：" + BuildBlockedReason(blockedStartupItems));
+                warnings.AddRange(blockedStartupItems);
             }
+
+            warnings = warnings
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             journal.Warnings = warnings;
             journal.Completed = true;
@@ -947,6 +950,11 @@ public sealed class StartupSnoozeService
                 journal.ExplorerRunPolicies.Count(entry => entry.WriteConfirmed),
                 journal.Tasks.Count(entry => entry.ConfirmedDisabled),
                 journal.Uwp.Count(entry => entry.WrittenState == 0));
+            if (blockedStartupItems.Count > 0)
+            {
+                summary += " 未能隔离 " + blockedStartupItems.Count + " 项，未覆盖项可能仍会运行。";
+            }
+
             AppLog.Info(summary + (warnings.Count == 0 ? string.Empty : "；未能关停：" + string.Join("；", warnings)));
             _appliedInThisInstance = true;
             return StartupSnoozeResult.Ok(
@@ -2913,10 +2921,12 @@ public sealed class StartupSnoozeService
                 task.WriteAttempted = false;
                 if (snapshotQuery.IsUnknown)
                 {
-                    // 查询失败与任务不存在必须区分。把失败当成不存在会跳过
-                    // 关停，让任务继续在分身登录时执行。
-                    throw new InvalidOperationException(
-                        "无法读取或解析计划任务的当前定义：" + task.Relative);
+                    // 查询失败与任务不存在必须区分。无法确认时只跳过这一项，
+                    // 继续处理其余启动项；未确认关闭的任务会被子会话守卫拦截。
+                    warnings.Add(task.Relative + "：无法读取或解析计划任务的当前定义，保持原状");
+                    AppLog.Warn("无法读取计划任务定义，跳过该项并继续：" + task.Relative);
+                    blockedStartupItems.Add(task.Relative + "（无法读取任务定义）");
+                    continue;
                 }
 
                 warnings.Add(task.Relative + "：任务在关停前已不存在，保持原状");
@@ -2936,9 +2946,12 @@ public sealed class StartupSnoozeService
 
             if (snapshotState == TaskEnabledState.Unknown)
             {
-                // 未知状态既不能当成启用去写，也不能当成禁用而跳过；只能阻断。
-                throw new InvalidOperationException(
-                    "计划任务的启用状态无法确定，拒绝在覆盖不完整时继续：" + task.Relative);
+                // 无法确认状态时只跳过这一项，不让它中断其余启动项。
+                task.WriteAttempted = false;
+                warnings.Add(task.Relative + "：计划任务的启用状态无法确定，保持原状");
+                AppLog.Warn("计划任务启用状态未知，跳过该项并继续：" + task.Relative);
+                blockedStartupItems.Add(task.Relative + "（启用状态无法确定）");
+                continue;
             }
 
             if (!ScheduledTaskIdentityMatches(journal, task, snapshotXml))
@@ -2964,8 +2977,11 @@ public sealed class StartupSnoozeService
                     continue;
                 }
 
-                throw new InvalidOperationException(
-                    "无法在关停前复核计划任务定义：" + task.Relative);
+                // 复核失败只跳过这一项，继续处理其余启动项；未确认关闭的任务由守卫兜底。
+                warnings.Add(task.Relative + "：无法在关停前复核计划任务定义，保持原状");
+                AppLog.Warn("无法在关停前复核计划任务定义，跳过该项并继续：" + task.Relative);
+                blockedStartupItems.Add(task.Relative + "（无法复核任务定义）");
+                continue;
             }
 
             var beforeDisableXml = beforeDisableQuery.Xml!;
@@ -2980,8 +2996,11 @@ public sealed class StartupSnoozeService
 
             if (beforeDisableState == TaskEnabledState.Unknown)
             {
-                throw new InvalidOperationException(
-                    "计划任务的启用状态无法确定，拒绝在覆盖不完整时继续：" + task.Relative);
+                task.WriteAttempted = false;
+                warnings.Add(task.Relative + "：计划任务的启用状态无法确定，保持原状");
+                AppLog.Warn("计划任务启用状态未知，跳过该项并继续：" + task.Relative);
+                blockedStartupItems.Add(task.Relative + "（启用状态无法确定）");
+                continue;
             }
 
             if (!ScheduledTaskIdentityMatches(journal, task, beforeDisableXml))
@@ -3425,29 +3444,46 @@ public sealed class StartupSnoozeService
 
     // ===== Explorer Run/RunOnce 策略 =====
 
-    private List<StartupSnoozeExplorerRunPolicyEntry> CaptureExplorerRunPolicies()
+    private List<StartupSnoozeExplorerRunPolicyEntry> CaptureExplorerRunPolicies(
+        List<string> warnings,
+        List<string> blockedStartupItems)
     {
         var entries = new List<StartupSnoozeExplorerRunPolicyEntry>();
         foreach (var target in _policyStore.Targets)
         {
             var canonical = ExplorerRunPolicyTargets.Resolve(target.Hive, target.ValueName);
-            var snapshot = _policyStore.Read(canonical);
-            if (snapshot.ValueExists
-                && (snapshot.Kind != RegistryValueKind.DWord || snapshot.Value is null))
+            try
             {
-                throw new InvalidOperationException(
-                    "Explorer 策略值已存在但不是 REG_DWORD，拒绝覆盖：" + canonical.DisplayPath);
-            }
+                var snapshot = _policyStore.Read(canonical);
+                if (snapshot.ValueExists
+                    && (snapshot.Kind != RegistryValueKind.DWord || snapshot.Value is null))
+                {
+                    throw new InvalidOperationException(
+                        "Explorer 策略值已存在但不是 REG_DWORD，拒绝覆盖：" + canonical.DisplayPath);
+                }
 
-            entries.Add(new StartupSnoozeExplorerRunPolicyEntry
+                entries.Add(new StartupSnoozeExplorerRunPolicyEntry
+                {
+                    Hive = canonical.Hive,
+                    ValueName = canonical.ValueName,
+                    OriginalKeyExists = snapshot.KeyExists,
+                    OriginalExists = snapshot.ValueExists,
+                    OriginalValue = snapshot.Value,
+                    WrittenValue = 1
+                });
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                                                  or SecurityException
+                                                  or UnauthorizedAccessException
+                                                  or IOException)
             {
-                Hive = canonical.Hive,
-                ValueName = canonical.ValueName,
-                OriginalKeyExists = snapshot.KeyExists,
-                OriginalExists = snapshot.ValueExists,
-                OriginalValue = snapshot.Value,
-                WrittenValue = 1
-            });
+                // Explorer 策略必须四个一组写入（恢复日志也按四元组校验）。
+                // 任意一个无法安全采集时整组跳过，但不影响其他类别的启动项隔离。
+                warnings.Add(canonical.DisplayPath + "：" + exception.Message);
+                AppLog.Warn("Explorer 策略无法安全采集，跳过整组策略：" + canonical.DisplayPath, exception);
+                blockedStartupItems.Add(canonical.DisplayPath + "（" + exception.Message + "）");
+                return [];
+            }
         }
 
         ValidateExplorerRunPolicies(entries);
@@ -3458,30 +3494,85 @@ public sealed class StartupSnoozeService
     /// 四个值全部采集并校验后才允许进入写入阶段。日志先记录“准备写入”，
     /// 再写 DWORD 1 并严格回读；任何一步失败都会走统一回滚。
     /// </summary>
-    private void ApplyExplorerRunPolicies(StartupSnoozeJournal journal)
+    private void ApplyExplorerRunPolicies(
+        StartupSnoozeJournal journal,
+        List<string> warnings,
+        List<string> blockedStartupItems)
     {
         foreach (var entry in journal.ExplorerRunPolicies)
         {
             var target = ExplorerRunPolicyTargets.Resolve(entry.Hive, entry.ValueName);
-            EnsureOriginalExplorerRunPolicyBeforeWrite(entry, target, "写入前");
-
-            entry.WriteAttempted = true;
-            entry.WriteConfirmed = false;
-            SaveJournal(journal);
-
-            EnsureOriginalExplorerRunPolicyBeforeWrite(entry, target, "日志落盘后");
-            _policyStore.WriteDisabledPolicy(target);
-            var written = _policyStore.Read(target);
-            if (!written.ValueExists
-                || written.Kind != RegistryValueKind.DWord
-                || written.Value != entry.WrittenValue)
+            try
             {
-                throw new InvalidOperationException(
-                    "写入 Explorer 策略后回读不一致：" + target.DisplayPath);
+                EnsureOriginalExplorerRunPolicyBeforeWrite(entry, target, "写入前");
+
+                entry.WriteAttempted = true;
+                entry.WriteConfirmed = false;
+                SaveJournal(journal);
+
+                EnsureOriginalExplorerRunPolicyBeforeWrite(entry, target, "日志落盘后");
+                _policyStore.WriteDisabledPolicy(target);
+                var written = _policyStore.Read(target);
+                if (!written.ValueExists
+                    || written.Kind != RegistryValueKind.DWord
+                    || written.Value != entry.WrittenValue)
+                {
+                    throw new InvalidOperationException(
+                        "写入 Explorer 策略后回读不一致：" + target.DisplayPath);
+                }
+
+                entry.WriteConfirmed = true;
+                SaveJournal(journal);
+            }
+            catch (Exception exception) when (exception is StartupStateChangedException
+                                                  or InvalidOperationException
+                                                  or IOException
+                                                  or UnauthorizedAccessException
+                                                  or SecurityException)
+            {
+                // Explorer 策略必须四个一组写入并作为一个整体恢复：单条失败时
+                // 把这一组已经写入的值回滚掉，跳过整组，但不影响其他类别。
+                warnings.Add(target.DisplayPath + "：" + exception.Message);
+                AppLog.Warn("Explorer 策略未能完整写入，回滚整组并继续其他启动项：" + target.DisplayPath, exception);
+                blockedStartupItems.Add(target.DisplayPath + "（" + exception.Message + "；整组策略未生效）");
+                RollbackExplorerRunPoliciesForThisRun(journal, warnings);
+                journal.ExplorerRunPolicies.Clear();
+                SaveJournal(journal);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 本次写入失败时把已经确认写入的 Explorer 策略恢复原值，避免留下半组策略。
+    /// </summary>
+    private void RollbackExplorerRunPoliciesForThisRun(
+        StartupSnoozeJournal journal,
+        List<string> warnings)
+    {
+        foreach (var entry in journal.ExplorerRunPolicies)
+        {
+            if (!entry.WriteAttempted && !entry.WriteConfirmed)
+            {
+                continue;
             }
 
-            entry.WriteConfirmed = true;
-            SaveJournal(journal);
+            try
+            {
+                if (!RestoreExplorerRunPolicy(entry))
+                {
+                    warnings.Add("Explorer 策略回滚未完成：" + entry.ValueName);
+                }
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                                                  or InvalidDataException
+                                                  or IOException
+                                                  or UnauthorizedAccessException
+                                                  or SecurityException)
+            {
+                AppLog.Warn("回滚 Explorer 策略失败：" + entry.ValueName, exception);
+                warnings.Add("Explorer 策略回滚失败：" + entry.ValueName + "：" + exception.Message);
+            }
         }
     }
 
