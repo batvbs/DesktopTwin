@@ -707,25 +707,20 @@ public partial class MainWindow : FluentWindow
         _closeRequestInProgress = true;
         try
         {
-            if (!_childSessionService.HasActiveChildSession())
+            var session = _childSessionService.CaptureSession();
+            if (session.SessionId is not null)
             {
-                await ExitApplicationAsync();
-                return;
+                var confirmed = await Dialogs.ConfirmAsync(
+                    Locale.Get("Main.ConfirmClose.Message"),
+                    Locale.Get("Main.ConfirmClose.Title"));
+                if (!confirmed) return;
             }
 
-            var confirmed = await Dialogs.ConfirmAsync(
-                Locale.Get("Main.ConfirmClose.Message"),
-                Locale.Get("Main.ConfirmClose.Title"));
-            if (!confirmed)
-            {
-                return;
-            }
-
-            await ExitImmediatelyAsync();
+            await ExitImmediatelyAsync(session);
         }
         catch (Exception error)
         {
-            AppLog.Error("退出未完成，临时任务清理必须先完成。", error);
+            AppLog.Error("退出未完成。", error);
             await Dialogs.ErrorAsync(error.Message, Locale.Get("Main.Title"));
         }
         finally
@@ -736,7 +731,7 @@ public partial class MainWindow : FluentWindow
 
     private bool _exitRequestInProgress;
 
-    internal async Task ExitImmediatelyAsync()
+    internal async Task ExitImmediatelyAsync(ChildSessionService.SessionSnapshot? session = null)
     {
         if (_exitRequestInProgress) return;
         _exitRequestInProgress = true;
@@ -745,7 +740,7 @@ public partial class MainWindow : FluentWindow
         {
             if (DataContext is MainWindowViewModel viewModel)
                 viewModel.IsSessionClosing = true;
-            await _childSessionService.RequestLogoffForExitAsync();
+            await _childSessionService.RequestLogoffForExitAsync(session);
             await ExitApplicationAsync();
         }
         catch (Exception error)

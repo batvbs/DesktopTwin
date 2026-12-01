@@ -88,11 +88,11 @@ internal sealed class RelativeInputSession : IDisposable
         var handshake = AcceptPeerAsync(path, sessionId, budget.Token);
         try
         {
-            await Task.WhenAny(launchTask, handshake).ConfigureAwait(false);
+            await Task.WhenAny(launchTask, handshake).WaitAsync(budget.Token).ConfigureAwait(false);
             if (launchTask.IsCompleted) await launchTask.ConfigureAwait(false);
-            await handshake.ConfigureAwait(false);
+            await handshake.WaitAsync(budget.Token).ConfigureAwait(false);
             _loop = RunAsync(sessionId);
-            await launchTask.ConfigureAwait(false);
+            await launchTask.WaitAsync(budget.Token).ConfigureAwait(false);
             budget.Token.ThrowIfCancellationRequested();
             if (_loop.IsCompleted) throw new IOException(Failure ?? "Input receiver disconnected during startup.");
             Volatile.Write(ref _ready, 1);
@@ -101,12 +101,17 @@ internal sealed class RelativeInputSession : IDisposable
         catch
         {
             Dispose();
-            try { await handshake.ConfigureAwait(false); }
-            catch (Exception error) { AppLog.Warn("输入接收端握手未完成。", error); }
-            try { await launchTask.ConfigureAwait(false); }
-            catch (Exception error) { AppLog.Warn("输入接收端启动未完成。", error); }
+            _ = ObserveFailureAsync(handshake, "输入接收端握手未完成。");
+            _ = ObserveFailureAsync(launchTask, "输入接收端启动未完成。");
             throw;
         }
+    }
+
+    private static async Task ObserveFailureAsync(Task task, string message)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { AppLog.Warn(message, error); }
     }
 
     private async Task AcceptPeerAsync(string path, uint sessionId, CancellationToken cancellationToken)

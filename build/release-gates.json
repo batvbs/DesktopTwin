@@ -113,6 +113,21 @@
       "DesktopTwin.Tests.EnvironmentCheckTests.ServiceRepairProtectsActiveAndDisconnectedRemoteSessions"
     ]
   },
+  "SAFE003": {
+    "description": "Session confirmation cannot sign out a replacement, an empty-session exit cancels pending starts, and receiver startup cancellation does not wait for a noncooperative launch.",
+    "tests": [
+      "DesktopTwin.Tests.PresentationLifecycleTests.CloseConfirmationDoesNotLogOffAReplacementSession",
+      "DesktopTwin.Tests.SessionLifecycleTests.ConfirmedOperationsRejectAReplacementOrNewSession(exit: True, priorId: 17)",
+      "DesktopTwin.Tests.SessionLifecycleTests.ConfirmedOperationsRejectAReplacementOrNewSession(exit: False, priorId: -1)",
+      "DesktopTwin.Tests.SessionLifecycleTests.ConfirmationDoesNotAuthorizeAReusedSessionId(exit: True)",
+      "DesktopTwin.Tests.SessionLifecycleTests.ConfirmationDoesNotAuthorizeAReusedSessionId(exit: False)",
+      "DesktopTwin.Tests.SessionLifecycleTests.ConfirmationCannotJoinAnotherSessionsPendingLogoff(exit: True)",
+      "DesktopTwin.Tests.SessionLifecycleTests.ExitWithNoSessionCancelsAnyNewStart",
+      "DesktopTwin.Tests.SessionLifecycleTests.DisableChildSessionsRejectsAReplacementOrPendingConnection",
+      "DesktopTwin.Tests.RelativeInputReceiverTests.CancelledBootstrapDoesNotWaitForANoncooperativeLaunch",
+      "DesktopTwin.Tests.RelativeInputReceiverTests.CancellationAfterHandshakeClosesReceiverWithoutWaitingForLaunchReceipt"
+    ]
+  },
   "INPUT002": {
     "description": "Reusable input transport preserves ordered frames, rejects invalid replies and keeps timeout, cancellation and stream ownership bounded.",
     "tests": [

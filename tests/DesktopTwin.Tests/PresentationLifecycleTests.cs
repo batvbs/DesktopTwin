@@ -85,24 +85,32 @@ public sealed class PresentationLifecycleTests
     [Fact]
     public async Task DisconnectedFullscreenDoesNotForceTopmost()
     {
-        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name
-            ?? throw new DirectoryNotFoundException("Missing test configuration directory.");
-        var probe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
-            "DesktopTwin.NativeSmoke", "bin", configuration, "net10.0-windows", "DesktopTwin.NativeSmoke.dll"));
-        Assert.True(File.Exists(probe), "Build the presentation probe with the test project.");
-        var result = await BoundedProcessRunner.RunAsync("dotnet", $"\"{probe}\" --presentation-lifecycle", TimeSpan.FromSeconds(30));
+        var result = await BoundedProcessRunner.RunAsync("dotnet", $"\"{NativeSmokePath()}\" --presentation-lifecycle", TimeSpan.FromSeconds(30));
         Assert.True(result.ExitCode == 0, result.Output ?? "Presentation probe failed or exceeded its deadline.");
     }
 
     [Fact]
     public async Task LauncherShutdownTimesOutWithoutClaimingCleanupCompleted()
     {
+        var result = await BoundedProcessRunner.RunAsync("dotnet", $"\"{NativeSmokePath()}\" --launcher-shutdown", TimeSpan.FromSeconds(15));
+        Assert.True(result.ExitCode == 0, result.Output ?? "Shutdown probe failed or exceeded its deadline.");
+    }
+
+    [Fact]
+    public async Task CloseConfirmationDoesNotLogOffAReplacementSession()
+    {
+        var result = await BoundedProcessRunner.RunAsync("dotnet", $"\"{NativeSmokePath()}\" --close-confirmation", TimeSpan.FromSeconds(30));
+        Assert.True(result.ExitCode == 0, result.Output ?? "Close confirmation probe failed or exceeded its deadline.");
+    }
+
+    private static string NativeSmokePath()
+    {
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name
             ?? throw new DirectoryNotFoundException("Missing test configuration directory.");
-        var probe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
             "DesktopTwin.NativeSmoke", "bin", configuration, "net10.0-windows", "DesktopTwin.NativeSmoke.dll"));
-        var result = await BoundedProcessRunner.RunAsync("dotnet", $"\"{probe}\" --launcher-shutdown", TimeSpan.FromSeconds(15));
-        Assert.True(result.ExitCode == 0, result.Output ?? "Shutdown probe failed or exceeded its deadline.");
+        Assert.True(File.Exists(path), "Build the presentation probe with the test project.");
+        return path;
     }
 
     private static void RunOnSta(Action action)

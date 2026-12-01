@@ -283,7 +283,7 @@ public sealed class SessionLifecycleTests
         using var rig = new SessionTestRig();
         rig.Platform.SessionQueryError = new Win32Exception(5);
         await Assert.ThrowsAsync<Win32Exception>(() => rig.Service.LogoffAndHideAsync());
-        Assert.Throws<Win32Exception>(() => rig.Service.HasActiveChildSession());
+        Assert.Throws<Win32Exception>(() => rig.Service.CaptureSession());
         Assert.Empty(rig.Platform.Logoffs);
         rig.Platform.SessionQueryError = null;
     }
@@ -398,6 +398,92 @@ public sealed class SessionLifecycleTests
         Assert.False(start.IsCompleted);
         rig.View.Client.Login();
         await start;
+    }
+
+    [Theory]
+    [InlineData(true, 17)]
+    [InlineData(false, 17)]
+    [InlineData(true, -1)]
+    [InlineData(false, -1)]
+    public async Task ConfirmedOperationsRejectAReplacementOrNewSession(bool exit, int priorId)
+    {
+        using var rig = new SessionTestRig();
+        uint? confirmed = priorId < 0 ? null : (uint)priorId;
+        var snapshot = new ChildSessionService.SessionSnapshot(confirmed, rig.Service.StartGeneration);
+        rig.Platform.SessionId = 18;
+        var generation = rig.Service.StartGeneration;
+        if (exit)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.RequestLogoffForExitAsync(snapshot));
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.LogoffConfirmedSessionAsync(snapshot));
+        Assert.Empty(rig.Platform.Logoffs);
+        Assert.Equal(generation, rig.Service.StartGeneration);
+        rig.Platform.SessionId = null;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmationCannotJoinAnotherSessionsPendingLogoff(bool exit)
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 17;
+        var native = new TaskCompletionSource<uint?>();
+        rig.Platform.LogoffRequest = native.Task;
+        var first = rig.Service.LogoffAndHideAsync(17);
+        rig.Platform.SessionId = 18;
+        var snapshot = rig.Service.CaptureSession();
+        if (exit)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.RequestLogoffForExitAsync(snapshot));
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.LogoffConfirmedSessionAsync(snapshot));
+        native.SetResult(17);
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new uint[] { 17 }, rig.Platform.Logoffs);
+        rig.Platform.SessionId = null;
+    }
+
+    [Fact]
+    public async Task ExitWithNoSessionCancelsAnyNewStart()
+    {
+        using var rig = new SessionTestRig();
+        await rig.Service.RequestLogoffForExitAsync(rig.Service.CaptureSession());
+        await rig.Service.StartAsync();
+        Assert.Empty(rig.View.Client.Connections);
+    }
+
+    [Fact]
+    public async Task DisableChildSessionsRejectsAReplacementOrPendingConnection()
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 18;
+        Assert.Throws<InvalidOperationException>(rig.Service.DisableChildSessionsFeature);
+        rig.Platform.SessionId = null;
+        var start = rig.Service.StartAsync();
+        Assert.Throws<InvalidOperationException>(rig.Service.DisableChildSessionsFeature);
+        Assert.Equal(0, rig.Platform.DisableCalls);
+        await rig.Service.LogoffAndHideAsync();
+        await start;
+        rig.Service.DisableChildSessionsFeature();
+        Assert.Equal(1, rig.Platform.DisableCalls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmationDoesNotAuthorizeAReusedSessionId(bool exit)
+    {
+        using var rig = new SessionTestRig();
+        rig.Platform.SessionId = 17;
+        var snapshot = rig.Service.CaptureSession();
+        await rig.Service.LogoffAndHideAsync();
+        rig.Platform.SessionId = 17;
+        if (exit)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.RequestLogoffForExitAsync(snapshot));
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Service.LogoffConfirmedSessionAsync(snapshot));
+        Assert.Single(rig.Platform.Logoffs);
+        rig.Platform.SessionId = null;
     }
 
     [Fact]
