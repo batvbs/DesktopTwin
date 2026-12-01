@@ -1091,6 +1091,13 @@ internal sealed class StartupGuardService : IDisposable
 
             foreach (var interception in interceptions)
             {
+                // 等待前一个目标退出期间可能已被 Dispose 取消；每轮实际终止前复核，
+                // 避免取消后仍结束后续进程。
+                if (_cancellation.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 var process = interception.Process;
                 try
                 {

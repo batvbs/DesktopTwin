@@ -205,6 +205,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             return;
         }
 
+        // 新一次连接尝试开始：先清掉上一次的失败标记和诊断，否则本次在
+        // 配置/末次预检阶段失败时会被当成重复报告直接丢弃。
+        _connectionFailureReported = false;
+        _lastConnectionDiagnostic = null;
+        _disconnectRequested = false;
+
         ChildSessionNativeMethods.ClearRdpInputWindowCache(Handle);
         var client = GetRequiredOcx();
         var width = Math.Clamp(desktopSize.Width, 200, 8192);

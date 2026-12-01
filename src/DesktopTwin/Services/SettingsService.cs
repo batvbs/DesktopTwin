@@ -194,6 +194,20 @@ public sealed class SettingsService : IDisposable
             changed = true;
         }
 
+        // 非空引用注解不会阻止 JSON 把集合显式写成 null；补齐后再进入
+        // 版本判断，避免 Targets.Count / RecentTargets.Clear 直接 NRE。
+        if (settings.Launch.Targets is null)
+        {
+            settings.Launch.Targets = [];
+            changed = true;
+        }
+
+        if (settings.Launch.RecentTargets is null)
+        {
+            settings.Launch.RecentTargets = [];
+            changed = true;
+        }
+
         if (settings.SettingsVersion >= AppSettings.CurrentVersion)
         {
             return changed;

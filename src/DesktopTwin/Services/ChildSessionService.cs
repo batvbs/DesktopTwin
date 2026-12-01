@@ -2351,7 +2351,7 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     private bool IsConnectionAttemptInProgress()
     {
-        return ConnectedState == 2
+        return (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
                || _connectionAttemptCompletionSource is { Task.IsCompleted: false }
                || _pendingRdpSettingChanges != RdpSettingChange.None;
     }
@@ -2380,7 +2380,8 @@ public sealed class ChildSessionService : IDisposable
             // 放在状态轮询里而不是每个连接入口各写一遍，重连、重试、设置变更全覆盖。
             // 重试这一轮例外：它的意义就是让用户重新输一次，自动填会把同一份（很可能
             // 已经失效的）密码再提交一遍，白白多一次失败登录。
-            if (ConnectedState == 2
+            // 必须读控件的实时状态：上面丢弃过期快照后，缓存字段可能还停在 2。
+            if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
                 && _autoLogin is { IsEnabled: true }
                 && !_suppressCredentialDialogFill)
             {
@@ -3080,6 +3081,9 @@ public sealed class ChildSessionService : IDisposable
         // 只有发起这次登录的连接尝试才能提交成功；下面的桌面验证要等十几秒，
         // 期间可能已经超时并开始了新一轮，不能把成功写到新一轮的完成源上。
         var attemptCompletion = _connectionAttemptCompletionSource;
+        bool IsCurrentAttempt() =>
+            ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion)
+            && ReferenceEquals(rdpHost, _desktopWindow?.RdpHost);
 
         // 登录已经完成，再盯着凭据弹窗只会误填下一个（比如用户手动打开的安全对话框）。
         _autoLogin?.StopWatching();
@@ -3094,6 +3098,12 @@ public sealed class ChildSessionService : IDisposable
         var inputResult = rdpHost.SetInputBlocked(watchMode);
         if (watchMode && inputResult != RdpInputWindowApplyResult.Applied)
         {
+            if (!IsCurrentAttempt())
+            {
+                AppLog.Info("忽略已被后续启动取代的登录验证失败事件。");
+                return;
+            }
+
             var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
             _ = AbortForIsolationFailureAsync(
                 sessionId,
@@ -3110,6 +3120,12 @@ public sealed class ChildSessionService : IDisposable
             var gate = await WaitForShellGateAsync();
             if (!gate.Confirmed)
             {
+                if (!IsCurrentAttempt())
+                {
+                    AppLog.Info("忽略已被后续启动取代的替代外壳验证失败。");
+                    return;
+                }
+
                 var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
                 _ = AbortForIsolationFailureAsync(
                     sessionId,
@@ -3127,6 +3143,12 @@ public sealed class ChildSessionService : IDisposable
             var explorer = await WaitForExplorerAsync();
             if (!explorer.Confirmed)
             {
+                if (!IsCurrentAttempt())
+                {
+                    AppLog.Info("忽略已被后续启动取代的可见桌面验证失败。");
+                    return;
+                }
+
                 var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
                 _ = AbortForIsolationFailureAsync(
                     sessionId,
@@ -3158,6 +3180,15 @@ public sealed class ChildSessionService : IDisposable
         // 登录成功之后一切照旧：下一次连接该自动填还是自动填。
         _suppressCredentialDialogFill = false;
         ChildSessionEnvironmentCheck.ClearConnectionFailure();
+
+        // 如果 MCP 是在连接过程中（状态 0/2）开启的，连接建立时按旧设置放开了
+        // 剪贴板重定向。这里补一次隔离，避免 MCP 剪贴板工具桥接主桌面。
+        if (_settings.Current.Mcp.Enabled
+            && _desktopWindow?.RdpHost.ClipboardIsolationApplied != true
+            && !TryStopRdpClipForClipboardIsolation(out var clipboardIsolationError))
+        {
+            AppLog.Warn("MCP 剪贴板隔离未完成：" + clipboardIsolationError);
+        }
 
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);

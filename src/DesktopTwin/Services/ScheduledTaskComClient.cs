@@ -137,7 +137,17 @@ internal sealed class ScheduledTaskComClient : IScheduledTaskComClient
             EnsureOwnerThread();
             var path = NormalizeTaskPath(relativeTaskPath);
             var rootFolder = EnsureRootFolder();
-            task = ((dynamic)rootFolder).GetTask(path);
+            try
+            {
+                task = ((dynamic)rootFolder).GetTask(path);
+            }
+            catch (Exception exception) when (IsTaskNotFound(exception))
+            {
+                // 只有 GetTask 明确报告缺失才映射为 NotFound；XML/属性等后续
+                // 步骤的同类异常必须按失败处理，不能进入缺失回退路径。
+                return ScheduledTaskComReadResult.NotFound(exception);
+            }
+
             if (task is null)
             {
                 return ScheduledTaskComReadResult.NotFound();
@@ -148,10 +158,6 @@ internal sealed class ScheduledTaskComClient : IScheduledTaskComClient
                 ? ScheduledTaskComReadResult.Failed(
                     new InvalidOperationException("Task Scheduler 返回了空 XML"))
                 : ScheduledTaskComReadResult.Success(xml);
-        }
-        catch (Exception exception) when (IsTaskNotFound(exception))
-        {
-            return ScheduledTaskComReadResult.NotFound(exception);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException
                                               and not StackOverflowException)
@@ -181,7 +187,15 @@ internal sealed class ScheduledTaskComClient : IScheduledTaskComClient
 
             var path = NormalizeTaskPath(relativeTaskPath);
             var rootFolder = EnsureRootFolder();
-            task = ((dynamic)rootFolder).GetTask(path);
+            try
+            {
+                task = ((dynamic)rootFolder).GetTask(path);
+            }
+            catch (Exception exception) when (IsTaskNotFound(exception))
+            {
+                return ScheduledTaskComWriteResult.NotFound(exception);
+            }
+
             if (task is null)
             {
                 return ScheduledTaskComWriteResult.NotFound();
@@ -222,7 +236,15 @@ internal sealed class ScheduledTaskComClient : IScheduledTaskComClient
             // 这不是为了掩盖传播延迟：同一连接、紧邻写入的独立任务对象必须已经
             // 反映目标状态；否则仍按 ReadBackFailed 失败关闭。
             ReleaseComObject(task);
-            task = ((dynamic)rootFolder).GetTask(path);
+            try
+            {
+                task = ((dynamic)rootFolder).GetTask(path);
+            }
+            catch (Exception exception) when (IsTaskNotFound(exception))
+            {
+                return ScheduledTaskComWriteResult.NotFound(exception);
+            }
+
             if (task is null)
             {
                 return ScheduledTaskComWriteResult.NotFound();
@@ -257,10 +279,6 @@ internal sealed class ScheduledTaskComClient : IScheduledTaskComClient
             }
 
             return ScheduledTaskComWriteResult.Success();
-        }
-        catch (Exception exception) when (IsTaskNotFound(exception))
-        {
-            return ScheduledTaskComWriteResult.NotFound(exception);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException
                                               and not StackOverflowException)
