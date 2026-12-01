@@ -188,6 +188,12 @@ public sealed class SettingsService : IDisposable
             changed = true;
         }
 
+        if (settings.Launch is null)
+        {
+            settings.Launch = new LaunchSettings();
+            changed = true;
+        }
+
         if (settings.SettingsVersion >= AppSettings.CurrentVersion)
         {
             return changed;
@@ -205,6 +211,30 @@ public sealed class SettingsService : IDisposable
         if (settings.SettingsVersion < 2)
         {
             settings.Session.StartupAppsEnabled = true;
+        }
+
+        // v3：单目标启动设置迁移为多目标列表；旧字段清空，避免两套数据并存。
+        if (settings.SettingsVersion < 3)
+        {
+            var launch = settings.Launch;
+            if (launch.Targets.Count == 0 && !string.IsNullOrWhiteSpace(launch.TargetPath))
+            {
+                launch.Targets.Add(new LaunchTarget
+                {
+                    Path = launch.TargetPath!,
+                    Arguments = launch.TargetArguments,
+                    RunAsAdministrator = launch.RunAsAdministrator,
+                    LaunchOnConnect = launch.AutoLaunchOnConnect,
+                    ElevatedLaunchConsent = launch.ElevatedAutoLaunchConsent
+                });
+            }
+
+            launch.TargetPath = null;
+            launch.TargetArguments = string.Empty;
+            launch.AutoLaunchOnConnect = false;
+            launch.RunAsAdministrator = false;
+            launch.ElevatedAutoLaunchConsent = null;
+            launch.RecentTargets.Clear();
         }
 
         settings.SettingsVersion = AppSettings.CurrentVersion;

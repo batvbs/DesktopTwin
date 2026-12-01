@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,6 +36,7 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly DispatcherTimer _notificationTimer;
     private readonly UuViewSwitchService _uuViewSwitchService;
     private readonly UuViewLockService _uuViewLockService;
+    private LaunchManagerWindow? _launchManagerWindow;
     private readonly SessionAgentService _sessionAgent;
     private readonly McpEnablementCoordinator _mcpEnablementCoordinator;
     private readonly object _sessionAgentSyncGate = new();
@@ -123,15 +126,6 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _isAudioMuted;
 
     [ObservableProperty]
-    private string _targetProgramText = Locale.Get("Menu.TargetProgram.None");
-
-    [ObservableProperty]
-    private bool _autoLaunchOnConnect = true;
-
-    [ObservableProperty]
-    private bool _runAsAdministrator;
-
-    [ObservableProperty]
     private bool _isNotificationOpen;
 
     [ObservableProperty]
@@ -194,10 +188,12 @@ public partial class MainWindowViewModel : ObservableObject
         _sendSystemShortcutsToRemote = childSessionService.SendSystemShortcutsToRemote;
         _isAudioMuted = childSessionService.AudioMuted;
         _isWatchModeEnabled = childSessionService.WatchModeEnabled;
-        _autoLaunchOnConnect = settings.Current.Launch.AutoLaunchOnConnect;
-        _runAsAdministrator = settings.Current.Launch.RunAsAdministrator;
-        _targetProgramText = BuildTargetProgramText(settings.Current.Launch.TargetPath);
         _isSmallWindowMode = settings.Current.Window.SmallWindowMode;
+
+        foreach (var target in settings.Current.Launch.Targets)
+        {
+            LaunchTargets.Add(new LaunchTargetItem(target, OnLaunchTargetsChanged));
+        }
 
         _uuViewSwitchService = new UuViewSwitchService(childSessionService);
         _uuViewLockService = new UuViewLockService(_uuViewSwitchService, Dispatcher.CurrentDispatcher);
@@ -476,117 +472,112 @@ public partial class MainWindowViewModel : ObservableObject
         _settings.SaveSoon();
     }
 
-    partial void OnAutoLaunchOnConnectChanged(bool value)
+    /// <summary>分身内启动目标列表（菜单与启动管理共用）。</summary>
+    public ObservableCollection<LaunchTargetItem> LaunchTargets { get; } = [];
+
+    /// <summary>是否已配置任何目标程序。</summary>
+    public bool HasLaunchTargets => LaunchTargets.Count > 0;
+
+    private void OnLaunchTargetsChanged()
     {
-        _settings.Current.Launch.AutoLaunchOnConnect = value;
         _settings.SaveSoon();
-
-        // 打开自动启动时如果已经开着「管理员权限」，要补一次明确授权
-        // （用户可能是先勾了提权、再勾自动启动）。
-        if (value && _settings.Current.Launch.RunAsAdministrator)
-        {
-            _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: true);
-        }
-    }
-
-    partial void OnRunAsAdministratorChanged(bool value)
-    {
-        _settings.Current.Launch.RunAsAdministrator = value;
-        _settings.SaveSoon();
-
-        // 「自动启动 + 提权」= 每次连上分身都会以管理员权限跑这个程序。
-        // 这是一条需要用户明确点头的路径，所以在这里要一次确认，
-        // 确认结果与目标程序绑定后存下来，后面就不再拦。
-        if (value && _settings.Current.Launch.AutoLaunchOnConnect)
-        {
-            _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: false);
-        }
-        else if (!value)
-        {
-            // 关掉提权就不需要这份授权了，顺手清掉，避免以后误用。
-            _settings.Current.Launch.ElevatedAutoLaunchConsent = null;
-            _settings.SaveSoon();
-        }
+        OnPropertyChanged(nameof(HasLaunchTargets));
     }
 
     /// <summary>
     /// 为「自动启动 + 管理员权限」取得一次性授权。
     ///
-    /// 授权与当前目标程序的路径、参数绑定：之后换了目标程序就要重新确认。
-    /// 没选过目标程序时先不弹（等选了目标再说），避免弹一个没有对象的确认框。
+    /// 授权与目标程序的路径、参数绑定：之后改了目标就要重新确认。
     /// </summary>
-    /// <param name="revertAutoLaunch">用户拒绝时，是否把「自动启动」开关退回关闭。</param>
-    /// <param name="launchImmediately">授权成功后立刻启动一次（用于「连接时被跳过」的补救）。</param>
-    private async Task EnsureElevatedAutoLaunchConsentAsync(
-        bool revertAutoLaunch,
-        bool launchImmediately = false)
+    /// <returns>已授权（或不需要授权）时返回 true；用户拒绝返回 false。</returns>
+    private async Task<bool> EnsureElevatedLaunchConsentAsync(LaunchTargetItem item)
     {
-        var launch = _settings.Current.Launch;
-        if (string.IsNullOrWhiteSpace(launch.TargetPath))
+        if (!item.RunAsAdministrator || !item.LaunchOnConnect)
         {
-            ShowNotification(
-                Locale.Get("Startup.NeedTarget.Title"),
-                Locale.Get("Startup.NeedTarget.Message"),
-                InfoBarSeverity.Informational);
-            return;
+            return true;
         }
 
         if (ElevatedLaunchConsent.IsValid(
-                launch.ElevatedAutoLaunchConsent,
-                launch.TargetPath,
-                launch.TargetArguments))
+                item.Model.ElevatedLaunchConsent,
+                item.Path,
+                item.Arguments))
         {
-            return;
+            return true;
         }
 
         var confirmed = await Dialogs.ConfirmAsync(
             Locale.Format(
                 "Startup.ElevatedConfirm.Message",
-                launch.TargetPath,
-                string.IsNullOrWhiteSpace(launch.TargetArguments)
+                item.Path,
+                string.IsNullOrWhiteSpace(item.Arguments)
                     ? string.Empty
-                    : Locale.Format("Startup.ElevatedConfirm.Arguments", launch.TargetArguments)),
+                    : Locale.Format("Startup.ElevatedConfirm.Arguments", item.Arguments)),
             Locale.Get("Startup.ElevatedConfirm.Title"));
 
         if (!confirmed)
         {
-            if (revertAutoLaunch)
-            {
-                AutoLaunchOnConnect = false;
-            }
-            else
-            {
-                RunAsAdministrator = false;
-            }
-
-            return;
+            return false;
         }
 
-        launch.ElevatedAutoLaunchConsent = ElevatedLaunchConsent.Issue(
-            launch.TargetPath,
-            launch.TargetArguments);
-        _settings.SaveSoon();
-        AppLog.Info($"已授权「自动以管理员权限启动」：{launch.TargetPath}");
+        item.Model.ElevatedLaunchConsent = ElevatedLaunchConsent.Issue(
+            item.Path,
+            item.Arguments);
+        OnLaunchTargetsChanged();
+        AppLog.Info($"已授权「自动以管理员权限启动」：{item.Path}");
+        return true;
+    }
 
-        if (launchImmediately)
+    /// <summary>启动管理窗口：确认「管理员 + 自动启动」授权。</summary>
+    internal Task<bool> ConfirmTargetLaunchOptionsAsync(LaunchTargetItem item) =>
+        EnsureElevatedLaunchConsentAsync(item);
+
+    /// <summary>启动管理窗口：只读预览将禁用的启动项。</summary>
+    internal Task<StartupIsolationPreview> LoadStartupIsolationPreviewAsync(
+        CancellationToken cancellationToken = default) =>
+        _childSessionService.PreviewStartupIsolationAsync(cancellationToken);
+
+    /// <summary>启动管理窗口：删除一条目标程序。</summary>
+    internal void RemoveLaunchTarget(LaunchTargetItem item)
+    {
+        if (LaunchTargets.Remove(item))
         {
-            // 这次连接时因为没授权被跳过了：现在补上，立刻启动一次，
-            // 用户不必再去菜单里点「立即在分身中启动」。
-            try
-            {
-                await _childSessionService.LaunchTargetAsync();
-            }
-            catch (Exception exception) when (exception is InvalidOperationException
-                                                  or System.ComponentModel.Win32Exception
-                                                  or ObjectDisposedException)
-            {
-                AppLog.Warn("授权后立刻启动目标程序失败。", exception);
-                ShowNotification(
-                    Locale.Get("Startup.LaunchFailed.Title"),
-                    Locale.Format("Startup.LaunchFailed.Message", exception.GetBaseException().Message),
-                    InfoBarSeverity.Warning);
-            }
+            _settings.Current.Launch.Targets.Remove(item.Model);
+            OnLaunchTargetsChanged();
         }
+    }
+
+    /// <summary>
+    /// 添加一条要在此分身内启动的程序。重复路径会被拒绝。
+    /// </summary>
+    internal async Task<bool> AddLaunchTargetAsync(string path, bool runAsAdministrator)
+    {
+        if (LaunchTargets.Any(item =>
+                string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase)))
+        {
+            ShowNotification(
+                Locale.Get("LaunchManager.Duplicate.Title"),
+                Locale.Get("LaunchManager.Duplicate.Message"),
+                InfoBarSeverity.Informational);
+            return false;
+        }
+
+        var target = new LaunchTarget
+        {
+            Path = path,
+            RunAsAdministrator = runAsAdministrator,
+            LaunchOnConnect = true
+        };
+        var item = new LaunchTargetItem(target, OnLaunchTargetsChanged);
+        LaunchTargets.Add(item);
+        _settings.Current.Launch.Targets.Add(target);
+        OnLaunchTargetsChanged();
+
+        if (target.RunAsAdministrator && !await EnsureElevatedLaunchConsentAsync(item))
+        {
+            item.RunAsAdministrator = false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -728,54 +719,46 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 选择要在分身中启动的程序。选择后立即保存，下次连接时自动启动。
+    /// 选择要在分身中运行的程序；对话框左下角可选择是否以管理员权限启动。
     /// </summary>
     [RelayCommand]
-    private void SelectTargetProgram()
+    private async Task SelectTargetProgramAsync()
     {
-        var fileDialog = new OpenFileDialog
-        {
-            Title = Locale.Get("Dialog.SelectProgram.Title"),
-            Filter = Locale.Get("Dialog.SelectProgram.Filter"),
-            CheckFileExists = true,
-            CheckPathExists = true,
-            DereferenceLinks = true,
-            Multiselect = false
-        };
-
-        if (fileDialog.ShowDialog() != true)
+        var selection = await SelectProgramDialog.ShowAsync(
+            Application.Current?.MainWindow,
+            initialPath: null,
+            initialRunAsAdministrator: false);
+        if (selection is not { } picked)
         {
             return;
         }
 
-        var path = Path.GetFullPath(fileDialog.FileName);
-        var launch = _settings.Current.Launch;
-        launch.TargetPath = path;
-
-        // 最近使用列表去重后置顶，最多保留 8 条。
-        launch.RecentTargets.RemoveAll(item =>
-            string.Equals(item, path, StringComparison.OrdinalIgnoreCase));
-        launch.RecentTargets.Insert(0, path);
-        if (launch.RecentTargets.Count > 8)
+        if (!await AddLaunchTargetAsync(picked.Path, picked.RunAsAdministrator))
         {
-            launch.RecentTargets.RemoveRange(8, launch.RecentTargets.Count - 8);
+            return;
         }
 
-        _settings.SaveSoon();
-        TargetProgramText = BuildTargetProgramText(path);
         ShowNotification(
-                Locale.Get("Notify.TargetSelected.Title"),
-                Locale.Format("Notify.TargetSelected.Message", Path.GetFileName(path)),
+            Locale.Get("Notify.TargetSelected.Title"),
+            Locale.Format("Notify.TargetSelected.Message", Path.GetFileName(picked.Path)),
             InfoBarSeverity.Success);
+    }
 
-        // 换了目标程序，之前那份「自动以管理员权限启动」的授权就作废了
-        // （它是和路径绑定的），这里重新确认一次；不确认就退化成「跳过并提示」。
-        if (launch.RunAsAdministrator && launch.AutoLaunchOnConnect)
+    /// <summary>
+    /// 打开「启动管理」。
+    /// </summary>
+    [RelayCommand]
+    private void OpenLaunchManager()
+    {
+        if (_launchManagerWindow is { IsVisible: true } existing)
         {
-            launch.ElevatedAutoLaunchConsent = null;
-            _settings.SaveSoon();
-            _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: false);
+            existing.Activate();
+            return;
         }
+
+        _launchManagerWindow = LaunchManagerWindow.Create(this);
+        _launchManagerWindow.Closed += (_, _) => _launchManagerWindow = null;
+        Dialogs.Show(_launchManagerWindow);
     }
 
     /// <summary>
@@ -809,48 +792,34 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 在分身中立即启动当前目标程序。
+    /// 在分身中立即启动一条已配置的目标程序。
     /// </summary>
     [RelayCommand]
-    private async Task LaunchTargetAsync()
+    private async Task LaunchConfiguredTargetAsync(LaunchTargetItem? item)
     {
-        var launch = _settings.Current.Launch;
-        if (launch.RunAsAdministrator && !string.IsNullOrWhiteSpace(launch.TargetPath))
+        if (item is null || string.IsNullOrWhiteSpace(item.Path))
+        {
+            return;
+        }
+
+        if (item.RunAsAdministrator)
         {
             // 提权启动等于在本机管理员上下文里执行这个文件，必须让用户看清目标再确认一次。
             var confirmed = await Dialogs.ConfirmAsync(
-            Locale.Format(
-                "Startup.ElevatedLaunch.Message",
-                launch.TargetPath,
-                string.IsNullOrWhiteSpace(launch.TargetArguments)
-                    ? string.Empty
-                    : Locale.Format("Startup.ElevatedConfirm.Arguments", launch.TargetArguments)),
-            Locale.Get("Startup.ElevatedLaunch.Title"));
+                Locale.Format(
+                    "Startup.ElevatedLaunch.Message",
+                    item.Path,
+                    string.IsNullOrWhiteSpace(item.Arguments)
+                        ? string.Empty
+                        : Locale.Format("Startup.ElevatedConfirm.Arguments", item.Arguments)),
+                Locale.Get("Startup.ElevatedLaunch.Title"));
             if (!confirmed)
             {
                 return;
             }
         }
 
-        await ExecuteAsync(_childSessionService.LaunchTargetAsync);
-    }
-
-    /// <summary>
-    /// 切换「连接成功后自动启动目标程序」。
-    /// </summary>
-    [RelayCommand]
-    private void ToggleAutoLaunch()
-    {
-        AutoLaunchOnConnect = !AutoLaunchOnConnect;
-    }
-
-    /// <summary>
-    /// 切换「以管理员权限启动目标程序」。
-    /// </summary>
-    [RelayCommand]
-    private void ToggleRunAsAdministrator()
-    {
-        RunAsAdministrator = !RunAsAdministrator;
+        await ExecuteAsync(() => _childSessionService.LaunchTargetAsync(item.Model));
     }
 
     /// <summary>
@@ -2547,33 +2516,17 @@ public partial class MainWindowViewModel : ObservableObject
             }));
     }
 
-    private void OnAutoLaunchSkipped(object? sender, EventArgs e)
+    private void OnAutoLaunchSkipped(object? sender, string message)
     {
         _ = Application.Current.Dispatcher.BeginInvoke(
             DispatcherPriority.Normal,
             new Action(() =>
             {
-                var launch = _settings.Current.Launch;
-
-                // 用户其实早就把两个开关都勾上了（比如从旧版本带过来的设置），
-                // 但「确认一次」这个动作没发生过——这里当场问，别让它一直跳过。
-                if (launch.RunAsAdministrator
-                    && launch.AutoLaunchOnConnect
-                    && !string.IsNullOrWhiteSpace(launch.TargetPath)
-                    && !ElevatedLaunchConsent.IsValid(
-                        launch.ElevatedAutoLaunchConsent,
-                        launch.TargetPath,
-                        launch.TargetArguments))
-                {
-                    _ = EnsureElevatedAutoLaunchConsentAsync(
-                        revertAutoLaunch: false,
-                        launchImmediately: true);
-                    return;
-                }
-
                 ShowNotification(
-                Locale.Get("Startup.AutoLaunchSkipped.Title"),
-                Locale.Get("Startup.AutoLaunchSkipped.Message"),
+                    Locale.Get("Startup.AutoLaunchSkipped.Title"),
+                    string.IsNullOrWhiteSpace(message)
+                        ? Locale.Get("Startup.AutoLaunchSkipped.Message")
+                        : message,
                     InfoBarSeverity.Warning,
                     TimeSpan.FromSeconds(12));
             }));
@@ -2698,13 +2651,6 @@ public partial class MainWindowViewModel : ObservableObject
                 ? Locale.Get("Main.Session.None")
                 : Locale.Format("Main.Session.Number", childSessionId.Value);
         ConnectionStatusToolTip = _childSessionService.StatusText;
-    }
-
-    private static string BuildTargetProgramText(string? path)
-    {
-        return string.IsNullOrWhiteSpace(path)
-            ? Locale.Get("Menu.TargetProgram.None")
-            : Path.GetFileName(path);
     }
 
     private static void ShowError(Exception exception)

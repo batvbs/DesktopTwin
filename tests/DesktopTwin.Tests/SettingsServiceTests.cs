@@ -30,10 +30,7 @@ public sealed class SettingsServiceTests : IDisposable
         // 显示比例默认 1:1（文字最清晰的一档）；自适应缩放需要用户主动选
         Assert.False(settings.Session.SmartSizing);
         Assert.True(settings.Session.KeepAspectRatio);
-        Assert.True(settings.Launch.AutoLaunchOnConnect);
-
-        // 提权默认关闭：减少与反作弊、账号安全机制的冲突
-        Assert.False(settings.Launch.RunAsAdministrator);
+        Assert.Empty(settings.Launch.Targets);
 
         // 首次运行提示默认未确认
         Assert.False(settings.ChildSessionNoticeAccepted);
@@ -59,6 +56,35 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void 旧单目标设置迁移为启动列表()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 2,
+              "Launch": {
+                "TargetPath": "C:\\Games\\game.exe",
+                "TargetArguments": "--windowed",
+                "RunAsAdministrator": true,
+                "AutoLaunchOnConnect": true,
+                "ElevatedAutoLaunchConsent": "consent"
+              }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        var target = Assert.Single(service.Current.Launch.Targets);
+        Assert.Equal(@"C:\Games\game.exe", target.Path);
+        Assert.Equal("--windowed", target.Arguments);
+        Assert.True(target.RunAsAdministrator);
+        Assert.True(target.LaunchOnConnect);
+        Assert.Equal("consent", target.ElevatedLaunchConsent);
+        Assert.Null(service.Current.Launch.TargetPath);
+    }
+
+    [Fact]
     public void 写入后能被新实例读回()
     {
         using (var writer = new SettingsService(_directory))
@@ -66,8 +92,13 @@ public sealed class SettingsServiceTests : IDisposable
             writer.Current.Session.DesktopWidth = 2560;
             writer.Current.Session.DesktopHeight = 1440;
             writer.Current.Session.AudioMuted = true;
-            writer.Current.Launch.TargetPath = @"C:\Games\game.exe";
-            writer.Current.Launch.RunAsAdministrator = true;
+            writer.Current.Launch.Targets.Add(new LaunchTarget
+            {
+                Path = @"C:\Games\game.exe",
+                Arguments = "--windowed",
+                RunAsAdministrator = true,
+                LaunchOnConnect = false
+            });
             writer.Current.ChildSessionNoticeAccepted = true;
             writer.Current.Window.FullscreenBarPinned = true;
             writer.Current.Mcp.Enabled = true;
@@ -83,8 +114,11 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal(2560, reader.Current.Session.DesktopWidth);
         Assert.Equal(1440, reader.Current.Session.DesktopHeight);
         Assert.True(reader.Current.Session.AudioMuted);
-        Assert.Equal(@"C:\Games\game.exe", reader.Current.Launch.TargetPath);
-        Assert.True(reader.Current.Launch.RunAsAdministrator);
+        var target = Assert.Single(reader.Current.Launch.Targets);
+        Assert.Equal(@"C:\Games\game.exe", target.Path);
+        Assert.Equal("--windowed", target.Arguments);
+        Assert.True(target.RunAsAdministrator);
+        Assert.False(target.LaunchOnConnect);
         Assert.True(reader.Current.ChildSessionNoticeAccepted);
         Assert.True(reader.Current.Mcp.Enabled);
         Assert.Equal(41000, reader.Current.Mcp.Port);

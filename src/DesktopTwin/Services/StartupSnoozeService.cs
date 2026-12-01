@@ -8,6 +8,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using DesktopTwin.Interop;
 using Microsoft.Win32;
 
@@ -61,6 +62,22 @@ public sealed record StartupSnoozeResult(
             Array.Empty<string>(),
             Array.Empty<string>());
 }
+
+/// <summary>启动项隔离预览里的一项。</summary>
+/// <param name="Category">来源分类（注册表启动项/启动文件夹/计划任务/商店应用）。</param>
+/// <param name="Name">显示名称。</param>
+/// <param name="Detail">命令行、可执行文件或包名等补充信息。</param>
+internal sealed record StartupIsolationPreviewItem(
+    string Category,
+    string Name,
+    string Detail);
+
+/// <summary>启动项隔离预览；只读枚举，不修改任何系统状态。</summary>
+/// <param name="Items">连接后将禁用的启动项。</param>
+/// <param name="Warnings">枚举失败的类别或项目。</param>
+internal sealed record StartupIsolationPreview(
+    IReadOnlyList<StartupIsolationPreviewItem> Items,
+    IReadOnlyList<string> Warnings);
 
 /// <summary>
 /// 启动项隔离策略。旧模式保留用于读取和恢复旧日志；正常连接使用
@@ -262,6 +279,102 @@ public sealed class StartupSnoozeService
     /// 上次退出时没来得及恢复（日志还在）——下次启动必须先恢复再连分身。
     /// </summary>
     public bool HasPendingJournal => IsSnoozed;
+
+    /// <summary>
+    /// 只读枚举「阻止在分身内启动」将会禁用的启动项，供启动管理界面预览。
+    /// 不写日志、不改注册表、不创建计划任务；枚举计划任务可能出现读不到的情况，
+    /// 失败只记录到 Warnings，不影响调用方继续显示其他类别。
+    /// </summary>
+    internal Task<StartupIsolationPreview> PreviewIsolationAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.Run(
+            () =>
+            {
+                lock (_gate)
+                {
+                    try
+                    {
+                        return BuildIsolationPreview();
+                    }
+                    finally
+                    {
+                        // 计划任务 COM 客户端是线程内对象：预览跑在线程池线程上，
+                        // 用完必须在这个线程释放，不能让后续隔离流程跨线程复用。
+                        ReleaseScheduledTaskComClient();
+                    }
+                }
+            },
+            cancellationToken);
+
+    private StartupIsolationPreview BuildIsolationPreview()
+    {
+        var items = new List<StartupIsolationPreviewItem>();
+        var warnings = new List<string>();
+
+        try
+        {
+            var registry = CollectRegistryEntries(
+                warnings,
+                new List<string>(),
+                LoadExceptions(),
+                new List<string>());
+            foreach (var entry in registry)
+            {
+                items.Add(new StartupIsolationPreviewItem(
+                    entry.Kind == "StartupFolderItem" ? "启动文件夹" : "注册表启动项",
+                    entry.ValueName,
+                    entry.CommandLine ?? string.Empty));
+            }
+        }
+        catch (Exception exception) when (IsPreviewEnumerationException(exception))
+        {
+            warnings.Add("无法枚举注册表启动项：" + exception.Message);
+        }
+
+        try
+        {
+            foreach (var task in CollectScheduledTasks())
+            {
+                var name = string.IsNullOrWhiteSpace(task.TaskPath)
+                    ? task.TaskName
+                    : task.TaskPath.TrimEnd('\\') + @"\" + task.TaskName;
+                items.Add(new StartupIsolationPreviewItem(
+                    "计划任务",
+                    name,
+                    task.Executable ?? string.Empty));
+            }
+        }
+        catch (Exception exception) when (IsPreviewEnumerationException(exception))
+        {
+            warnings.Add("无法枚举计划任务：" + exception.Message);
+        }
+
+        try
+        {
+            foreach (var uwp in CollectUwpTasks())
+            {
+                items.Add(new StartupIsolationPreviewItem(
+                    "商店应用",
+                    uwp.Task,
+                    uwp.PackageFamilyName));
+            }
+        }
+        catch (Exception exception) when (IsPreviewEnumerationException(exception))
+        {
+            warnings.Add("无法枚举商店应用启动任务：" + exception.Message);
+        }
+
+        return new StartupIsolationPreview(items, warnings);
+    }
+
+    private static bool IsPreviewEnumerationException(Exception exception) =>
+        exception is InvalidOperationException
+            or SecurityException
+            or UnauthorizedAccessException
+            or IOException
+            or System.Text.Json.JsonException
+            or System.Runtime.InteropServices.COMException
+            or System.ComponentModel.Win32Exception;
 
     /// <summary>
     /// 查询 WTS 中是否仍有子会话。查询失败不能等同于不存在。

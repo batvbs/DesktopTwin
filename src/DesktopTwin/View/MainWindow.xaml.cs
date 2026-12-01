@@ -1393,4 +1393,64 @@ public partial class MainWindow : FluentWindow
 
         Close();
     }
+
+    /// <summary>
+    /// 控制中心菜单打开时生成「启动程序」动态项。
+    ///
+    /// 4 个以内直接平铺在选择程序下面，超过 4 个收进子菜单；菜单项文字由
+    /// <see cref="LaunchTargetItem.MenuHeader"/> 决定（管理员启动时带前缀）。
+    /// </summary>
+    private void OnControlCenterMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        for (var index = ControlCenterMenu.Items.Count - 1; index >= 0; index--)
+        {
+            if (ControlCenterMenu.Items[index] is FrameworkElement { Tag: "launch-target" })
+            {
+                ControlCenterMenu.Items.RemoveAt(index);
+            }
+        }
+
+        LaunchProgramsMenu.Items.Clear();
+        if (DataContext is not MainWindowViewModel viewModel)
+        {
+            LaunchProgramsMenu.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var targets = viewModel.LaunchTargets;
+        if (targets.Count == 0)
+        {
+            LaunchProgramsMenu.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (targets.Count <= 4)
+        {
+            LaunchProgramsMenu.Visibility = Visibility.Collapsed;
+            var insertAt = ControlCenterMenu.Items.IndexOf(SelectTargetMenuItem) + 1;
+            foreach (var target in targets)
+            {
+                ControlCenterMenu.Items.Insert(insertAt++, CreateLaunchMenuItem(viewModel, target));
+            }
+
+            return;
+        }
+
+        LaunchProgramsMenu.Visibility = Visibility.Visible;
+        foreach (var target in targets)
+        {
+            LaunchProgramsMenu.Items.Add(CreateLaunchMenuItem(viewModel, target));
+        }
+    }
+
+    private static MenuItem CreateLaunchMenuItem(
+        MainWindowViewModel viewModel,
+        LaunchTargetItem target) =>
+        new()
+        {
+            Header = target.MenuHeader,
+            Tag = "launch-target",
+            Command = viewModel.LaunchConfiguredTargetCommand,
+            CommandParameter = target
+        };
 }

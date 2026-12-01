@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -198,7 +199,7 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>
     /// 因为目标程序要求管理员权限，自动启动被跳过，需要用户手动确认。
     /// </summary>
-    public event EventHandler? AutoLaunchSkipped;
+    public event EventHandler<string>? AutoLaunchSkipped;
 
     /// <summary>
     /// 分身分辨率被修改。全屏模式据此重新判断该用 1:1 还是自适应缩放。
@@ -441,6 +442,13 @@ public sealed class ChildSessionService : IDisposable
 
         return _startupSnooze.RecoverOnStartup();
     }
+
+    /// <summary>
+    /// 只读枚举「阻止在分身内启动」会禁用的启动项，供启动管理界面预览。
+    /// </summary>
+    internal Task<StartupIsolationPreview> PreviewStartupIsolationAsync(
+        CancellationToken cancellationToken = default) =>
+        _startupSnooze.PreviewIsolationAsync(cancellationToken);
 
     /// <summary>
     /// 启动桌面分身：环境预检只用于诊断展示，不参与启动决策；随后确保 Child Sessions
@@ -1339,21 +1347,21 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 在分身中启动当前配置的目标程序。
+    /// 在分身中启动一条已配置的目标程序。
     /// </summary>
-    public Task LaunchTargetAsync()
+    public Task LaunchTargetAsync(LaunchTarget target)
     {
         ThrowIfDisposed();
-        var launch = _settings.Current.Launch;
-        if (string.IsNullOrWhiteSpace(launch.TargetPath))
+        ArgumentNullException.ThrowIfNull(target);
+        if (string.IsNullOrWhiteSpace(target.Path))
         {
             throw new InvalidOperationException(Locale.Get("Svc.Error.NoTargetProgram"));
         }
 
         return LaunchProgramCoreAsync(
-            launch.TargetPath,
-            launch.TargetArguments,
-            launch.RunAsAdministrator,
+            target.Path,
+            target.Arguments,
+            target.RunAsAdministrator,
             isAutomatic: false);
     }
 
@@ -2141,8 +2149,9 @@ public sealed class ChildSessionService : IDisposable
         {
             // 会话是新建的才需要自动拉起目标程序；接管已有会话时不能替用户再开一份。
             _autoLaunchPending = existingSessionId is null
-                                 && _settings.Current.Launch.AutoLaunchOnConnect
-                                 && !string.IsNullOrWhiteSpace(_settings.Current.Launch.TargetPath);
+                                 && _settings.Current.Launch.Targets.Any(target =>
+                                     target.LaunchOnConnect
+                                     && !string.IsNullOrWhiteSpace(target.Path));
             // 重试与「连接后自动启动目标程序」无关：输错密码的用户往往根本没开那个开关，
             // 而重连一次正是唯一能让他再输一次密码的途径。
             _initialConnectionRetriesRemaining = ConnectionRetryCount;
@@ -3122,47 +3131,70 @@ public sealed class ChildSessionService : IDisposable
             RefreshState();
             if (ConnectedState == 1 && ChildSessionId is not null)
             {
-                var launch = _settings.Current.Launch;
-                if (!string.IsNullOrWhiteSpace(launch.TargetPath))
+                var skipped = new List<string>();
+                var targets = _settings.Current.Launch.Targets
+                    .Where(target => target.LaunchOnConnect && !string.IsNullOrWhiteSpace(target.Path))
+                    .ToList();
+                foreach (var target in targets)
                 {
-                    if (launch.RunAsAdministrator)
+                    var fileName = Path.GetFileName(target.Path);
+                    try
                     {
-                        // 自动 + 提权：必须有「用户针对这个目标程序亲自确认过」的授权。
-                        // 授权与路径/参数绑定，改了目标就得重新确认——不能只凭 settings.json
-                        // 里的一个 true 就在管理员上下文里执行任意程序。
-                        if (ElevatedLaunchConsent.IsValid(
-                                launch.ElevatedAutoLaunchConsent,
-                                launch.TargetPath,
-                                launch.TargetArguments))
+                        if (target.RunAsAdministrator)
                         {
-                            await LaunchProgramCoreAsync(
-                                launch.TargetPath,
-                                launch.TargetArguments,
-                                runAsAdministrator: true,
-                                isAutomatic: true);
+                            // 自动 + 提权：必须有「用户针对该目标亲自确认过」的授权。
+                            // 授权与路径/参数绑定，改了目标就得重新确认——不能只凭
+                            // settings.json 里的一个 true 就在管理员上下文里执行任意程序。
+                            if (ElevatedLaunchConsent.IsValid(
+                                    target.ElevatedLaunchConsent,
+                                    target.Path,
+                                    target.Arguments))
+                            {
+                                await LaunchProgramCoreAsync(
+                                    target.Path,
+                                    target.Arguments,
+                                    runAsAdministrator: true,
+                                    isAutomatic: true);
+                            }
+                            else
+                            {
+                                skipped.Add(Locale.Format(
+                                    "Svc.Status.AutoLaunchSkippedAdminItem",
+                                    fileName));
+                            }
+                        }
+                        else if (!IsLeastPrivilegeEnforced())
+                        {
+                            // 安全边界：UAC 关闭时 TASK_RUNLEVEL_LUA 不降权，普通权限的
+                            // 目标程序仍然以高完整性运行，等于变相提权。
+                            skipped.Add(Locale.Format(
+                                "Svc.Status.AutoLaunchSkippedNoUacItem",
+                                fileName));
                         }
                         else
                         {
-                            RefreshState(Locale.Get("Svc.Status.AutoLaunchSkippedAdmin"));
-                            AutoLaunchSkipped?.Invoke(this, EventArgs.Empty);
+                            await LaunchProgramCoreAsync(
+                                target.Path,
+                                target.Arguments,
+                                runAsAdministrator: false,
+                                isAutomatic: true);
                         }
                     }
-                    else if (!IsLeastPrivilegeEnforced())
+                    catch (Exception exception) when (IsExpectedChildSessionException(exception))
                     {
-                        // 安全边界：UAC 关闭时 TASK_RUNLEVEL_LUA 不降权，普通权限的目标程序
-                        // 仍然以高完整性运行，等于变相提权。这里判断的是「实际会不会降权」
-                        // 而不是 RunAsAdministrator 标志，只看标志会被绕过去。
-                        RefreshState(Locale.Get("Svc.Status.AutoLaunchSkippedNoUac"));
-                        AutoLaunchSkipped?.Invoke(this, EventArgs.Empty);
+                        // 单个程序失败不影响其余目标继续自动启动。
+                        skipped.Add(Locale.Format(
+                            "Svc.Status.AutoLaunchFailedItem",
+                            fileName,
+                            exception.GetBaseException().Message));
                     }
-                    else
-                    {
-                        await LaunchProgramCoreAsync(
-                            launch.TargetPath,
-                            launch.TargetArguments,
-                            runAsAdministrator: false,
-                            isAutomatic: true);
-                    }
+                }
+
+                if (skipped.Count > 0)
+                {
+                    var summary = string.Join("；", skipped);
+                    RefreshState(summary);
+                    AutoLaunchSkipped?.Invoke(this, summary);
                 }
             }
         }

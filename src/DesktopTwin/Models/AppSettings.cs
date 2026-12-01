@@ -11,7 +11,7 @@ public sealed class AppSettings
     /// <summary>
     /// 当前设置文件的结构版本。新增需要迁移的默认值变更时递增。
     /// </summary>
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     /// <summary>
     /// 设置文件写入时的结构版本。旧文件里没有这一项，反序列化后为 0。
@@ -149,44 +149,44 @@ public sealed class SessionSettings
 /// <summary>
 /// 在分身会话中启动目标程序的设置。
 /// </summary>
-public sealed class LaunchSettings
+/// <summary>
+/// 「在分身内启动」的一条目标程序。
+/// </summary>
+public sealed class LaunchTarget
 {
-    /// <summary>
-    /// 连接成功后自动启动的程序路径。
-    /// </summary>
-    public string? TargetPath { get; set; }
+    /// <summary>可执行文件完整路径。</summary>
+    public string Path { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 启动目标程序时使用的命令行参数。
-    /// </summary>
-    public string TargetArguments { get; set; } = string.Empty;
+    /// <summary>命令行参数。</summary>
+    public string Arguments { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 连接成功后是否自动启动目标程序。
-    /// </summary>
-    public bool AutoLaunchOnConnect { get; set; } = true;
-
-    /// <summary>
-    /// 是否以管理员权限启动目标程序。
-    ///
-    /// 默认关闭：以普通权限运行能减少与反作弊、账号安全机制的冲突。
-    /// 只有当目标程序自身要求提权（例如需要写入受保护目录）时才需要打开。
-    /// </summary>
+    /// <summary>是否以管理员权限启动。</summary>
     public bool RunAsAdministrator { get; set; }
 
-    /// <summary>
-    /// 「连接成功后自动启动 + 以管理员权限启动」的一次性授权凭据（DPAPI 加密的 Base64）。
-    ///
-    /// 自动 + 提权等于「只要改一下 settings.json 就能在本机管理员上下文里执行任意程序」，
-    /// 所以默认不自动执行。但这两个开关同时勾选本身就是用户的明确意图——
-    /// 于是改成「用户在界面上确认一次，程序记住这次授权」：授权与目标路径、参数绑定，
-    /// 之后改了目标程序就要重新确认，不会变成一张可以随 settings.json 一起改的白条。
-    /// </summary>
-    public string? ElevatedAutoLaunchConsent { get; set; }
+    /// <summary>连接成功后是否自动启动。</summary>
+    public bool LaunchOnConnect { get; set; } = true;
 
     /// <summary>
-    /// 最近使用过的目标程序路径，最新的排在最前。
+    /// 「管理员 + 自动启动」的一次性授权凭据（DPAPI 加密的 Base64）。
+    /// 与路径、参数绑定；修改目标后自动失效。
     /// </summary>
+    public string? ElevatedLaunchConsent { get; set; }
+}
+
+/// <summary>
+/// 分身内启动设置。
+/// </summary>
+public sealed class LaunchSettings
+{
+    /// <summary>要在分身内启动的目标程序。</summary>
+    public List<LaunchTarget> Targets { get; set; } = [];
+
+    // 以下字段属于旧版单目标设置，仅用于 v3 迁移，迁移后清空。
+    public string? TargetPath { get; set; }
+    public string TargetArguments { get; set; } = string.Empty;
+    public bool AutoLaunchOnConnect { get; set; }
+    public bool RunAsAdministrator { get; set; }
+    public string? ElevatedAutoLaunchConsent { get; set; }
     public List<string> RecentTargets { get; set; } = [];
 }
 
