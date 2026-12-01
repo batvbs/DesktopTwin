@@ -19,6 +19,7 @@ internal static class Program
             if (args.Length == 1 && args[0] == "--presentation-lifecycle") return CheckPresentationLifecycle();
             if (args.Length == 1 && args[0] == "--launcher-shutdown") return CheckLauncherShutdown().GetAwaiter().GetResult();
             if (args.Length == 1 && args[0] == "--close-confirmation") return CloseConfirmationProbe.Run();
+            if (args.Length == 1 && args[0] == "--settings-save-exit") return CloseConfirmationProbe.Run(failSave: true);
             if (args.Length == 1 && args[0] == "--fullscreen-window") return FullscreenWindowProbe.Run(smallWindow: false);
             if (args.Length == 1 && args[0] == "--fullscreen-small-window") return FullscreenWindowProbe.Run(smallWindow: true);
             const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;

@@ -84,7 +84,7 @@
     ]
   },
   "SET001": {
-    "description": "Published settings are immutable; updates are atomic and concurrent flushes persist one coherent snapshot.",
+    "description": "Settings snapshots are immutable and atomic; failed saves remain visible and retry once, while exit waits for pending writes and preserves the session when canceled.",
     "tests": [
       "DesktopTwin.Tests.ArchitectureTests.PublishedSettingsGraphOnlyContainsImmutableValues",
       "DesktopTwin.Tests.SettingsServiceTests.PublishedSettingsRemainImmutableAndUpdatesAreAtomic",
@@ -94,7 +94,13 @@
       "DesktopTwin.Tests.SettingsServiceTests.UpdateAfterDisposeDoesNotPublishOrScheduleSave",
       "DesktopTwin.Tests.SettingsServiceTests.PreviouslyDamagedHistoryIsRepairedAndPersisted",
       "DesktopTwin.Tests.SettingsServiceTests.FailedFlushReportsErrorAndPreservesTheSnapshotForExit",
-      "DesktopTwin.Tests.SettingsServiceTests.FailedDeferredSaveRetainsTheLatestSnapshotForExit"
+      "DesktopTwin.Tests.SettingsServiceTests.FailedDeferredSaveRetainsTheLatestSnapshotForExit",
+      "DesktopTwin.Tests.SettingsServiceTests.DeferredSaveFailureIsReportedAndRetriesAfterTheBlockClears",
+      "DesktopTwin.Tests.SettingsServiceTests.PendingFlushWritesOnlyWhenThereAreUnsavedChanges",
+      "DesktopTwin.Tests.SettingsServiceTests.TimedOutExitSaveJoinsTheSameInFlightWrite",
+      "DesktopTwin.Tests.SettingsServiceTests.ExitSaveLeavesProtectedSettingsUntouched",
+      "DesktopTwin.Tests.PresentationLifecycleTests.SaveFailureAppearsAndClearsAfterSettingsCanBeWritten",
+      "DesktopTwin.Tests.PresentationLifecycleTests.CancelingExitAfterSaveFailureKeepsTheSessionAndChanges"
     ]
   },
   "SAFE002": {
@@ -140,7 +146,7 @@
     ]
   },
   "PROC001": {
-    "description": "The command deadline covers stdout and process exit together; output cannot deadlock the runner and live owned process trees are stopped on timeout.",
+    "description": "The test-probe deadline covers stdout and process exit together; output cannot deadlock the runner and live owned process trees are stopped on timeout.",
     "tests": [
       "DesktopTwin.Tests.BoundedProcessRunnerTests.LargeOutputIsDrainedWhileTheProcessRunsAndExitCodeIsPreserved",
       "DesktopTwin.Tests.BoundedProcessRunnerTests.DeadlineIncludesOutputReadAndStopsTheRunningProcessTree",
@@ -401,6 +407,12 @@
       "DesktopTwin.Tests.RelativeInputRevocationTests.ActiveLeaseRenewalPreservesHeldInputWithoutReset",
       "DesktopTwin.Tests.RelativeInputPumpTests.RevocationAfterDequeueDropsOldPacketAndPreservesFreshInput",
       "DesktopTwin.Tests.InputHotPathTests.RevocationKeepsItsBarrierOutsideClearedInputAndGuardsFreshPackets"
+    ]
+  },
+  "INPUT014": {
+    "description": "A receiver that is stopping cannot become ready again when a late startup receipt arrives.",
+    "tests": [
+      "DesktopTwin.Tests.RelativeInputReceiverTests.ReceiverCannotBecomeReadyWhileItsInputLoopIsStopping"
     ]
   },
   "INPUT010": {

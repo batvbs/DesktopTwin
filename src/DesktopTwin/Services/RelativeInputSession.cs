@@ -14,6 +14,9 @@ namespace DesktopTwin.Services;
 
 internal sealed class RelativeInputSession : IDisposable
 {
+    private const int Starting = 0;
+    private const int ReadyState = 1;
+    private const int Stopped = 2;
     private readonly NamedPipeServerStream _pipe;
     private readonly CancellationTokenSource _stop = new();
     private readonly InputPacketQueue _queue = new();
@@ -29,7 +32,7 @@ internal sealed class RelativeInputSession : IDisposable
     private RelativeInputStatus? _status;
     internal RelativeInputStatus? Status { get { lock (_statusGate) return _status; } }
     private int _ready;
-    internal bool Ready => Volatile.Read(ref _ready) != 0;
+    internal bool Ready => Volatile.Read(ref _ready) == ReadyState;
     internal Task Completion => _loop;
     internal string? Failure { get; private set; }
     internal string PipeName { get; } = "DesktopTwin.Input." + Guid.NewGuid().ToString("N");
@@ -94,8 +97,8 @@ internal sealed class RelativeInputSession : IDisposable
             _loop = RunAsync(sessionId);
             await launchTask.WaitAsync(budget.Token).ConfigureAwait(false);
             budget.Token.ThrowIfCancellationRequested();
-            if (_loop.IsCompleted) throw new IOException(Failure ?? "Input receiver disconnected during startup.");
-            Volatile.Write(ref _ready, 1);
+            if (Interlocked.CompareExchange(ref _ready, ReadyState, Starting) != Starting)
+                throw new IOException(Failure ?? "Input receiver disconnected during startup.");
             AppLog.Info($"会话内相对输入通道就绪：session={sessionId}。");
         }
         catch
@@ -183,7 +186,7 @@ internal sealed class RelativeInputSession : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _ready, 0);
+            Interlocked.Exchange(ref _ready, Stopped);
             try { _transport.Dispose(); }
             finally { _pipe.Dispose(); }
         }
@@ -195,7 +198,7 @@ internal sealed class RelativeInputSession : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        Volatile.Write(ref _ready, 0);
+        Interlocked.Exchange(ref _ready, Stopped);
         _stop.Cancel();
         Signal();
         _pipe.Dispose();

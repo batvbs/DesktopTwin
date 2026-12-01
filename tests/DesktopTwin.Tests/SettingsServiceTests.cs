@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using DesktopTwin.Models;
@@ -189,6 +190,108 @@ public sealed class SettingsServiceTests : IDisposable
         service.Dispose();
         using var reader = new SettingsService(_directory);
         Assert.Equal(3840, reader.Current.Session.DesktopWidth);
+    }
+
+    [Fact]
+    public async Task DeferredSaveFailureIsReportedAndRetriesAfterTheBlockClears()
+    {
+        using var service = new SettingsService(_directory);
+        var blocked = service.SettingsPath + ".tmp";
+        Directory.CreateDirectory(blocked);
+        var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.SaveStatusChanged += () =>
+        {
+            if (service.SaveFailure is { } error) failed.TrySetResult(error);
+            else recovered.TrySetResult();
+        };
+        try
+        {
+            service.Update(s => s with { Session = s.Session with { DesktopWidth = 3840 } });
+            var error = await failed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(error is IOException or UnauthorizedAccessException);
+            Assert.False(File.Exists(service.SettingsPath));
+            Directory.Delete(blocked);
+            await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(service.SaveFailure);
+            using var reader = new SettingsService(_directory);
+            Assert.Equal(3840, reader.Current.Session.DesktopWidth);
+        }
+        finally
+        {
+            if (Directory.Exists(blocked)) Directory.Delete(blocked);
+        }
+    }
+
+    [Fact]
+    public void PendingFlushWritesOnlyWhenThereAreUnsavedChanges()
+    {
+        using var service = new SettingsService(_directory);
+        var blocked = service.SettingsPath + ".tmp";
+        Directory.CreateDirectory(blocked);
+        try
+        {
+            Assert.False(service.HasPendingChanges);
+            service.FlushPending();
+            Assert.False(File.Exists(service.SettingsPath));
+            service.Update(s => s with { ChildSessionNoticeAccepted = true });
+            Assert.True(service.HasPendingChanges);
+            Assert.True(Record.Exception(service.FlushPending) is IOException or UnauthorizedAccessException);
+            Directory.Delete(blocked);
+            service.FlushPending();
+            Assert.False(service.HasPendingChanges);
+            using var reader = new SettingsService(_directory);
+            Assert.True(reader.Current.ChildSessionNoticeAccepted);
+        }
+        finally { if (Directory.Exists(blocked)) Directory.Delete(blocked); }
+    }
+
+    [Fact]
+    public async Task TimedOutExitSaveJoinsTheSameInFlightWrite()
+    {
+        using var service = new SettingsService(_directory);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = typeof(SettingsService).GetField("_writeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
+        var owner = Task.Run(() =>
+        {
+            lock (gate)
+            {
+                entered.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release the write lock.");
+            }
+        });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            service.Update(s => s with { ChildSessionNoticeAccepted = true });
+            Assert.False(await service.FlushPendingAsync(TimeSpan.FromMilliseconds(100)));
+            var operation = typeof(SettingsService).GetField("_flushOperation", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service);
+            Assert.False(await service.FlushPendingAsync(TimeSpan.FromMilliseconds(100)));
+            Assert.Same(operation, typeof(SettingsService).GetField("_flushOperation", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service));
+        }
+        finally
+        {
+            release.Set();
+            await owner.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.True(await service.FlushPendingAsync(TimeSpan.FromSeconds(5)));
+        using var reader = new SettingsService(_directory);
+        Assert.True(reader.Current.ChildSessionNoticeAccepted);
+    }
+
+    [Fact]
+    public async Task ExitSaveLeavesProtectedSettingsUntouched()
+    {
+        var path = Path.Combine(_directory, "settings.json");
+        const string original = "{ invalid JSON";
+        File.WriteAllText(path, original);
+        using var service = new SettingsService(_directory);
+        service.Update(s => s with { ChildSessionNoticeAccepted = true });
+        Assert.True(service.SettingsFileProtected);
+        Assert.False(service.HasPendingChanges);
+        Assert.True(await service.FlushPendingAsync(TimeSpan.FromSeconds(1)));
+        Assert.Equal(original, File.ReadAllText(path));
     }
 
     [Fact]

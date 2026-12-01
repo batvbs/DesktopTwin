@@ -26,10 +26,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
     private readonly Func<string, string, Task<bool>> _confirmElevated;
+    private readonly Dispatcher _uiDispatcher;
     private readonly DispatcherTimer _notificationTimer;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
     private bool _disposed;
+    private bool _showingSettingsSaveFailure;
 
     [ObservableProperty]
     private Brush _connectionStatusBrush = Brushes.Red;
@@ -137,6 +139,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _childSessionService = childSessionService;
         _settings = settings;
         _confirmElevated = confirmElevated;
+        _uiDispatcher = Dispatcher.CurrentDispatcher;
 
         _isTopmost = childSessionService.TopmostEnabled;
         _isAdaptive = childSessionService.SmartSizingEnabled;
@@ -163,6 +166,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _childSessionService.AudioReconnectCompleted += OnAudioReconnectCompleted;
         _childSessionService.AutoLaunchSkipped += OnAutoLaunchSkipped;
         _childSessionService.DesktopSizeChanged += OnDesktopSizeChanged;
+        _settings.SaveStatusChanged += OnSettingsSaveStatusChanged;
+        if (_settings.SaveFailure is not null) OnSettingsSaveStatusChanged();
         UpdateConnectionStatus();
     }
 
@@ -549,6 +554,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _showingSettingsSaveFailure = false;
         _notificationTimer.Stop();
         _notificationTimer.Tick -= OnNotificationTimerTick;
         _childSessionService.StateChanged -= OnChildSessionStateChanged;
@@ -557,6 +563,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _childSessionService.AudioReconnectCompleted -= OnAudioReconnectCompleted;
         _childSessionService.AutoLaunchSkipped -= OnAutoLaunchSkipped;
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
+        _settings.SaveStatusChanged -= OnSettingsSaveStatusChanged;
     }
 
     private void OnDesktopSizeChanged(object? sender, EventArgs e)
@@ -1036,6 +1043,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         InfoBarSeverity severity,
         TimeSpan? duration = null)
     {
+        _showingSettingsSaveFailure = false;
         _notificationTimer.Stop();
         NotificationTitle = title;
         NotificationMessage = message;
@@ -1045,12 +1053,44 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _notificationTimer.Start();
     }
 
-    public bool IsNotificationActive => _notificationTimer.IsEnabled;
+    public bool IsNotificationActive => _notificationTimer.IsEnabled
+        || (_showingSettingsSaveFailure && _settings.SaveFailure is not null);
 
     private void OnNotificationTimerTick(object? sender, EventArgs e)
     {
         _notificationTimer.Stop();
+        if (_settings.SaveFailure is { } failure)
+        {
+            ShowSettingsSaveFailure(failure);
+            return;
+        }
         IsNotificationOpen = false;
+    }
+
+    private void OnSettingsSaveStatusChanged()
+    {
+        if (_disposed || _uiDispatcher.HasShutdownStarted) return;
+        _ = _uiDispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+        {
+            if (_disposed) return;
+            if (_settings.SaveFailure is { } failure) ShowSettingsSaveFailure(failure);
+            else if (_showingSettingsSaveFailure)
+            {
+                _showingSettingsSaveFailure = false;
+                IsNotificationOpen = false;
+            }
+        }));
+    }
+
+    private void ShowSettingsSaveFailure(Exception failure)
+    {
+        _notificationTimer.Stop();
+        _showingSettingsSaveFailure = true;
+        NotificationTitle = Locale.Get("Notify.SettingsSaveFailed.Title");
+        NotificationMessage = Locale.Format("Notify.SettingsSaveFailed.Message",
+            _settings.SettingsPath, failure.GetBaseException().Message);
+        NotificationSeverity = InfoBarSeverity.Warning;
+        IsNotificationOpen = true;
     }
 
     private void UpdateConnectionStatus()

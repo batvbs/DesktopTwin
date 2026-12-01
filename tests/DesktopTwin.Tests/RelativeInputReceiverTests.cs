@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Runtime.ExceptionServices;
 using DesktopTwin.Input;
 using DesktopTwin.Services;
@@ -9,6 +10,64 @@ namespace DesktopTwin.Tests;
 
 public sealed class RelativeInputReceiverTests
 {
+    [Fact]
+    public async Task ReceiverCannotBecomeReadyWhileItsInputLoopIsStopping()
+    {
+        using var session = new RelativeInputSession();
+        using var releaseGate = new ManualResetEventSlim();
+        var launch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Process? receiver = null;
+        Task? gateOwner = null;
+        var starting = session.StartAsync((uint)Process.GetCurrentProcess().SessionId, default,
+            (path, arguments, _) =>
+            {
+                receiver = Process.Start(new ProcessStartInfo(path, arguments) { UseShellExecute = false, CreateNoWindow = true });
+                return launch.Task;
+            });
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            while (session.Status is null) await Task.Delay(20, deadline.Token);
+            var transport = GetPrivateField(session, "_transport");
+            var io = GetPrivateField(transport, "_io");
+            var gate = GetPrivateField(io, "_gate");
+            gateOwner = Task.Run(() =>
+            {
+                lock (gate)
+                {
+                    gateHeld.TrySetResult();
+                    if (!releaseGate.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Input cleanup remained blocked.");
+                }
+            });
+            await gateHeld.Task.WaitAsync(deadline.Token);
+            var ready = typeof(RelativeInputSession).GetField("_ready", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            // Observe the loop entering cleanup while its pipe-disposal lock is held.
+            ready.SetValue(session, -1);
+            ((InputWakeSignal)GetPrivateField(session, "_signal")).Dispose();
+            while ((int)ready.GetValue(session)! == -1) await Task.Delay(20, deadline.Token);
+            Assert.False(session.Completion.IsCompleted);
+            launch.TrySetResult();
+            var disposed = typeof(RelativeInputSession).GetField("_disposed", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            while (!starting.IsCompleted && (int)disposed.GetValue(session)! == 0) await Task.Delay(20, deadline.Token);
+            Assert.False(session.Ready);
+            releaseGate.Set();
+            await gateOwner.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<IOException>(() => starting.WaitAsync(TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            releaseGate.Set();
+            if (gateOwner is not null) await gateOwner.WaitAsync(TimeSpan.FromSeconds(5));
+            session.Dispose();
+            launch.TrySetResult();
+            if (receiver is not null) { await StopAsync(receiver); receiver.Dispose(); }
+        }
+    }
+
+    private static object GetPrivateField(object owner, string name) =>
+        owner.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(owner)!;
+
     [Fact]
     public async Task CancelledBootstrapDoesNotWaitForANoncooperativeLaunch()
     {

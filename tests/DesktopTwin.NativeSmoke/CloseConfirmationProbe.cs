@@ -11,7 +11,7 @@ using ButtonBase = System.Windows.Controls.Primitives.ButtonBase;
 
 internal static class CloseConfirmationProbe
 {
-    internal static int Run()
+    internal static int Run(bool failSave = false)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources["BooleanToVisibilityConverter"] = new BooleanToVisibilityConverter();
@@ -24,8 +24,9 @@ internal static class CloseConfirmationProbe
         var window = new MainWindow(rig.Service, rig.Settings, viewModel);
         try
         {
-            ExerciseConfirmation(app, rig, window);
-            Console.WriteLine("PASS: close confirmation rejects a replacement session.");
+            if (failSave) ExerciseSaveFailure(app, rig, window, viewModel);
+            else ExerciseConfirmation(app, rig, window);
+            Console.WriteLine("PASS: close confirmation preserved the current session.");
             return 0;
         }
         finally
@@ -36,6 +37,31 @@ internal static class CloseConfirmationProbe
             app.Shutdown();
             SynchronizationContext.SetSynchronizationContext(context);
         }
+    }
+
+    private static void ExerciseSaveFailure(Application app, SessionTestRig rig, MainWindow window, MainWindowViewModel viewModel)
+    {
+        var blocked = rig.Settings.SettingsPath + ".tmp";
+        System.IO.Directory.CreateDirectory(blocked);
+        try
+        {
+            rig.Settings.Update(settings => settings with { ChildSessionNoticeAccepted = true });
+            var exit = window.ExitImmediatelyAsync(rig.Service.CaptureSession());
+            PumpUntil(app.Dispatcher, () => app.Windows.OfType<Window>().Any(item => item != window && item.IsVisible));
+            var prompt = app.Windows.OfType<Window>().Single(item => item != window && item.IsVisible);
+            var layout = (StackPanel)prompt.Content;
+            var buttons = (StackPanel)layout.Children[layout.Children.Count - 1];
+            buttons.Children.OfType<ButtonBase>().Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(app.Dispatcher, () => exit.IsCompleted);
+            exit.GetAwaiter().GetResult();
+            if (rig.Platform.Logoffs.Count != 0 || viewModel.IsSessionClosing || !rig.Settings.HasPendingChanges)
+                throw new InvalidOperationException("Declining to discard unsaved settings did not leave the session intact.");
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(blocked)) System.IO.Directory.Delete(blocked);
+        }
+        rig.Settings.Flush();
     }
 
     private static void ExerciseConfirmation(Application app, SessionTestRig rig, MainWindow window)
