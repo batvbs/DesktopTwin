@@ -1609,7 +1609,7 @@ public sealed class ChildSessionService : IDisposable
                 }
                 else
                 {
-                    App.ShowTrayBalloon(Locale.Get("Snooze.Title"), restore.Message);
+                    AppLog.Warn("注销后恢复启动项失败，稍后继续重试：" + restore.Message);
                 }
 
                 RefreshState(terminatedSessionId is null
@@ -1906,7 +1906,7 @@ public sealed class ChildSessionService : IDisposable
                     Interlocked.Exchange(
                         ref _startupIsolationRestoreNotBeforeTick,
                         Environment.TickCount64 + 30_000);
-                    App.ShowTrayBalloon(Locale.Get("Snooze.Title"), result.Message);
+                    AppLog.Warn("恢复启动项失败，保留日志稍后重试：" + result.Message);
                 }
             }
             finally
@@ -1920,37 +1920,14 @@ public sealed class ChildSessionService : IDisposable
     {
         if (!result.Success)
         {
-            AppLog.Warn("启动项隔离未完成：" + result.Message);
-            App.ShowTrayBalloon(Locale.Get("Snooze.Title"), result.Message);
+            AppLog.Warn("启动项隔离未完成，按尽力而为继续：" + result.Message);
             return;
         }
 
-        if (result.Warnings.Count == 0)
+        if (result.Warnings.Count > 0)
         {
-            return;
+            AppLog.Warn("部分启动项未能关停：" + string.Join("；", result.Warnings));
         }
-
-        var detail = new StringBuilder();
-        var shown = 0;
-        foreach (var warning in result.Warnings)
-        {
-            if (shown == 5)
-            {
-                detail.AppendLine("…");
-                break;
-            }
-
-            if (shown > 0)
-            {
-                detail.AppendLine();
-            }
-
-            detail.Append(warning);
-            shown++;
-        }
-
-        AppLog.Warn("部分启动项未能关停：" + string.Join("；", result.Warnings));
-        App.ShowTrayBalloon(Locale.Get("Snooze.Partial"), detail.ToString());
     }
 
     private static bool IsStartupSnoozeException(Exception exception) =>

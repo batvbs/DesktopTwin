@@ -652,55 +652,32 @@ public partial class MainWindowViewModel : ObservableObject
     {
         using var operation = _childSessionService.BeginSessionOperation();
 
-        // 上次异常退出可能留下尚未恢复的启动项。启动阶段的首次恢复失败时，
-        // 用户再次点「启动并连接」必须重新尝试；恢复不成功就停止，不能把
-        // 残留的关闭状态继续叠加到下一次隔离里。
+        // 上次异常退出可能留下尚未恢复的启动项。恢复失败只记录日志，
+        // 不阻止用户启动；恢复流程会在后续连接/退出时继续尝试。
         try
         {
             var recovery = await Task.Run(_childSessionService.RecoverStartupIsolationBeforeConnect);
             if (recovery is { Success: false })
             {
-                AppLog.Warn("连接前恢复开机启动项失败，已阻止启动：" + recovery.Message);
-                ShowNotification(
-                    Locale.Get("Snooze.RecoveryFailed.Title"),
-                    Locale.Format("Snooze.RecoveryFailed.Message", recovery.Message),
-                    InfoBarSeverity.Error,
-                    TimeSpan.FromSeconds(15));
-                return;
+                AppLog.Warn("连接前恢复开机启动项失败，继续启动：" + recovery.Message);
             }
         }
         catch (Exception exception)
         {
-            AppLog.Warn("连接前恢复开机启动项异常，已阻止启动。", exception);
-            ShowNotification(
-                Locale.Get("Snooze.RecoveryFailed.Title"),
-                Locale.Format("Snooze.RecoveryFailed.Message", exception.GetBaseException().Message),
-                InfoBarSeverity.Error,
-                TimeSpan.FromSeconds(15));
-            return;
+            AppLog.Warn("连接前恢复开机启动项异常，继续启动。", exception);
         }
 
-        // 恢复成功后，隔离日志中的 StartupApproved 原状态已回写。此时必须重新
-        // 同步一次代理：升级前遗留的 AppData Run 值需要迁移到 ProgramData，
-        // 否则旧的可写代理仍可能在下次登录时执行。同步失败则中止连接。
-        // 文件替换、ACL 和计划任务注册都可能被安全软件扫描数秒，必须离开 UI 线程。
-        // 恢复期间用户可能已注销：先检查取消，避免再改登录任务。
+        // 代理同步失败同样不阻塞连接；代理未就绪只影响 MCP/热键，
+        // 分身本身仍可以正常建立。
         try
         {
             operation.Token.ThrowIfCancellationRequested();
             var synced = await Task.Run(() => SyncSessionAgent(startInChildSession: false), operation.Token);
-            // 令牌不能中断已开始的同步；它返回 false 时先看用户是否已注销，
-            // 取消不应被显示成同步失败。
+            // 令牌不能中断已开始的同步；它返回 false 时先看用户是否已注销。
             operation.Token.ThrowIfCancellationRequested();
             if (!synced)
             {
-                AppLog.Warn("连接前同步分身代理失败，已阻止启动。");
-                ShowNotification(
-                    Locale.Get("Agent.SyncFailed.Title"),
-                    Locale.Get("Agent.SyncFailed.Message"),
-                    InfoBarSeverity.Error,
-                    TimeSpan.FromSeconds(15));
-                return;
+                AppLog.Warn("连接前同步分身代理失败，继续启动；分身端功能可能暂不可用。");
             }
         }
         catch (OperationCanceledException)
