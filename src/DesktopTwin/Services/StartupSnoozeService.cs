@@ -2707,6 +2707,15 @@ public sealed class StartupSnoozeService
         {
             return false;
         }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or SecurityException
+                                              or ArgumentException
+                                              or NotSupportedException)
+        {
+            // 根目录读不到/不可访问时无法证明任务缺失，按失败关闭处理。
+            return false;
+        }
 
         if ((rootAttributes & FileAttributes.Directory) == 0
             || (rootAttributes & FileAttributes.ReparsePoint) != 0)
