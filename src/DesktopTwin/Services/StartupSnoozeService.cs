@@ -738,15 +738,6 @@ public sealed class StartupSnoozeService
             }
         }
 
-        var refusals = _refusalReasonsProvider(mode);
-        if (refusals.Count > 0)
-        {
-            AppLog.Warn("存在未覆盖的启动源，已拒绝关停：" + string.Join("；", refusals));
-            return StartupSnoozeResult.Fail(
-                "存在无法安全覆盖的启动源，已拒绝关停启动项：" + string.Join("；", refusals),
-                refusals);
-        }
-
         var journal = new StartupSnoozeJournal
             {
                 CreatedAt = DateTimeOffset.Now,
@@ -757,6 +748,28 @@ public sealed class StartupSnoozeService
             var blockedStartupItems = new List<string>();
             var exceptions = LoadExceptions();
             journal.Warnings = warnings;
+
+            // 未覆盖的启动源不再阻止连接：记录为警告和未覆盖项，让本次连接
+            // 按尽力而为继续；托盘提示会告诉用户哪些项没有被隔离。
+            try
+            {
+                var refusals = _refusalReasonsProvider(mode);
+                if (refusals.Count > 0)
+                {
+                    AppLog.Warn("存在无法隔离的启动源，按尽力而为继续连接：" + string.Join("；", refusals));
+                    foreach (var refusal in refusals)
+                    {
+                        warnings.Add(refusal + "：无法隔离，保持原状");
+                        blockedStartupItems.Add(refusal);
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                warnings.Add("无法检查未覆盖的启动源：" + exception.Message);
+                AppLog.Warn("检查未覆盖启动源失败，按尽力而为继续连接。", exception);
+            }
 
             try
             {

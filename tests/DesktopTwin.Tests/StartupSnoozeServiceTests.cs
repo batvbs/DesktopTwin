@@ -2572,7 +2572,7 @@ public sealed class StartupSnoozeServiceTests
     }
 
     [Fact]
-    public void 替代外壳模式仍拒绝外壳之前的未知启动源()
+    public void 替代外壳模式记录外壳之前的未知启动源但不阻止连接()
     {
         WithTestDirectory(directory =>
         {
@@ -2589,9 +2589,9 @@ public sealed class StartupSnoozeServiceTests
 
             var result = service.EnsureSnoozed(isolateRegistryStartupEntries: false);
 
-            Assert.False(result.Success);
-            Assert.Contains("Winlogon Userinit 被改动", result.Message);
-            Assert.False(service.HasPendingJournal);
+            Assert.True(result.Success);
+            Assert.Contains(result.Warnings, warning =>
+                warning.Contains("Winlogon Userinit 被改动", StringComparison.Ordinal));
         });
     }
 

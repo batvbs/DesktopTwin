@@ -708,8 +708,17 @@ public sealed class ChildSessionService : IDisposable
         StartupSnoozeResult? startupIsolation = null;
         if (!cancellationToken.IsCancellationRequested)
         {
-            startupIsolation = await PrepareStartupIsolationAsync(startupAppsEnabled)
-                .ConfigureAwait(true);
+            try
+            {
+                startupIsolation = await PrepareStartupIsolationAsync(startupAppsEnabled)
+                    .ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // 启动项隔离是尽力而为：准备过程本身失败也不能拦住连接。
+                AppLog.Warn("准备启动项隔离失败，继续连接。", exception);
+            }
+
             if (cancellationToken.IsCancellationRequested || _disposed)
             {
                 // EnsureSnoozed 可能刚好在 Dispose 的恢复之后才落盘。这里必须
@@ -736,26 +745,35 @@ public sealed class ChildSessionService : IDisposable
                 throw new OperationCanceledException(cancellationToken);
             }
 
-            // 启动项隔离失败时绝不能继续连接：日志、注册表或计划任务可能只改到一半，
-            // 此时启动分身会把重复的启动程序带进子会话，还会让用户误以为隔离成功。
-            if (!startupIsolation.Success)
+            // 启动项隔离失败不再阻止连接。若已经写入一半，尽量按日志恢复；
+            // 恢复失败也继续连接，并把残留日志留给孤儿恢复。
+            if (startupIsolation is { Success: false } failedIsolation)
             {
-                throw new InvalidOperationException(
-                    "启动项隔离未完成，已取消连接：" + startupIsolation.Message);
+                AppLog.Warn("启动项隔离未完成，按尽力而为继续连接：" + failedIsolation.Message);
+                try
+                {
+                    await RestoreStartupIsolationAfterGuardFailureAsync().ConfigureAwait(true);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException
+                                                      and not StackOverflowException)
+                {
+                    AppLog.Warn("启动项隔离失败后恢复原值失败，保留日志继续连接。", exception);
+                }
             }
 
-            try
+            if (startupIsolation is { Success: true })
             {
-                StartStartupGuard(
-                    startupIsolation.StartupExecutables,
-                    startupIsolation.ManagedStartupExecutables);
-            }
-            catch
-            {
-                // 守卫构造失败也属于本次启动失败：隔离日志可能已经落盘，
-                // 必须按日志恢复，不能让启动项一直停在关闭状态等孤儿恢复。
-                await RestoreStartupIsolationAfterGuardFailureAsync().ConfigureAwait(true);
-                throw;
+                try
+                {
+                    StartStartupGuard(
+                        startupIsolation.StartupExecutables,
+                        startupIsolation.ManagedStartupExecutables);
+                }
+                catch (Exception exception)
+                {
+                    // 守卫只是兜底层；构造失败记录后继续，不能因此阻止连接。
+                    AppLog.Warn("启动项守卫启动失败，继续连接。", exception);
+                }
             }
         }
 
