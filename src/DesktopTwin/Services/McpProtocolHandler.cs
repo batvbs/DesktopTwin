@@ -174,7 +174,8 @@ internal sealed class McpProtocolHandler
         McpAgentResult agentResult;
         try
         {
-            var argumentsElement = JsonDocument.Parse(arguments.ToJsonString()).RootElement.Clone();
+            using var document = JsonDocument.Parse(arguments.ToJsonString());
+            var argumentsElement = document.RootElement.Clone();
             agentResult = await _agentBridge.ExecuteAsync(
                 pipeName,
                 toolName,

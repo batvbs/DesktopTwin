@@ -29,7 +29,6 @@ public partial class App : Application
 
     private SettingsService? _settings;
     private StartupSnoozeService? _startupSnooze;
-    private string? _startupRecoveryNotice;
     private AutoLoginService? _autoLogin;
     private ChildSessionService? _childSessionService;
     private MainWindow? _mainWindow;
@@ -144,27 +143,26 @@ public partial class App : Application
         _startupSnooze = new StartupSnoozeService();
 
         // 上次异常退出（进程被杀、蓝屏、断电）可能把启动项留在「已关闭」状态。
-        // 必须在用户能点「启动并连接」之前写回去：否则他会以为自启动被永久弄坏了，
-        // 而且再连一次还会在旧日志上继续叠加。
-        try
+        // 恢复互斥体最长可等 45 秒，不能在窗口显示前占着 UI 线程；改为后台执行。
+        // 连接流程还会再次调用 RecoverStartupIsolationBeforeConnect，两者共用
+        // 同一把跨进程互斥体，因此恢复完成前不会真正开始连接。
+        var startupRecovery = Task.Run(() =>
         {
-            var recovery = _startupSnooze.RecoverOnStartup();
-            _startupRecoveryNotice = recovery is null
-                ? null
-                : recovery.Success
-                    ? "上次退出时未能恢复开机启动项，已按日志自动恢复：" + recovery.Message
-                    : "上次关停的开机启动项未能全部恢复，请检查：" + recovery.Message;
-        }
-        catch (Exception exception)
-        {
-            AppLog.Warn("启动时恢复开机启动项失败。", exception);
-            _startupRecoveryNotice = "恢复开机启动项失败：" + exception.Message;
-        }
-
-        if (_startupRecoveryNotice is not null)
-        {
-            AppLog.Warn(_startupRecoveryNotice);
-        }
+            try
+            {
+                var recovery = _startupSnooze.RecoverOnStartup();
+                return recovery is null
+                    ? null
+                    : recovery.Success
+                        ? "上次退出时未能恢复开机启动项，已按日志自动恢复：" + recovery.Message
+                        : "上次关停的开机启动项未能全部恢复，请检查：" + recovery.Message;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("启动时恢复开机启动项失败。", exception);
+                return "恢复开机启动项失败：" + exception.Message;
+            }
+        });
 
         _childSessionService = new ChildSessionService(_settings, _autoLogin, _startupSnooze);
 
@@ -178,12 +176,39 @@ public partial class App : Application
         _trayIcon = new TrayIconService(_childSessionService);
 
         // 恢复结果要看得见：托盘图标建好之后才弹，否则提示会掉在地上。
-        if (_startupRecoveryNotice is not null)
+        _ = ShowStartupRecoveryNoticeAsync(startupRecovery);
+    }
+
+    /// <summary>
+    /// 背景恢复完成后把结果弹到托盘。恢复完成前不阻塞窗口显示或连接入口。
+    /// </summary>
+    private static async Task ShowStartupRecoveryNoticeAsync(Task<string?> recovery)
+    {
+        string? notice;
+        try
         {
-            var notice = _startupRecoveryNotice;
-            _startupRecoveryNotice = null;
-            ShowTrayBalloon(AppLocale.Get("Snooze.Title"), notice);
+            notice = await recovery.ConfigureAwait(false);
         }
+        catch (Exception exception)
+        {
+            AppLog.Warn("读取启动项恢复结果失败。", exception);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(notice))
+        {
+            return;
+        }
+
+        AppLog.Warn(notice);
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        await dispatcher.InvokeAsync(
+            () => ShowTrayBalloon(AppLocale.Get("Snooze.Title"), notice));
     }
 
     /// <summary>

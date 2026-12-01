@@ -2301,10 +2301,11 @@ internal sealed class SessionAgentService : IDisposable
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                // 连改名都不行（极少见）：留着旧程序继续跑，下次启动再换。
-                AppLog.Warn($"旧{displayName}无法改名让位，本次沿用旧版本。", exception);
+                // 连改名都不行（极少见）：旧程序还能跑，但这次替换确实失败了，
+                // 不能返回 Unchanged——调用方会以为已经是新版本并登记新参数。
+                AppLog.Warn($"旧{displayName}无法改名让位，本次无法更新。", exception);
                 TryDelete(tempPath);
-                return AgentWriteOutcome.Unchanged;
+                return AgentWriteOutcome.FailedRolledBack;
             }
         }
 

@@ -624,7 +624,9 @@ public partial class MainWindowViewModel : ObservableObject
         // 同步一次代理：升级前遗留的 AppData Run 值需要迁移到 ProgramData，
         // 否则旧的可写代理仍可能在下次登录时执行。同步失败则中止连接。
         // 文件替换、ACL 和计划任务注册都可能被安全软件扫描数秒，必须离开 UI 线程。
-        if (!await Task.Run(() => SyncSessionAgent(startInChildSession: false)))
+        // 恢复期间用户可能已注销：先检查取消，避免再改登录任务。
+        operation.Token.ThrowIfCancellationRequested();
+        if (!await Task.Run(() => SyncSessionAgent(startInChildSession: false), operation.Token))
         {
             AppLog.Warn("连接前同步分身代理失败，已阻止启动。");
             ShowNotification(
@@ -1692,6 +1694,17 @@ public partial class MainWindowViewModel : ObservableObject
             if (McpSecretStore.Ensure(settings))
             {
                 _settings.SaveSoon();
+            }
+
+            // 上次停止失败会留下一个已经取消接收循环的实例：复用它只会让界面
+            // 显示已启用，但实际没有新的监听。先彻底停掉旧实例，再重新创建。
+            if (_mcpServer is { IsListening: false } stale)
+            {
+                stale.Dispose();
+                if (ReferenceEquals(_mcpServer, stale))
+                {
+                    _mcpServer = null;
+                }
             }
 
             if (_mcpServer is null)

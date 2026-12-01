@@ -169,6 +169,18 @@ public sealed class ChildSessionNativeTests
             settingsReconnectPending));
     }
 
+    [Fact]
+    public void 已建立会话的意外断开仍必须进入诊断()
+    {
+        Assert.True(ChildSessionService.ShouldAcceptRdpConnectionFailure(
+            disposed: false,
+            isolationFailureInProgress: false,
+            senderIsForeign: false,
+            connectionAttemptPending: false,
+            settingsReconnectPending: false,
+            sessionEstablished: true));
+    }
+
     [Theory]
     [InlineData(true, false, false, false, false)]
     [InlineData(false, true, false, true, false)]

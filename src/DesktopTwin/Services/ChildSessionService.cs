@@ -172,6 +172,12 @@ public sealed class ChildSessionService : IDisposable
     private int _isolationFailureInProgress;
 
     /// <summary>
+    /// 当前会话是否已经完成过一次成功登录。用于区分「连接尝试失败」和
+    /// 「已连接会话的意外断开」——后者也必须进入诊断，不能因为完成源已清空被丢弃。
+    /// </summary>
+    private int _sessionEstablished;
+
+    /// <summary>
     /// 界面需要刷新的状态发生变化。
     /// </summary>
     public event EventHandler? StateChanged;
@@ -1417,6 +1423,7 @@ public sealed class ChildSessionService : IDisposable
                 // 代际在这里推进：注销会让在途的登录/隔离检查失效，迟到的旧故障不能
                 // 再去注销重新建起来的会话。校验没过时不会走到这里。
                 _startGeneration++;
+                Volatile.Write(ref _sessionEstablished, 0);
                 _autoLaunchPending = false;
                 _initialConnectionRetriesRemaining = 0;
                 _pendingRdpSettingChanges = RdpSettingChange.None;
@@ -1602,13 +1609,28 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
-    private void StopStartupGuard()
+    private void StopStartupGuard(StartupGuardService? expected = null)
     {
-        var guard = System.Threading.Interlocked.Exchange(ref _startupGuard, null);
-        if (guard is not null)
+        while (true)
         {
-            guard.IsolationFailed -= OnStartupGuardIsolationFailure;
-            guard.Dispose();
+            var current = Volatile.Read(ref _startupGuard);
+            if (current is null
+                || (expected is not null && !ReferenceEquals(current, expected)))
+            {
+                // 新一次启动已经装入新守卫：旧恢复只负责自己那一份。
+                return;
+            }
+
+            if (!ReferenceEquals(
+                    Interlocked.CompareExchange(ref _startupGuard, null, current),
+                    current))
+            {
+                continue;
+            }
+
+            current.IsolationFailed -= OnStartupGuardIsolationFailure;
+            current.Dispose();
+            return;
         }
     }
 
@@ -1710,6 +1732,8 @@ public sealed class ChildSessionService : IDisposable
         }
 
         AppLog.Info("尝试确认分身会话已经结束并恢复开机启动项。");
+        // 捕获当前守卫：恢复期间新启动可能装入新守卫，旧恢复不能把它停掉。
+        var expectedGuard = Volatile.Read(ref _startupGuard);
         _ = Task.Run(() =>
         {
             try
@@ -1719,7 +1743,7 @@ public sealed class ChildSessionService : IDisposable
                 {
                     // 只有在 WTS 明确确认没有子会话并完成恢复后才停守卫。
                     // 查询失败时继续拦截，不能留下“日志还在、守卫却已停”的窗口。
-                    StopStartupGuard();
+                    StopStartupGuard(expectedGuard);
                 }
                 else
                 {
@@ -1858,7 +1882,15 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        ApplyStatusSnapshot(snapshot, connectedState);
+        // 等待后台查询期间登录可能已经完成，同步刷新先发布了 1；这里再读一次，
+        // 不能用旧快照把状态盖回 2，也不能据此重新开启凭据弹窗监听。
+        var currentState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
+        if (currentState != connectedState)
+        {
+            return;
+        }
+
+        ApplyStatusSnapshot(snapshot, currentState);
     }
 
     private void RaiseStateChangedSafely()
@@ -2018,6 +2050,7 @@ public sealed class ChildSessionService : IDisposable
 
         _disposed = true;
         _startGeneration++;
+        Volatile.Write(ref _sessionEstablished, 0);
         _operations.Dispose();
         _statusTimer.Stop();
         _statusTimer.Tick -= OnStatusTimerTick;
@@ -2543,7 +2576,8 @@ public sealed class ChildSessionService : IDisposable
                 Volatile.Read(ref _isolationFailureInProgress) != 0,
                 senderIsForeign,
                 connectionAttemptPending,
-                settingsReconnectPending))
+                settingsReconnectPending,
+                sessionEstablished: Volatile.Read(ref _sessionEstablished) != 0))
         {
             AppLog.Warn("已忽略上一代、外来或已结束连接的迟到 RDP 失败事件。");
             return;
@@ -3080,6 +3114,7 @@ public sealed class ChildSessionService : IDisposable
         ChildSessionEnvironmentCheck.ClearConnectionFailure();
 
         attemptCompletion?.TrySetResult(true);
+        Volatile.Write(ref _sessionEstablished, 1);
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         if (completedSettingChanges != RdpSettingChange.None)
@@ -3493,12 +3528,13 @@ public sealed class ChildSessionService : IDisposable
         bool isolationFailureInProgress,
         bool senderIsForeign,
         bool connectionAttemptPending,
-        bool settingsReconnectPending)
+        bool settingsReconnectPending,
+        bool sessionEstablished = false)
     {
         return !disposed
                && !isolationFailureInProgress
                && !senderIsForeign
-               && (connectionAttemptPending || settingsReconnectPending);
+               && (connectionAttemptPending || settingsReconnectPending || sessionEstablished);
     }
 
     private void ThrowIfDisposed()

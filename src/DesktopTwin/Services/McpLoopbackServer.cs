@@ -452,12 +452,19 @@ internal sealed class McpLoopbackServer : IDisposable
             return false;
         }
 
-        var allowed = new[]
+        var allowed = new List<string>
         {
             $"127.0.0.1:{Port}",
             $"localhost:{Port}",
             $"[::1]:{Port}"
         };
+        if (Port == 80)
+        {
+            // HTTP 默认端口：标准客户端会省略 ":80"。
+            allowed.Add("127.0.0.1");
+            allowed.Add("localhost");
+            allowed.Add("[::1]");
+        }
 
         foreach (var candidate in allowed)
         {
@@ -690,6 +697,7 @@ internal sealed class McpLoopbackServer : IDisposable
         }
 
         var contentLength = 0;
+        var isPost = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase);
         if (headers.TryGetValue("content-length", out var contentLengthText))
         {
             if (chunked)
@@ -708,8 +716,10 @@ internal sealed class McpLoopbackServer : IDisposable
                 throw new MalformedRequestHeadException("Content-Length 无效。");
             }
         }
-        else if (!chunked)
+        else if (!chunked && isPost)
         {
+            // 只有 POST 必须声明请求体；GET 等无正文请求应继续走到方法分支，
+            // 由上层返回 405（本服务不支持 SSE）而不是 400。
             throw new MalformedRequestHeadException("缺少 Content-Length 或 Transfer-Encoding。");
         }
 

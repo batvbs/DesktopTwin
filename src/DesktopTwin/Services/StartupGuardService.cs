@@ -107,7 +107,9 @@ internal sealed class StartupGuardService : IDisposable
     private readonly Func<uint?> _childSessionIdProvider;
     private readonly Func<uint, DateTime?> _childSessionLogonTimeProvider;
     private readonly CancellationTokenSource _cancellation;
-    private readonly Task _monitorTask;
+    private Task _monitorTask = Task.CompletedTask;
+    private int _monitorStarted;
+    private Action<uint, string>? _isolationFailed;
     private readonly Dictionary<int, DateTime> _failedProcesses = new();
     private readonly HashSet<string> _reportedFailurePaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _reportedProtectedSecurityPaths =
@@ -153,13 +155,30 @@ internal sealed class StartupGuardService : IDisposable
 
         if (_managedPaths.Count == 0)
         {
-            _monitorTask = Task.CompletedTask;
             return;
         }
 
         // 只在构造时记录「已经存在的子会话进程」。如果等到第一次扫描才记录，
         // 新会话里刚登录就启动的程序会被误当成基线而永远不被拦截。
         CaptureExistingChildProcesses();
+    }
+
+    /// <summary>
+    /// 开始监控。必须在订阅 <see cref="IsolationFailed"/> 之后调用；订阅本身也会
+    /// 触发一次，避免首次扫描的隔离失败在订阅前无人接收而丢失。
+    /// </summary>
+    public void StartMonitoring()
+    {
+        if (_managedPaths.Count == 0)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _monitorStarted, 1) != 0)
+        {
+            return;
+        }
+
         _monitorTask = Task.Run(Monitor);
     }
 
@@ -170,7 +189,15 @@ internal sealed class StartupGuardService : IDisposable
     /// 已确认命中受管启动程序，但无法终止它。订阅方必须按失败关闭处理：
     /// 断开并注销子会话，恢复临时停用的启动项，而不是继续运行。
     /// </summary>
-    public event Action<uint, string>? IsolationFailed;
+    public event Action<uint, string>? IsolationFailed
+    {
+        add
+        {
+            _isolationFailed += value;
+            StartMonitoring();
+        }
+        remove => _isolationFailed -= value;
+    }
 
     /// <summary>
     /// RDP 登录完成通知。收到通知后，未确认关停项再多做两分钟无条件兜底；
@@ -863,7 +890,7 @@ internal sealed class StartupGuardService : IDisposable
 
         try
         {
-            IsolationFailed?.Invoke(sessionId, message);
+            _isolationFailed?.Invoke(sessionId, message);
         }
         catch (Exception exception)
         {

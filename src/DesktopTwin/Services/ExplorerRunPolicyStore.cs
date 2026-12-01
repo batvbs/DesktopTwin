@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Microsoft.Win32;
 
@@ -89,11 +90,18 @@ internal sealed class ExplorerRunPolicyStore : IExplorerRunPolicyStore
                 Value: null);
         }
 
-        var raw = key.GetValue(
-            canonical.ValueName,
-            null,
-            RegistryValueOptions.DoNotExpandEnvironmentNames);
-        if (raw is null)
+        var valueName = canonical.ValueName;
+        var valueExists = false;
+        foreach (var candidate in key.GetValueNames())
+        {
+            if (string.Equals(candidate, valueName, StringComparison.OrdinalIgnoreCase))
+            {
+                valueExists = true;
+                break;
+            }
+        }
+
+        if (!valueExists)
         {
             return new ExplorerRunPolicySnapshot(
                 KeyExists: true,
@@ -102,7 +110,21 @@ internal sealed class ExplorerRunPolicyStore : IExplorerRunPolicyStore
                 Value: null);
         }
 
-        var kind = key.GetValueKind(canonical.ValueName);
+        // 值存在但类型不受支持时 GetValue 可能返回 null。不能把这种情况
+        // 当成「值不存在」，否则后续会用 DWORD 1 覆盖并在恢复时删除原数据。
+        RegistryValueKind kind;
+        try
+        {
+            kind = key.GetValueKind(valueName);
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or System.Security.SecurityException)
+        {
+            kind = RegistryValueKind.Unknown;
+        }
+
+        var raw = key.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
         return new ExplorerRunPolicySnapshot(
             KeyExists: true,
             ValueExists: true,

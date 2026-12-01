@@ -2010,13 +2010,17 @@ public sealed class StartupSnoozeService
         AppLog.Warn("启动项审批值无法安全处理：" + valueName + " -> " + problem);
 
         var executable = ResolveGuardExecutable(kind, commandLine);
-        if (!string.IsNullOrWhiteSpace(executable))
+        if (!string.IsNullOrWhiteSpace(executable)
+            && System.IO.Path.IsPathFullyQualified(executable)
+            && !executable.StartsWith(@"\\?\", StringComparison.Ordinal)
+            && !executable.StartsWith(@"\\.\", StringComparison.Ordinal))
         {
             deferredExecutables.Add(executable);
         }
         else
         {
-            AppLog.Warn("启动项审批值无法安全处理，且无法解析出兜底程序：" + valueName);
+            AppLog.Warn("启动项审批值无法安全处理，且无法解析出完整兜底程序路径：" + valueName);
+            executable = null;
         }
 
         // 例外清单允许该启动项保持原样。其余审批值无法读写的项都必须
@@ -2231,6 +2235,16 @@ public sealed class StartupSnoozeService
             }
 
             var executable = addition.Trim();
+
+            // 日志验证要求完整文件路径；盘符相对路径（C:vendor.exe）等虽然
+            // Path.IsPathRooted 为 true，但不能写进日志，否则恢复会拒绝整份日志。
+            if (!System.IO.Path.IsPathFullyQualified(executable)
+                || executable.StartsWith(@"\\?\", StringComparison.Ordinal)
+                || executable.StartsWith(@"\\.\", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             if (known.Add(executable))
             {
                 target.Add(executable);

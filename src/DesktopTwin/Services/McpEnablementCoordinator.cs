@@ -110,9 +110,13 @@ internal sealed class McpEnablementCoordinator
 
         if (!TrySyncSessionAgent(out failure, out failureException))
         {
+            // 回滚成功会掩盖首次安装失败；把原始异常一并展示，便于排查。
+            var message = failureException is null
+                ? syncFailureMessage
+                : syncFailureMessage + " " + failureException.GetBaseException().Message;
             RollbackAfterFailure(
                 failureTitle,
-                syncFailureMessage,
+                message,
                 notifyUser: true,
                 failureException);
             return false;
