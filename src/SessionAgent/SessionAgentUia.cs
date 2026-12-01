@@ -1,0 +1,851 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+
+namespace DesktopTwinSessionAgent
+{
+    /// <summary>
+    /// 分身会话内的 UI Automation 操作。
+    ///
+    /// 这里只运行在分身端的控制线程上，元素全部来自分身桌面；主进程不会直接
+    /// 持有跨会话的 UIA 元素。高权限窗口的 UIA 仍会被 UIPI 拦截，调用方应
+    /// 根据 access_denied 错误改用 transport=rdp 的坐标输入。
+    /// </summary>
+    internal static class UiaOperations
+    {
+        private static readonly object Sync = new object();
+        private static readonly Dictionary<int, CacheEntry> ElementCache =
+            new Dictionary<int, CacheEntry>();
+        private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
+        private static int _nextElementId = 1;
+
+        private const int DefaultMaxDepth = 6;
+        private const int DefaultMaxNodes = 300;
+        private const int DefaultMaxResults = 20;
+        private const int DefaultTextLimit = 10000;
+
+        private sealed class CacheEntry
+        {
+            public AutomationElement Element;
+            public DateTime ExpiresUtc;
+        }
+
+        public static object Tree(Dictionary<string, object> args)
+        {
+            var root = ResolveWindow(args);
+            var maxDepth = GetInt(args, "maxDepth", 1, 12, DefaultMaxDepth);
+            var maxNodes = GetInt(args, "maxNodes", 1, 2000, DefaultMaxNodes);
+
+            var nodes = new List<object>();
+            var stack = new Stack<NodeFrame>();
+            stack.Push(new NodeFrame(root, 0));
+            while (stack.Count > 0 && nodes.Count < maxNodes)
+            {
+                var frame = stack.Pop();
+                var described = Describe(frame.Element, frame.Depth, includePatterns: false);
+                if (described == null)
+                {
+                    continue;
+                }
+
+                nodes.Add(described);
+                if (frame.Depth >= maxDepth)
+                {
+                    continue;
+                }
+
+                var children = GetChildren(frame.Element);
+                for (var index = children.Count - 1; index >= 0; index--)
+                {
+                    stack.Push(new NodeFrame(children[index], frame.Depth + 1));
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "nodes", nodes },
+                { "count", nodes.Count },
+                { "truncated", nodes.Count >= maxNodes }
+            };
+        }
+
+        public static object Find(Dictionary<string, object> args)
+        {
+            var window = ResolveWindow(args);
+            var conditions = new List<Condition>();
+
+            var name = GetString(args, "name", false);
+            if (name != null)
+            {
+                conditions.Add(new PropertyCondition(AutomationElement.NameProperty, name));
+            }
+
+            var automationId = GetString(args, "automationId", false);
+            if (automationId != null)
+            {
+                conditions.Add(new PropertyCondition(
+                    AutomationElement.AutomationIdProperty,
+                    automationId));
+            }
+
+            var className = GetString(args, "className", false);
+            if (className != null)
+            {
+                conditions.Add(new PropertyCondition(
+                    AutomationElement.ClassNameProperty,
+                    className));
+            }
+
+            var controlTypeName = GetString(args, "controlType", false);
+            if (controlTypeName != null)
+            {
+                var controlType = ResolveControlType(controlTypeName);
+                if (controlType == null)
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "未知的 controlType：" + controlTypeName);
+                }
+
+                conditions.Add(new PropertyCondition(
+                    AutomationElement.ControlTypeProperty,
+                    controlType));
+            }
+
+            if (conditions.Count == 0)
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "至少需要一个查找条件：name、automationId、className 或 controlType。");
+            }
+
+            var maxResults = GetInt(args, "maxResults", 1, 100, DefaultMaxResults);
+            var condition = conditions.Count == 1
+                ? conditions[0]
+                : new AndCondition(conditions.ToArray());
+
+            AutomationElementCollection found;
+            try
+            {
+                found = window.FindAll(TreeScope.Descendants, condition);
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "查找元素失败。");
+            }
+
+            var results = new List<object>();
+            for (var index = 0; index < found.Count && results.Count < maxResults; index++)
+            {
+                var described = Describe(found[index], 0, includePatterns: false);
+                if (described != null)
+                {
+                    results.Add(described);
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "elements", results },
+                { "count", results.Count },
+                { "truncated", found.Count > results.Count }
+            };
+        }
+
+        public static object Get(Dictionary<string, object> args)
+        {
+            var element = ResolveElement(args);
+            var described = Describe(element, 0, includePatterns: true);
+            if (described == null)
+            {
+                throw new AgentOperationException("element_stale", "元素已经失效。");
+            }
+
+            return described;
+        }
+
+        public static object Invoke(Dictionary<string, object> args)
+        {
+            var element = ResolveElement(args);
+            var action = GetString(args, "action", false);
+            if (action == null)
+            {
+                action = "invoke";
+            }
+
+            try
+            {
+                switch (action.ToLowerInvariant())
+                {
+                    case "invoke":
+                        InvokePattern invoke;
+                        if (TryGetPattern(element, InvokePattern.Pattern, out invoke))
+                        {
+                            invoke.Invoke();
+                            break;
+                        }
+
+                        throw PatternNotSupported("InvokePattern");
+                    case "select":
+                        SelectionItemPattern select;
+                        if (TryGetPattern(element, SelectionItemPattern.Pattern, out select))
+                        {
+                            select.Select();
+                            break;
+                        }
+
+                        throw PatternNotSupported("SelectionItemPattern");
+                    case "toggle":
+                        TogglePattern toggle;
+                        if (TryGetPattern(element, TogglePattern.Pattern, out toggle))
+                        {
+                            toggle.Toggle();
+                            break;
+                        }
+
+                        throw PatternNotSupported("TogglePattern");
+                    case "expand":
+                    case "collapse":
+                        ExpandCollapsePattern expand;
+                        if (TryGetPattern(element, ExpandCollapsePattern.Pattern, out expand))
+                        {
+                            if (action == "expand")
+                            {
+                                expand.Expand();
+                            }
+                            else
+                            {
+                                expand.Collapse();
+                            }
+
+                            break;
+                        }
+
+                        throw PatternNotSupported("ExpandCollapsePattern");
+                    case "focus":
+                        element.SetFocus();
+                        break;
+                    case "click":
+                        ClickElement(element);
+                        break;
+                    default:
+                        throw new AgentOperationException(
+                            "invalid_arguments",
+                            "action 必须是 invoke、select、toggle、expand、collapse、focus 或 click。");
+                }
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "UIA 操作失败。");
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "elementId", GetCachedId(element) },
+                { "action", action },
+                { "ok", true }
+            };
+        }
+
+        public static object SetValue(Dictionary<string, object> args)
+        {
+            var element = ResolveElement(args);
+            var text = GetString(args, "text", true);
+            try
+            {
+                ValuePattern value;
+                if (!TryGetPattern(element, ValuePattern.Pattern, out value))
+                {
+                    throw PatternNotSupported("ValuePattern");
+                }
+
+                if (value.Current.IsReadOnly)
+                {
+                    throw new AgentOperationException("read_only", "元素的值是只读的。");
+                }
+
+                value.SetValue(text);
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "写入元素值失败。");
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "elementId", GetCachedId(element) },
+                { "ok", true }
+            };
+        }
+
+        public static object GetText(Dictionary<string, object> args)
+        {
+            var element = ResolveElement(args);
+            var maxLength = GetInt(args, "maxLength", 1, 1000000, DefaultTextLimit);
+            try
+            {
+                TextPattern textPattern;
+                if (TryGetPattern(element, TextPattern.Pattern, out textPattern))
+                {
+                    return new Dictionary<string, object>
+                    {
+                        { "text", textPattern.DocumentRange.GetText(maxLength) },
+                        { "source", "textPattern" }
+                    };
+                }
+
+                ValuePattern valuePattern;
+                if (TryGetPattern(element, ValuePattern.Pattern, out valuePattern))
+                {
+                    var value = valuePattern.Current.Value;
+                    return new Dictionary<string, object>
+                    {
+                        { "text", Truncate(value, maxLength) },
+                        { "source", "valuePattern" }
+                    };
+                }
+
+                var name = element.Current.Name;
+                return new Dictionary<string, object>
+                {
+                    { "text", Truncate(name, maxLength) },
+                    { "source", "name" }
+                };
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "读取元素文本失败。");
+            }
+        }
+
+        private static AutomationElement ResolveWindow(Dictionary<string, object> args)
+        {
+            IntPtr window;
+            if (HasValue(args, "windowId"))
+            {
+                var value = GetLong(args, "windowId", 1, Int64.MaxValue);
+                window = new IntPtr(value);
+            }
+            else
+            {
+                window = DesktopNative.GetForegroundWindow();
+            }
+
+            if (window == IntPtr.Zero || !DesktopNative.IsWindow(window))
+            {
+                throw new AgentOperationException(
+                    "invalid_window",
+                    "窗口不存在或已经关闭。");
+            }
+
+            try
+            {
+                return AutomationElement.FromHandle(window);
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "无法从窗口句柄创建 UIA 元素。");
+            }
+        }
+
+        private static AutomationElement ResolveElement(Dictionary<string, object> args)
+        {
+            var elementId = GetInt(args, "elementId", 1, Int32.MaxValue, -1);
+            if (elementId < 0)
+            {
+                throw new AgentOperationException("invalid_arguments", "缺少参数: elementId");
+            }
+
+            lock (Sync)
+            {
+                CleanupExpired();
+                CacheEntry entry;
+                if (ElementCache.TryGetValue(elementId, out entry))
+                {
+                    if (entry.ExpiresUtc > DateTime.UtcNow)
+                    {
+                        entry.ExpiresUtc = DateTime.UtcNow + CacheLifetime;
+                        return entry.Element;
+                    }
+
+                    ElementCache.Remove(elementId);
+                }
+            }
+
+            throw new AgentOperationException(
+                "element_not_found",
+                "元素标识不存在或已经过期。请重新读取 UIA 树或查找元素。");
+        }
+
+        private static Dictionary<string, object> Describe(
+            AutomationElement element,
+            int depth,
+            bool includePatterns)
+        {
+            AutomationElement.AutomationElementInformation information;
+            try
+            {
+                information = element.Current;
+            }
+            catch (ElementNotAvailableException)
+            {
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            var bounds = information.BoundingRectangle;
+            var description = new Dictionary<string, object>
+            {
+                { "elementId", AddToCache(element) },
+                { "depth", depth },
+                { "name", information.Name ?? string.Empty },
+                { "automationId", information.AutomationId ?? string.Empty },
+                { "className", information.ClassName ?? string.Empty },
+                { "controlType", StripControlTypePrefix(
+                    information.ControlType == null
+                        ? string.Empty
+                        : information.ControlType.ProgrammaticName) },
+                { "localizedControlType", information.LocalizedControlType ?? string.Empty },
+                { "isEnabled", information.IsEnabled },
+                { "isOffscreen", information.IsOffscreen },
+                { "isKeyboardFocusable", information.IsKeyboardFocusable },
+                { "hasKeyboardFocus", information.HasKeyboardFocus },
+                { "isPassword", information.IsPassword },
+                { "processId", information.ProcessId },
+                {
+                    "bounds",
+                    new Dictionary<string, object>
+                    {
+                        { "left", bounds.IsEmpty ? 0 : (int)bounds.Left },
+                        { "top", bounds.IsEmpty ? 0 : (int)bounds.Top },
+                        { "width", bounds.IsEmpty ? 0 : (int)bounds.Width },
+                        { "height", bounds.IsEmpty ? 0 : (int)bounds.Height }
+                    }
+                }
+            };
+
+            try
+            {
+                description["runtimeId"] = element.GetRuntimeId();
+            }
+            catch (Exception)
+            {
+                description["runtimeId"] = new int[0];
+            }
+
+            if (includePatterns)
+            {
+                var patterns = new List<string>();
+                try
+                {
+                    foreach (var pattern in element.GetSupportedPatterns())
+                    {
+                        patterns.Add(StripPatternPrefix(pattern.ProgrammaticName));
+                    }
+                }
+                catch (Exception)
+                {
+                    // 读取模式失败不影响属性返回。
+                }
+
+                description["patterns"] = patterns;
+                description["helpText"] = information.HelpText ?? string.Empty;
+                description["acceleratorKey"] = information.AcceleratorKey ?? string.Empty;
+                description["accessKey"] = information.AccessKey ?? string.Empty;
+                description["frameworkId"] = information.FrameworkId ?? string.Empty;
+            }
+
+            return description;
+        }
+
+        private static List<AutomationElement> GetChildren(AutomationElement element)
+        {
+            var children = new List<AutomationElement>();
+            try
+            {
+                var walker = TreeWalker.RawViewWalker;
+                var child = walker.GetFirstChild(element);
+                var guard = 0;
+                while (child != null && guard < 1000)
+                {
+                    children.Add(child);
+                    child = walker.GetNextSibling(child);
+                    guard++;
+                }
+            }
+            catch (Exception)
+            {
+                // 树遍历中单个节点失效时保留已经拿到的子节点。
+            }
+
+            return children;
+        }
+
+        private static void ClickElement(AutomationElement element)
+        {
+            // 先尝试语义调用；没有 InvokePattern 的控件再退回鼠标坐标点击。
+            InvokePattern invoke;
+            if (TryGetPattern(element, InvokePattern.Pattern, out invoke))
+            {
+                invoke.Invoke();
+                return;
+            }
+
+            TogglePattern toggle;
+            if (TryGetPattern(element, TogglePattern.Pattern, out toggle))
+            {
+                toggle.Toggle();
+                return;
+            }
+
+            SelectionItemPattern select;
+            if (TryGetPattern(element, SelectionItemPattern.Pattern, out select))
+            {
+                select.Select();
+                return;
+            }
+
+            var bounds = element.Current.BoundingRectangle;
+            if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                throw new AgentOperationException(
+                    "element_not_clickable",
+                    "元素没有可点击的屏幕区域。");
+            }
+
+            var x = (int)(bounds.Left + (bounds.Width / 2));
+            var y = (int)(bounds.Top + (bounds.Height / 2));
+            DesktopOperations.MouseClick(new Dictionary<string, object>
+            {
+                { "x", x },
+                { "y", y },
+                { "button", "left" },
+                { "clicks", 1 }
+            });
+        }
+
+        private static bool TryGetPattern<T>(AutomationElement element, AutomationPattern pattern, out T typed)
+            where T : class
+        {
+            object instance;
+            if (element.TryGetCurrentPattern(pattern, out instance))
+            {
+                typed = instance as T;
+                return typed != null;
+            }
+
+            typed = null;
+            return false;
+        }
+
+        private static AgentOperationException PatternNotSupported(string name)
+        {
+            return new AgentOperationException(
+                "pattern_not_supported",
+                "元素不支持 " + name + "。");
+        }
+
+        private static AgentOperationException MapException(Exception exception, string fallback)
+        {
+            if (exception is ElementNotAvailableException)
+            {
+                return new AgentOperationException("element_stale", "元素已经失效。");
+            }
+
+            if (exception is UnauthorizedAccessException)
+            {
+                return new AgentOperationException("access_denied", fallback);
+            }
+
+            var comException = exception as COMException;
+            if (comException != null && comException.ErrorCode == unchecked((int)0x80070005))
+            {
+                return new AgentOperationException("access_denied", fallback);
+            }
+
+            return new AgentOperationException(
+                "uia_failed",
+                fallback + " " + exception.Message);
+        }
+
+        private static int AddToCache(AutomationElement element)
+        {
+            lock (Sync)
+            {
+                CleanupExpired();
+                var elementId = _nextElementId++;
+                if (_nextElementId <= 0)
+                {
+                    _nextElementId = 1;
+                }
+
+                ElementCache[elementId] = new CacheEntry
+                {
+                    Element = element,
+                    ExpiresUtc = DateTime.UtcNow + CacheLifetime
+                };
+                return elementId;
+            }
+        }
+
+        private static int GetCachedId(AutomationElement element)
+        {
+            lock (Sync)
+            {
+                foreach (var pair in ElementCache)
+                {
+                    if (ReferenceEquals(pair.Value.Element, element))
+                    {
+                        return pair.Key;
+                    }
+                }
+            }
+
+            return AddToCache(element);
+        }
+
+        private static void CleanupExpired()
+        {
+            var now = DateTime.UtcNow;
+            var expired = new List<int>();
+            foreach (var pair in ElementCache)
+            {
+                if (pair.Value.ExpiresUtc <= now)
+                {
+                    expired.Add(pair.Key);
+                }
+            }
+
+            foreach (var key in expired)
+            {
+                ElementCache.Remove(key);
+            }
+        }
+
+        private static string Truncate(string value, int maxLength)
+        {
+            if (value == null)
+            {
+                return string.Empty;
+            }
+
+            return value.Length <= maxLength ? value : value.Substring(0, maxLength);
+        }
+
+        private static string StripControlTypePrefix(string value)
+        {
+            const string prefix = "ControlType.";
+            return value != null && value.StartsWith(prefix, StringComparison.Ordinal)
+                ? value.Substring(prefix.Length)
+                : value;
+        }
+
+        private static string StripPatternPrefix(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return value;
+            }
+
+            var identifiersIndex = value.IndexOf(
+                "PatternIdentifiers",
+                StringComparison.Ordinal);
+            if (identifiersIndex > 0)
+            {
+                return value.Substring(0, identifiersIndex);
+            }
+
+            const string suffix = ".Pattern";
+            return value.EndsWith(suffix, StringComparison.Ordinal)
+                ? value.Substring(0, value.Length - suffix.Length)
+                : value;
+        }
+
+        private static ControlType ResolveControlType(string value)
+        {
+            if (value == null)
+            {
+                return null;
+            }
+
+            var name = value.Trim();
+            const string prefix = "ControlType.";
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                name = name.Substring(prefix.Length);
+            }
+
+            switch (name.ToLowerInvariant())
+            {
+                case "button": return ControlType.Button;
+                case "calendar": return ControlType.Calendar;
+                case "checkbox": return ControlType.CheckBox;
+                case "combobox": return ControlType.ComboBox;
+                case "edit": return ControlType.Edit;
+                case "hyperlink": return ControlType.Hyperlink;
+                case "image": return ControlType.Image;
+                case "list": return ControlType.List;
+                case "listitem": return ControlType.ListItem;
+                case "menu": return ControlType.Menu;
+                case "menubar": return ControlType.MenuBar;
+                case "menuitem": return ControlType.MenuItem;
+                case "pane": return ControlType.Pane;
+                case "progressbar": return ControlType.ProgressBar;
+                case "radiobutton": return ControlType.RadioButton;
+                case "scrollbar": return ControlType.ScrollBar;
+                case "slider": return ControlType.Slider;
+                case "spinner": return ControlType.Spinner;
+                case "splitbutton": return ControlType.SplitButton;
+                case "statusbar": return ControlType.StatusBar;
+                case "tab": return ControlType.Tab;
+                case "tabitem": return ControlType.TabItem;
+                case "table": return ControlType.Table;
+                case "text": return ControlType.Text;
+                case "thumb": return ControlType.Thumb;
+                case "titlebar": return ControlType.TitleBar;
+                case "toolbar": return ControlType.ToolBar;
+                case "tooltip": return ControlType.ToolTip;
+                case "tree": return ControlType.Tree;
+                case "treeitem": return ControlType.TreeItem;
+                case "window": return ControlType.Window;
+                case "document": return ControlType.Document;
+                case "custom": return ControlType.Custom;
+                case "group": return ControlType.Group;
+                case "header": return ControlType.Header;
+                case "headeritem": return ControlType.HeaderItem;
+                case "datagrid": return ControlType.DataGrid;
+                case "dataitem": return ControlType.DataItem;
+                case "separator": return ControlType.Separator;
+                default: return null;
+            }
+        }
+
+        private static bool HasValue(Dictionary<string, object> args, string name)
+        {
+            object raw;
+            return args.TryGetValue(name, out raw) && raw != null;
+        }
+
+        private static string GetString(Dictionary<string, object> args, string name, bool required)
+        {
+            object raw;
+            if (!args.TryGetValue(name, out raw) || raw == null)
+            {
+                if (required)
+                {
+                    throw new AgentOperationException("invalid_arguments", "缺少参数: " + name);
+                }
+
+                return null;
+            }
+
+            var value = raw as string;
+            if (value == null)
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "参数 " + name + " 必须是字符串。");
+            }
+
+            return value;
+        }
+
+        private static int GetInt(
+            Dictionary<string, object> args,
+            string name,
+            int minimum,
+            int maximum,
+            int defaultValue)
+        {
+            object raw;
+            if (!args.TryGetValue(name, out raw) || raw == null)
+            {
+                return defaultValue;
+            }
+
+            long value;
+            try
+            {
+                value = Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "参数 " + name + " 必须是整数。");
+            }
+
+            if (value < minimum || value > maximum)
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "参数 " + name + " 超出允许范围。");
+            }
+
+            return (int)value;
+        }
+
+        private static long GetLong(
+            Dictionary<string, object> args,
+            string name,
+            long minimum,
+            long maximum)
+        {
+            object raw;
+            if (!args.TryGetValue(name, out raw) || raw == null)
+            {
+                throw new AgentOperationException("invalid_arguments", "缺少参数: " + name);
+            }
+
+            long value;
+            try
+            {
+                value = Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "参数 " + name + " 必须是整数。");
+            }
+
+            if (value < minimum || value > maximum)
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "参数 " + name + " 超出允许范围。");
+            }
+
+            return value;
+        }
+
+        private struct NodeFrame
+        {
+            public NodeFrame(AutomationElement element, int depth)
+            {
+                Element = element;
+                Depth = depth;
+            }
+
+            public AutomationElement Element;
+            public int Depth;
+        }
+    }
+}

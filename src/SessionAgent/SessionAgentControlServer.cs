@@ -447,6 +447,18 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.ClipboardRead();
                 case "desktop_clipboard_write":
                     return DesktopOperations.ClipboardWrite(args);
+                case "desktop_uia_tree":
+                    return UiaOperations.Tree(args);
+                case "desktop_uia_find":
+                    return UiaOperations.Find(args);
+                case "desktop_uia_get":
+                    return UiaOperations.Get(args);
+                case "desktop_uia_invoke":
+                    return UiaOperations.Invoke(args);
+                case "desktop_uia_set_value":
+                    return UiaOperations.SetValue(args);
+                case "desktop_uia_get_text":
+                    return UiaOperations.GetText(args);
                 default:
                     throw new AgentOperationException("unknown_operation", "未知控制操作: " + operation);
             }

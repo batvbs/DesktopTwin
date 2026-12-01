@@ -56,17 +56,23 @@
 			<SessionAgentSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentProgram.cs</SessionAgentSource>
 			<SessionAgentControlSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentControlServer.cs</SessionAgentControlSource>
 			<SessionAgentNativeSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentDesktopNative.cs</SessionAgentNativeSource>
+			<SessionAgentUiaSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentUia.cs</SessionAgentUiaSource>
 			<SessionAgentManifest>$(MSBuildThisFileDirectory)..\SessionAgent\app.manifest</SessionAgentManifest>
 			<SessionAgentIcon>$(MSBuildProjectDirectory)\Assets\DesktopTwin.ico</SessionAgentIcon>
 			<SessionAgentOutput>$(IntermediateOutputPath)DesktopTwin.Agent.exe</SessionAgentOutput>
 			<SessionAgentCompiler>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319\csc.exe</SessionAgentCompiler>
 			<SessionAgentCompiler Condition="!Exists('$(SessionAgentCompiler)')">$(WINDIR)\Microsoft.NET\Framework\v4.0.30319\csc.exe</SessionAgentCompiler>
+			<!-- UIAutomation 不在 .NET Framework 的默认引用集中，必须显式指向 WPF 目录。 -->
+			<SessionAgentWpfDirectory>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319\WPF</SessionAgentWpfDirectory>
+			<SessionAgentWpfDirectory Condition="!Exists('$(SessionAgentWpfDirectory)\UIAutomationClient.dll')">$(WINDIR)\Microsoft.NET\Framework\v4.0.30319\WPF</SessionAgentWpfDirectory>
 		</PropertyGroup>
 
 		<Error Condition="!Exists('$(SessionAgentCompiler)')"
 		       Text="找不到 .NET Framework 的编译器，无法构建分身端代理。" />
+		<Error Condition="!Exists('$(SessionAgentWpfDirectory)\UIAutomationClient.dll')"
+		       Text="找不到 UIAutomationClient.dll，无法构建分身端代理。" />
 		<MakeDir Directories="$(IntermediateOutputPath)" />
-		<Exec Command="&quot;$(SessionAgentCompiler)&quot; /nologo /target:winexe /optimize+ /win32manifest:&quot;$(SessionAgentManifest)&quot; /win32icon:&quot;$(SessionAgentIcon)&quot; /out:&quot;$(SessionAgentOutput)&quot; /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll &quot;$(SessionAgentSource)&quot; &quot;$(SessionAgentControlSource)&quot; &quot;$(SessionAgentNativeSource)&quot;" />
+		<Exec Command="&quot;$(SessionAgentCompiler)&quot; /nologo /target:winexe /optimize+ /win32manifest:&quot;$(SessionAgentManifest)&quot; /win32icon:&quot;$(SessionAgentIcon)&quot; /out:&quot;$(SessionAgentOutput)&quot; /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:&quot;$(SessionAgentWpfDirectory)\UIAutomationClient.dll&quot; /reference:&quot;$(SessionAgentWpfDirectory)\UIAutomationTypes.dll&quot; /reference:&quot;$(SessionAgentWpfDirectory)\WindowsBase.dll&quot; &quot;$(SessionAgentSource)&quot; &quot;$(SessionAgentControlSource)&quot; &quot;$(SessionAgentNativeSource)&quot; &quot;$(SessionAgentUiaSource)&quot;" />
 
 		<ItemGroup>
 			<EmbeddedResource Include="$(SessionAgentOutput)" LogicalName="DesktopTwin.Agent.exe" />

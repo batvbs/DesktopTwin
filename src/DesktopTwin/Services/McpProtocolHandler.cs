@@ -166,6 +166,9 @@ internal sealed class McpProtocolHandler
             ["instructions"] =
                 "Controls the isolated Windows child-session desktop hosted by DesktopTwin. "
                 + "Start with desktop_get_info and desktop_screenshot. Use desktop_list_windows before focusing or closing a window. "
+                + "Use desktop_session_* to start, log off, disconnect, reconnect, mute, resize or switch input mode. "
+                + "Use desktop_uia_* for accessibility automation and desktop_terminal_exec for shell commands (elevated=true for administrator). "
+                + "Mouse and keyboard tools accept transport=agent|rdp|auto; transport=rdp goes through the RDP client and works on elevated windows. "
                 + "Coordinates are child-desktop screen coordinates; mouse and keyboard input never target the host desktop."
         };
     }

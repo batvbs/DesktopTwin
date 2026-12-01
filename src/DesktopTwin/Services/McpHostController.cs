@@ -68,7 +68,8 @@ internal sealed class McpHostController : IMcpHostController
         "desktop_session_reconnect",
         "desktop_session_set_muted",
         "desktop_session_set_resolution",
-        "desktop_session_set_input_mode"
+        "desktop_session_set_input_mode",
+        "desktop_terminal_exec"
     };
 
     /// <summary>
@@ -123,6 +124,7 @@ internal sealed class McpHostController : IMcpHostController
                 "desktop_session_set_muted" => await SetMutedAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_session_set_resolution" => await SetResolutionAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_session_set_input_mode" => await SetInputModeAsync(arguments, cancellationToken).ConfigureAwait(false),
+                "desktop_terminal_exec" => await TerminalExecAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_mouse_move" => await RdpMouseMoveAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_mouse_click" => await RdpMouseClickAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_mouse_drag" => await RdpMouseDragAsync(arguments, cancellationToken).ConfigureAwait(false),
@@ -290,6 +292,50 @@ internal sealed class McpHostController : IMcpHostController
 
         var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
         return McpHostResult.Success(status);
+    }
+
+    private async Task<McpHostResult> TerminalExecAsync(
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        var command = ReadString(arguments, "command");
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return McpHostResult.Failure("invalid_arguments", "缺少参数 command。");
+        }
+
+        var workingDirectory = ReadString(arguments, "workingDirectory");
+        var timeoutMs = TryReadInt(arguments, "timeoutMs", out var parsedTimeout)
+            ? parsedTimeout
+            : 30_000;
+        var elevated = TryReadBool(arguments, "elevated", out var parsedElevated) && parsedElevated;
+
+        try
+        {
+            var result = await ChildSessionTerminalRunner.ExecuteAsync(
+                command,
+                workingDirectory,
+                timeoutMs,
+                elevated,
+                cancellationToken).ConfigureAwait(false);
+            return McpHostResult.Success(new JsonObject
+            {
+                ["exitCode"] = result.ExitCode,
+                ["timedOut"] = result.TimedOut,
+                ["truncated"] = result.Truncated,
+                ["elevated"] = elevated,
+                ["output"] = result.Output
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("MCP 终端命令执行失败。", exception);
+            return McpHostResult.Failure("terminal_failed", exception.Message);
+        }
     }
 
     private async Task<McpHostResult> RdpMouseMoveAsync(

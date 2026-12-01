@@ -65,12 +65,14 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(25, tools.Count);
+        Assert.Equal(32, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_keyboard_hotkey");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_clipboard_write");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_start");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_set_resolution");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_tree");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_invoke");
     }
 
     [Fact]

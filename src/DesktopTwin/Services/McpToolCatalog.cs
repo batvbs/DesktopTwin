@@ -81,6 +81,12 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"mode":{"type":"string","enum":["watch","control"]}},"required":["mode"],"additionalProperties":false}
                 """),
             Tool(
+                "desktop_terminal_exec",
+                "Run a command in the child Windows session and return its combined output and exit code. elevated=true runs it with the highest available token through a temporary scheduled task, so it works even when the child session agent is not elevated.",
+                """
+                {"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":100000},"workingDirectory":{"type":"string"},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"elevated":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_get_info",
                 "Get the child desktop geometry, virtual screen bounds, cursor position, DPI and current session id.",
                 """
@@ -169,6 +175,42 @@ internal static class McpToolCatalog
                 "Terminate a process by process id. Only processes in the child session may be terminated.",
                 """
                 {"type":"object","properties":{"processId":{"type":"integer","minimum":1}},"required":["processId"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_tree",
+                "Read the UI Automation tree of a child-desktop window. windowId defaults to the foreground child window. Returns elementId values usable by the other desktop_uia_* tools.",
+                """
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300}},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_find",
+                "Find UI Automation elements in a child-desktop window by name, automationId, className and/or controlType. Returns elementId values usable by the other desktop_uia_* tools.",
+                """
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"name":{"type":"string"},"automationId":{"type":"string"},"className":{"type":"string"},"controlType":{"type":"string"},"maxResults":{"type":"integer","minimum":1,"maximum":100,"default":20}},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_get",
+                "Read properties, bounds and supported UI Automation patterns of a cached element.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1}},"required":["elementId"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_invoke",
+                "Invoke, select, toggle, expand, collapse or focus a cached UI Automation element. action=click tries semantic patterns first and falls back to a mouse click at the element center.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"action":{"type":"string","enum":["invoke","select","toggle","expand","collapse","focus","click"],"default":"invoke"}},"required":["elementId"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_set_value",
+                "Write text into a cached element that supports UI Automation ValuePattern.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"text":{"type":"string","maxLength":100000}},"required":["elementId","text"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_get_text",
+                "Read text from a cached element using TextPattern, ValuePattern or its name. maxLength bounds the returned string.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"maxLength":{"type":"integer","minimum":1,"maximum":1000000,"default":10000}},"required":["elementId"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_clipboard_read",

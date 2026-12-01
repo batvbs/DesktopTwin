@@ -957,6 +957,24 @@ public static class ChildSessionProcessLauncher
         }
     }
 
+    /// <summary>
+    /// 在分身会话里运行一条终端命令（cmd.exe + 脚本），可选管理员权限。
+    /// 与 <see cref="RunInSession"/> 的区别是允许选择 RunLevel Highest。
+    /// </summary>
+    internal static void RunCommandInSession(
+        uint sessionId,
+        string executablePath,
+        string arguments,
+        bool runAsAdministrator)
+    {
+        LaunchWithTemporaryTask(
+            sessionId,
+            executablePath,
+            arguments,
+            Path.GetDirectoryName(executablePath) ?? string.Empty,
+            runAsAdministrator);
+    }
+
     private static void LaunchWithTemporaryTask(
         uint childSessionId,
         string executablePath,
