@@ -199,6 +199,10 @@ public sealed class StartupGuardServiceTests
     {
         Assert.False(StartupGuardService.IsProtectedSecurityExecutable(
             @"C:\Users\Public\HipsTray.exe"));
+        Assert.False(StartupGuardService.IsProtectedSecurityExecutable(
+            @"C:\Users\Public\windows\system32\HipsTray.exe"));
+        Assert.False(StartupGuardService.IsProtectedSecurityExecutable(
+            @"C:\Users\Public\Huorong\Sysdiag\bin\HipsTray.exe"));
     }
 
     [Fact]
@@ -225,7 +229,9 @@ public sealed class StartupGuardServiceTests
             parentProcessId: 42,
             processStartedAt: LogonTime,
             exactPaths,
-            _ => null));
+            processId => processId == 42
+                ? new ProcessAncestryInfo(42, 0, 0, LogonTime.AddMinutes(-1), null)
+                : null));
     }
 
     [Fact]

@@ -184,7 +184,11 @@ public sealed class LaunchSettings
     // 以下字段属于旧版单目标设置，仅用于 v3 迁移，迁移后清空。
     public string? TargetPath { get; set; }
     public string TargetArguments { get; set; } = string.Empty;
-    public bool AutoLaunchOnConnect { get; set; }
+    /// <summary>
+    /// 旧版单目标设置里的「连接后自动启动」。可空是为了区分旧文件里
+    /// 缺省（旧版默认 true）和显式 false。
+    /// </summary>
+    public bool? AutoLaunchOnConnect { get; set; }
     public bool RunAsAdministrator { get; set; }
     public string? ElevatedAutoLaunchConsent { get; set; }
     public List<string> RecentTargets { get; set; } = [];

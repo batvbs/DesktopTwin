@@ -294,37 +294,44 @@ internal sealed class SessionAgentService : IDisposable
             return false;
         }
 
-        string normalizedAgent;
-        try
-        {
-            normalizedAgent = Path.GetFullPath(agentPath);
-        }
-        catch (Exception exception) when (exception is ArgumentException
-                                              or NotSupportedException
-                                              or PathTooLongException)
-        {
-            return false;
-        }
-
         var expanded = Environment.ExpandEnvironmentVariables(commandLine).TrimStart();
         var quoted = expanded.StartsWith('"');
-        var pathText = quoted ? expanded[1..] : expanded;
-        if (!pathText.StartsWith(normalizedAgent, StringComparison.OrdinalIgnoreCase))
+        if (quoted && expanded.IndexOf('"', 1) < 0)
+        {
+            // 残缺的引号命令不能被 Trim('"') 当成合法路径。
+            return false;
+        }
+
+        var candidate = RunOnceClassifier.ParseExecutable(expanded);
+        if (string.IsNullOrWhiteSpace(candidate))
         {
             return false;
         }
 
-        var nextIndex = normalizedAgent.Length;
-        if (quoted)
+        var candidateStart = quoted ? 1 : 0;
+        if (!expanded.AsSpan(candidateStart).StartsWith(candidate, StringComparison.OrdinalIgnoreCase))
         {
-            // 开头有双引号时，路径结束后必须有配对的结束引号；不能把
-            // ""...DesktopTwin.Agent.exe" 这种残缺命令误认成本产品启动项。
-            return nextIndex < pathText.Length
-                && pathText[nextIndex] == '"'
-                && (nextIndex + 1 == pathText.Length || char.IsWhiteSpace(pathText[nextIndex + 1]));
+            return false;
         }
 
-        return nextIndex == pathText.Length || char.IsWhiteSpace(pathText[nextIndex]);
+        // 路径结束后必须是空白或配对的结束引号；反引号、后缀和包装命令
+        // 一律不算本产品所有。
+        var remainder = expanded[(candidateStart + candidate.Length)..];
+        if (remainder.StartsWith('"'))
+        {
+            remainder = remainder[1..];
+        }
+
+        if (remainder.Length > 0 && !char.IsWhiteSpace(remainder[0]))
+        {
+            return false;
+        }
+
+        // Run 值可能用 ".\DesktopTwin.Agent.exe" 或 8.3/卷别名引用同一个
+        // 映像；按最终路径比较，避免保留会删除仍在引用的旧镜像。
+        return ProcessNativeMethods.TryNormalizeImagePath(candidate, out var candidatePath)
+               && ProcessNativeMethods.TryNormalizeImagePath(agentPath, out var expectedPath)
+               && string.Equals(candidatePath, expectedPath, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -646,6 +653,9 @@ internal sealed class SessionAgentService : IDisposable
 
         var nextHotkey = string.IsNullOrWhiteSpace(hotkey) ? null : hotkey;
         var nextControlPipe = string.IsNullOrWhiteSpace(controlPipe) ? null : controlPipe;
+        var previousHotkey = _hotkeyArgument;
+        var previousControlPipe = _controlPipeArgument;
+        var previousNeedsRestart = NeedsRestart;
         if (!string.Equals(_hotkeyArgument, nextHotkey, StringComparison.Ordinal)
             || !string.Equals(_controlPipeArgument, nextControlPipe, StringComparison.Ordinal))
         {
@@ -670,6 +680,11 @@ internal sealed class SessionAgentService : IDisposable
                     break;
 
                 case AgentWriteOutcome.FailedRolledBack:
+                    // 旧镜像仍在运行；本次新参数没有落地，不能继续改写登录任务
+                    // 或 Run 项，否则会出现“报告失败但启动配置已改变”。
+                    _hotkeyArgument = previousHotkey;
+                    _controlPipeArgument = previousControlPipe;
+                    NeedsRestart = previousNeedsRestart;
                     updateError = Locale.Get("Agent.Error.UpdateRolledBack");
                     AppLog.Warn(updateError);
                     break;
@@ -681,6 +696,15 @@ internal sealed class SessionAgentService : IDisposable
         {
             error = Locale.Format("Agent.Error.ReleaseFailed", exception.Message);
             AppLog.Warn(error, exception);
+            return false;
+        }
+
+        if (updateError is not null)
+        {
+            // 旧代理仍然可用，轮询继续；启动项/登录任务保持上次成功安装的状态。
+            _pollingDesired = true;
+            pollingReady = true;
+            error = updateError;
             return false;
         }
 
@@ -935,6 +959,10 @@ internal sealed class SessionAgentService : IDisposable
                 // 登录身份已变化或无法确认：旧宽限不能再让新会话冒充在线。
                 _lastLaunchTickCount = -1;
                 _lastLaunchIdentity = null;
+                // 进程探测缓存也必须失效，否则 HasLiveAgentProcess 会在
+                // 3 秒内继续返回上一个登录的结果。
+                Interlocked.Exchange(ref _lastAgentProbeTicks, 0);
+                _lastAgentProbeResult = false;
             }
         }
 
@@ -1307,7 +1335,14 @@ internal sealed class SessionAgentService : IDisposable
         var hasUnknown = false;
         foreach (var candidate in candidates)
         {
-            if (candidate.SessionId is null || candidate.SessionId <= 0)
+            if (candidate.SessionId == 0)
+            {
+                // 目标子会话号必须为正；已确认在 Session 0 的候选不可能
+                // 属于目标会话，不是“身份未知”。
+                continue;
+            }
+
+            if (candidate.SessionId is null || candidate.SessionId < 0)
             {
                 hasUnknown = true;
                 continue;

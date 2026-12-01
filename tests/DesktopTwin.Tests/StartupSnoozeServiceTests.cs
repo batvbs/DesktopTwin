@@ -117,6 +117,7 @@ public sealed class StartupSnoozeServiceTests
                      Task("<Settings><Enabled> </Enabled></Settings>"),
                      Task("<Settings><Enabled>2</Enabled></Settings>"),
                      Task("<Settings><Enabled>true</Enabled><Enabled>false</Enabled></Settings>"),
+                     Task("<Settings><Enabled><Unexpected>false</Unexpected></Enabled></Settings>"),
                      Task("<Settings /><Settings />")
                  })
         {
@@ -2014,8 +2015,10 @@ public sealed class StartupSnoozeServiceTests
             Assert.True(result.Success, result.Message);
             var updated = ReadTestJournal(service);
             Assert.Empty(updated.Registry);
-            Assert.Contains(@"C:\Apps\GameViewerServer.exe", updated.DeferredExecutables);
+            Assert.DoesNotContain(@"C:\Apps\GameViewerServer.exe", updated.DeferredExecutables);
+            Assert.Contains(@"C:\Apps\GameViewerServer.exe", updated.GuardOnlyExecutables);
             Assert.Contains(@"C:\Apps\GameViewerServer.exe", result.ManagedStartupExecutables);
+            Assert.DoesNotContain(@"C:\Apps\GameViewerServer.exe", result.StartupExecutables);
         });
     }
 
@@ -2516,7 +2519,8 @@ public sealed class StartupSnoozeServiceTests
             Assert.NotNull(journal);
             // 该条目不参与审批值校验、不写 StartupApproved，也不会被恢复逻辑处理。
             Assert.Empty(journal!.Registry);
-            Assert.Contains(@"C:\Apps\GameViewer.exe", journal.DeferredExecutables);
+            Assert.DoesNotContain(@"C:\Apps\GameViewer.exe", journal.DeferredExecutables);
+            Assert.Contains(@"C:\Apps\GameViewer.exe", journal.GuardOnlyExecutables);
             Assert.True(journal.Completed);
         });
     }

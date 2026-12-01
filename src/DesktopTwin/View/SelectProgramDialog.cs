@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using DesktopTwin.Localization;
+using DesktopTwin.Services;
 using Microsoft.Win32;
 using Wpf.Ui.Controls;
 
@@ -117,22 +118,30 @@ internal static class SelectProgramDialog
         void Commit()
         {
             var path = pathBox.Text.Trim();
-            if (string.IsNullOrWhiteSpace(path) || !System.IO.Path.IsPathFullyQualified(path))
+            string fullPath;
+            try
             {
-                errorText.Text = Locale.Get("LaunchManager.InvalidPath");
-                errorText.Visibility = Visibility.Visible;
-                return;
+                // 与真正启动时共用同一套规则，避免选到存在的 .txt 或 UNC
+                // 路径后在启动阶段才失败。
+                fullPath = ChildSessionProcessLauncher.ValidateExecutablePath(path);
             }
-
-            if (!File.Exists(path))
+            catch (FileNotFoundException)
             {
                 errorText.Text = Locale.Get("LaunchManager.FileNotFound");
                 errorText.Visibility = Visibility.Visible;
                 return;
             }
+            catch (Exception exception) when (exception is ArgumentException
+                                                  or NotSupportedException
+                                                  or PathTooLongException)
+            {
+                errorText.Text = Locale.Get("LaunchManager.InvalidExecutable");
+                errorText.Visibility = Visibility.Visible;
+                return;
+            }
 
             completion.TrySetResult(new SelectProgramResult(
-                System.IO.Path.GetFullPath(path),
+                fullPath,
                 adminBox.IsChecked == true));
             dialog.Close();
         }

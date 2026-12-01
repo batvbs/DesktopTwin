@@ -1280,10 +1280,13 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
         var extendedDisconnectReason = TryGetExtendedDisconnectReason();
 
-        // 已建立连接后的断开（用户在分身内注销/断开、网络中断、系统回收）按正常
-        // 结束处理：不重连、不弹诊断面板；连接状态由 WTS 轮询更新。
-        // 只有连接尝试期间的失败才需要报告给上层。
-        if (_connectionFailureReported || !failedWhileConnecting)
+        // 已建立连接后的断开要区分用户主动断开/注销和真正的异常断开。
+        // 原因 1（本地主动）与 2（远端用户）保持静默，避免用户注销时弹诊断；
+        // 网络中断、系统回收等仍交给上层诊断。
+        if (!ShouldReportDisconnect(
+                failedWhileConnecting,
+                _connectionFailureReported,
+                disconnectReason))
         {
             return;
         }
@@ -1307,6 +1310,28 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             disconnectReason,
             extendedDisconnectReason,
             isLogonFailure: isLogonFailure);
+    }
+
+    /// <summary>
+    /// 是否把一次断开上报为失败。连接尝试期间的失败一律上报；已建立连接后
+    /// 只有用户主动断开/注销（原因 1、2）保持静默，其余异常断开仍需诊断。
+    /// </summary>
+    internal static bool ShouldReportDisconnect(
+        bool failedWhileConnecting,
+        bool failureAlreadyReported,
+        int disconnectReason)
+    {
+        if (failureAlreadyReported)
+        {
+            return false;
+        }
+
+        if (failedWhileConnecting)
+        {
+            return true;
+        }
+
+        return disconnectReason is not (1 or 2);
     }
 
     private async void ConnectPendingReconnect()

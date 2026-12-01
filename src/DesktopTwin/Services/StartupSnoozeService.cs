@@ -673,6 +673,13 @@ public sealed class StartupSnoozeService
                             "启动项状态已发生变化，且恢复原值失败：" + recovery.Message,
                             recovery.Warnings);
                     }
+
+                    // 恢复成功后本次调用仍停留在旧日志分支；重新进入新隔离
+                    // 路径，避免要求用户再点一次启动。
+                    return EnsureSnoozedCore(
+                        adoptExistingJournal: false,
+                        requireAbsentSession: requireAbsentSession,
+                        mode);
                 }
 
                 if (!_appliedInThisInstance)
@@ -698,7 +705,7 @@ public sealed class StartupSnoozeService
                                 .Select(ResolveGuardExecutable)
                                 .Where(executable => !string.IsNullOrWhiteSpace(executable))
                                 .Select(executable => executable!);
-                        if (AppendGuardExecutables(existing.DeferredExecutables, additions))
+                        if (AppendGuardExecutables(existing.GuardOnlyExecutables, additions))
                         {
                             // 新的启动项守卫目标只影响已在运行的子会话，
                             // 不改变任何启动项的审批值或恢复原值。
@@ -770,7 +777,7 @@ public sealed class StartupSnoozeService
                         // 但厂商服务仍可能在登录后直接拉起同一程序的辅助进程。
                         // 这里只读枚举启动项作为常驻守卫目标，不改第三方启动值。
                         AppendGuardExecutables(
-                            journal.DeferredExecutables,
+                            journal.GuardOnlyExecutables,
                             CollectRegistryGuardExecutables(warnings));
                     }
                 }
@@ -792,7 +799,7 @@ public sealed class StartupSnoozeService
                     if (!isolateRegistryStartupEntries)
                     {
                         AppendGuardExecutables(
-                            journal.DeferredExecutables,
+                            journal.GuardOnlyExecutables,
                             snapshot.Registry
                                 .Select(ResolveGuardExecutable)
                                 .Where(executable => !string.IsNullOrWhiteSpace(executable))
@@ -1874,6 +1881,28 @@ public sealed class StartupSnoozeService
                     }
                 }
 
+                if (exists && originalBytes is { Length: > 16 * 1024 })
+                {
+                    // 恢复端 ValidateBase64 只接受 16 KiB 以内的原始值；
+                    // 采集时若写入更大的值，整份日志下次会无法加载。
+                    RecordUnsupportedApproval(
+                        warnings,
+                        deferredExecutables,
+                        blockedStartupItems,
+                        exceptions,
+                        string.Format(
+                            CultureInfo.InvariantCulture,
+                            "{0}|{1}|{2}",
+                            target.HiveName,
+                            target.ApprovedView,
+                            valueName),
+                        "RunValue",
+                        valueName,
+                        commandLine,
+                        "原始注册表值超过 16 KiB，无法安全恢复");
+                    continue;
+                }
+
                 entries.Add(new StartupSnoozeRegistryEntry
                 {
                     Kind = "RunValue",
@@ -2346,6 +2375,26 @@ public sealed class StartupSnoozeService
                     }
                 }
 
+                if (exists && bytes is { Length: > 16 * 1024 })
+                {
+                    RecordUnsupportedApproval(
+                        warnings,
+                        deferredExecutables,
+                        blockedStartupItems,
+                        exceptions,
+                        string.Format(
+                            CultureInfo.InvariantCulture,
+                            "{0}|{1}|{2}",
+                            folder.HiveName,
+                            "Registry64",
+                            fileName),
+                        "StartupFolderItem",
+                        fileName,
+                        file,
+                        "原始注册表值超过 16 KiB，无法安全恢复");
+                    continue;
+                }
+
                 entries.Add(new StartupSnoozeRegistryEntry
                 {
                     Kind = "StartupFolderItem",
@@ -2466,10 +2515,25 @@ public sealed class StartupSnoozeService
 
             foreach (var childName in node.GetSubKeyNames())
             {
-                using var child = node.OpenSubKey(childName, writable: false);
-                if (child is not null)
+                var childRelative = relative + "\\" + childName;
+                try
                 {
-                    Collect(child, relative + "\\" + childName, depth + 1);
+                    using var child = node.OpenSubKey(childName, writable: false);
+                    if (child is not null)
+                    {
+                        Collect(child, childRelative, depth + 1);
+                    }
+                }
+                catch (Exception exception) when (exception is SecurityException
+                                                      or UnauthorizedAccessException
+                                                      or IOException
+                                                      or InvalidOperationException)
+                {
+                    // 单个任务子键拒绝访问不能中止整轮枚举：记录未覆盖项后
+                    // 继续处理同级任务，连接仍可继续（尽力而为）。
+                    warnings.Add(childRelative + "：无法读取任务子键，跳过该分支");
+                    blockedStartupItems.Add(childRelative + "（无法读取任务子键）");
+                    AppLog.Warn("无法读取计划任务子键，跳过该分支并继续：" + childRelative, exception);
                 }
             }
         }
@@ -4649,7 +4713,8 @@ public sealed class StartupSnoozeService
 
         if (journal.Registry is null || journal.Tasks is null || journal.Uwp is null
             || journal.ExplorerRunPolicies is null
-            || journal.Warnings is null || journal.DeferredExecutables is null)
+            || journal.Warnings is null || journal.DeferredExecutables is null
+            || journal.GuardOnlyExecutables is null)
         {
             throw new InvalidDataException("启动项关停日志缺少必要的列表。");
         }
@@ -4673,7 +4738,8 @@ public sealed class StartupSnoozeService
         }
 
         if (journal.Registry.Count > 10_000 || journal.Tasks.Count > 10_000
-            || journal.Uwp.Count > 10_000 || journal.DeferredExecutables.Count > 10_000)
+            || journal.Uwp.Count > 10_000 || journal.DeferredExecutables.Count > 10_000
+            || journal.GuardOnlyExecutables.Count > 10_000)
         {
             throw new InvalidDataException("启动项关停日志条目过多。");
         }
@@ -4715,14 +4781,24 @@ public sealed class StartupSnoozeService
 
         foreach (var executable in journal.DeferredExecutables)
         {
-            if (string.IsNullOrWhiteSpace(executable) || executable.Length > 32_768
-                || executable.IndexOf('\0') >= 0
-                || !Path.IsPathFullyQualified(executable)
-                || executable.StartsWith(@"\\?\", StringComparison.Ordinal)
-                || executable.StartsWith(@"\\.\", StringComparison.Ordinal))
-            {
-                throw new InvalidDataException("启动项关停日志包含无效的启动程序路径（必须是完整文件路径）。");
-            }
+            ValidateGuardExecutablePath(executable);
+        }
+
+        foreach (var executable in journal.GuardOnlyExecutables)
+        {
+            ValidateGuardExecutablePath(executable);
+        }
+    }
+
+    private static void ValidateGuardExecutablePath(string executable)
+    {
+        if (string.IsNullOrWhiteSpace(executable) || executable.Length > 32_768
+            || executable.IndexOf('\0') >= 0
+            || !Path.IsPathFullyQualified(executable)
+            || executable.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || executable.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("启动项关停日志包含无效的启动程序路径（必须是完整文件路径）。");
         }
     }
 
@@ -5019,6 +5095,7 @@ public sealed class StartupSnoozeService
         }
 
         executables.AddRange(journal.DeferredExecutables);
+        executables.AddRange(journal.GuardOnlyExecutables);
         return NormalizeExecutableList(executables);
     }
 

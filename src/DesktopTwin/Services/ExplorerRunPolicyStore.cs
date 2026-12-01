@@ -177,6 +177,18 @@ internal sealed class ExplorerRunPolicyStore : IExplorerRunPolicyStore
             RegistryValueOptions.DoNotExpandEnvironmentNames);
         if (raw is null)
         {
+            // GetValue 返回 null 既可能是值不存在，也可能是值存在但类型
+            // 无法读取（例如 REG_LINK）。先确认名字是否还在，避免把仍生效
+            // 的外部策略当成“已缺席”而跳过冲突检查。
+            if (key.GetValueNames().Any(name => string.Equals(
+                    name,
+                    canonical.ValueName,
+                    StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException(
+                    "Explorer 策略值存在但无法读取：" + canonical.DisplayPath);
+            }
+
             return;
         }
 

@@ -169,6 +169,25 @@ public sealed class ChildSessionNativeTests
             settingsReconnectPending));
     }
 
+    [Theory]
+    [InlineData(false, false, 2)]
+    [InlineData(false, false, 1)]
+    [InlineData(false, true, 0)]
+    [InlineData(false, true, 260)]
+    [InlineData(true, true, 2)]
+    public void 登录完成后只有主动断开保持静默(
+        bool failedWhileConnecting,
+        bool expectedReport,
+        int disconnectReason)
+    {
+        Assert.Equal(
+            expectedReport,
+            RdpActiveXHost.ShouldReportDisconnect(
+                failedWhileConnecting,
+                failureAlreadyReported: false,
+                disconnectReason));
+    }
+
     [Fact]
     public void 已建立会话的意外断开仍必须进入诊断()
     {

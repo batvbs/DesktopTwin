@@ -471,7 +471,7 @@ public sealed class StartupSnoozeComTests
     [Fact]
     public void 真实COM临时任务探针()
     {
-        const string folderPath = @"\DesktopTwin";
+        var folderPath = @"\DesktopTwin-" + Guid.NewGuid().ToString("N");
         var taskName = "CodexProbe-" + Guid.NewGuid().ToString("N");
         var taskPath = folderPath + @"\" + taskName;
         var stopwatch = new Stopwatch();

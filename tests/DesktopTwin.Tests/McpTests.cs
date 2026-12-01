@@ -457,6 +457,28 @@ public sealed class McpLoopbackServerTests
     }
 
     [Fact]
+    public async Task 分行的Accept头会被合并处理()
+    {
+        using var server = CreateServer();
+        server.Start();
+        var path = new Uri(server.Endpoint).PathAndQuery;
+        var json = """{"jsonrpc":"2.0","id":1,"method":"ping"}""";
+        var request =
+            $"POST {path} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{server.Port}\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Accept: application/json\r\n" +
+            "Accept: text/event-stream\r\n" +
+            $"Content-Length: {Encoding.UTF8.GetByteCount(json)}\r\n" +
+            "Connection: close\r\n\r\n" +
+            json;
+
+        var statusLine = await ReadStatusLineAsync(server, request);
+
+        Assert.StartsWith("HTTP/1.1 200", statusLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task 带路径令牌的请求可完成初始化()
     {
         using var server = CreateServer();

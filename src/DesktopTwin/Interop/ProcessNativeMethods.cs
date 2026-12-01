@@ -18,7 +18,6 @@ internal static class ProcessNativeMethods
     private const uint ProcessTerminate = 0x0001;
     private const uint ProcessQueryInformation = 0x0400;
     private const uint Synchronize = 0x00100000;
-    private const uint StillActive = 259;
     private const uint WaitObject0 = 0;
     private const uint WaitTimeout = 0x00000102;
     private const uint WaitFailed = 0xFFFFFFFF;
@@ -212,21 +211,30 @@ internal static class ProcessNativeMethods
                 return false;
             }
 
-            if (!GetExitCodeProcess(handle, out var exitCode))
+            if (!TryCheckProcessRunning(handle, out var running, out var runningError))
             {
-                errorCode = Marshal.GetLastPInvokeError();
+                errorCode = runningError;
                 return false;
             }
 
-            if (exitCode == StillActive)
+            if (running)
             {
                 if (!TerminateProcess(handle, exitCode: 1))
                 {
-                    errorCode = Marshal.GetLastPInvokeError();
-                    return false;
+                    var terminateError = Marshal.GetLastPInvokeError();
+                    // 进程可能在活动检查之后自行退出；此时 TerminateProcess
+                    // 会返回 ERROR_ACCESS_DENIED。对同一句柄做零超时等待，
+                    // 已发出信号就按“无需终止”继续，不能因此中止替换。
+                    if (WaitForSingleObject(handle, 0) != WaitObject0)
+                    {
+                        errorCode = terminateError;
+                        return false;
+                    }
                 }
-
-                terminated = true;
+                else
+                {
+                    terminated = true;
+                }
             }
 
             var waitResult = WaitForSingleObject(handle, (uint)timeoutMilliseconds);
@@ -250,6 +258,35 @@ internal static class ProcessNativeMethods
     }
 
     /// <summary>
+    /// 用句柄等待状态判断进程是否仍在运行。不能用退出码 259：
+    /// 进程可以真的以 259 退出，退出码本身不能证明仍活动。
+    /// 返回 false 表示等待调用本身失败（不是“已退出”）。
+    /// </summary>
+    private static bool TryCheckProcessRunning(
+        IntPtr handle,
+        out bool running,
+        out int errorCode)
+    {
+        errorCode = 0;
+        var state = WaitForSingleObject(handle, 0);
+        if (state == WaitTimeout)
+        {
+            running = true;
+            return true;
+        }
+
+        if (state == WaitObject0)
+        {
+            running = false;
+            return true;
+        }
+
+        running = false;
+        errorCode = state == WaitFailed ? ReadWaitFailureErrorCode() : ErrorInvalidData;
+        return false;
+    }
+
+    /// <summary>
     /// 只读捕获进程身份快照：PID、会话号、创建时间和最终镜像路径。
     /// 不能只凭 PID 认定桌面外壳仍在运行，PID 可能在两次轮询之间被复用。
     /// </summary>
@@ -267,7 +304,7 @@ internal static class ProcessNativeMethods
         }
 
         var handle = OpenProcess(
-            ProcessQueryInformation,
+            ProcessQueryInformation | Synchronize,
             inheritHandle: false,
             processId);
         if (handle == IntPtr.Zero)
@@ -297,12 +334,10 @@ internal static class ProcessNativeMethods
             // ProcessIdToSessionId 只能按 PID 查询；若进程恰好退出并复用 PID，
             // 查询结果可能属于另一个对象。紧跟查询前后都要求固定句柄仍处于活动
             // 状态，一旦原进程已退出就失败关闭，不能把会话号拼到旧句柄身份上。
-            if (!GetExitCodeProcess(handle, out var beforeSessionExitCode)
-                || beforeSessionExitCode != StillActive)
+            if (!TryCheckProcessRunning(handle, out var runningBeforeSession, out var beforeSessionError)
+                || !runningBeforeSession)
             {
-                errorCode = beforeSessionExitCode != StillActive
-                    ? ErrorInvalidData
-                    : Marshal.GetLastPInvokeError();
+                errorCode = beforeSessionError != 0 ? beforeSessionError : ErrorInvalidData;
                 return false;
             }
 
@@ -315,12 +350,10 @@ internal static class ProcessNativeMethods
                 return false;
             }
 
-            if (!GetExitCodeProcess(handle, out var afterSessionExitCode)
-                || afterSessionExitCode != StillActive)
+            if (!TryCheckProcessRunning(handle, out var runningAfterSession, out var afterSessionError)
+                || !runningAfterSession)
             {
-                errorCode = afterSessionExitCode != StillActive
-                    ? ErrorInvalidData
-                    : Marshal.GetLastPInvokeError();
+                errorCode = afterSessionError != 0 ? afterSessionError : ErrorInvalidData;
                 return false;
             }
 
@@ -509,10 +542,6 @@ internal static class ProcessNativeMethods
         out FileTime exitTime,
         out FileTime kernelTime,
         out FileTime userTime);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern uint GetFinalPathNameByHandle(

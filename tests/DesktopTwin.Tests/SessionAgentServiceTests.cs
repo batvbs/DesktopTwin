@@ -727,6 +727,11 @@ public sealed class SessionAgentServiceTests
             current,
             legacy));
         Assert.True(SessionAgentService.IsManagedAgentRunValue(current, current, legacy));
+        var legacyWithDot = Path.Combine(Path.GetDirectoryName(legacy)!, ".", "DesktopTwin.Agent.exe");
+        Assert.True(SessionAgentService.IsManagedAgentRunValue(
+            $"\"{legacyWithDot}\" --hotkey Alt+Q",
+            current,
+            legacy));
         Assert.False(SessionAgentService.IsManagedAgentRunValue(
             "\"C:\\Other\\DesktopTwin.Agent.exe\" --hotkey Alt+Q",
             current,
@@ -999,9 +1004,11 @@ public sealed class SessionAgentServiceTests
                 System.Reflection.BindingFlags.Instance
                 | System.Reflection.BindingFlags.NonPublic);
             Assert.NotNull(timerField);
-            Assert.NotNull(await dispatcherThread.Dispatcher.InvokeAsync(
+            var installedTimer = await dispatcherThread.Dispatcher.InvokeAsync(
                 () => timerField.GetValue(service),
-                System.Windows.Threading.DispatcherPriority.ApplicationIdle));
+                System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var firstTimer = Assert.IsType<System.Windows.Threading.DispatcherTimer>(installedTimer);
+            Assert.True(firstTimer.IsEnabled);
 
             Assert.True(await Task.Run(
                 () => service.Uninstall(
@@ -1010,21 +1017,24 @@ public sealed class SessionAgentServiceTests
             Assert.Null(await dispatcherThread.Dispatcher.InvokeAsync(
                 () => timerField.GetValue(service),
                 System.Windows.Threading.DispatcherPriority.ApplicationIdle));
-
+            Assert.False(firstTimer.IsEnabled);
             Assert.True(await Task.Run(() =>
                 service.EnsureInstalled(
                     "Ctrl+Alt+U",
                     controlPipe: null,
                     out var error,
                     updateStartupEntry: false)));
-            Assert.NotNull(await dispatcherThread.Dispatcher.InvokeAsync(
-                () => timerField.GetValue(service),
-                System.Windows.Threading.DispatcherPriority.ApplicationIdle));
+            var secondTimer = Assert.IsType<System.Windows.Threading.DispatcherTimer>(
+                await dispatcherThread.Dispatcher.InvokeAsync(
+                    () => timerField.GetValue(service),
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle));
+            Assert.True(secondTimer.IsEnabled);
 
             await Task.Run(service.Dispose);
             Assert.Null(await dispatcherThread.Dispatcher.InvokeAsync(
                 () => timerField.GetValue(service),
                 System.Windows.Threading.DispatcherPriority.ApplicationIdle));
+            Assert.False(secondTimer.IsEnabled);
         }
         finally
         {
@@ -1122,7 +1132,9 @@ public sealed class SessionAgentServiceTests
             if (!_shutdownRequested)
             {
                 _shutdownRequested = true;
-                Dispatcher.InvokeShutdown();
+                // InvokeShutdown 会同步等待 Dispatcher 回调；若轮询回调卡住，
+                // 测试会在 Join 之前无限挂起。先排队关闭，再用有超时的 Join。
+                Dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Send);
             }
 
             Assert.True(_thread.Join(TimeSpan.FromSeconds(10)), "Dispatcher 线程未能退出。");

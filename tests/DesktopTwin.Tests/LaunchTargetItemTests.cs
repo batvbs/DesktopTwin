@@ -33,10 +33,10 @@ public sealed class LaunchTargetItemTests
 
         item.BeginEdit();
         item.EditPath = "relative.exe";
-        Assert.False(item.TryCommitEdit(out _));
+        Assert.False(item.TryValidateEdit(out _, out _));
 
         item.EditPath = Path.Combine(Path.GetTempPath(), "desktop-twin-missing-" + Guid.NewGuid() + ".exe");
-        Assert.False(item.TryCommitEdit(out _));
+        Assert.False(item.TryValidateEdit(out _, out _));
     }
 
     [Fact]
@@ -57,7 +57,8 @@ public sealed class LaunchTargetItemTests
             item.EditPath = file;
             item.EditArguments = "--windowed";
 
-            Assert.True(item.TryCommitEdit(out var error), error);
+            Assert.True(item.TryValidateEdit(out var fullPath, out var error), error);
+            Assert.True(item.TryCommitEdit(fullPath, out error), error);
             Assert.Equal(Path.GetFullPath(file), item.Path);
             Assert.Equal("--windowed", item.Arguments);
             Assert.Null(model.ElevatedLaunchConsent);

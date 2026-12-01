@@ -322,7 +322,7 @@ internal sealed class LaunchManagerWindow : FluentWindow
 
             save.Click += async (_, _) =>
             {
-                if (!item.TryCommitEdit(out var message))
+                if (!_viewModel.TryCommitLaunchTargetEdit(item, out var message))
                 {
                     error.Text = message;
                     error.Visibility = Visibility.Visible;
@@ -382,6 +382,12 @@ internal sealed class LaunchManagerWindow : FluentWindow
         }
         catch (Exception exception)
         {
+            // 关闭开关后取消的旧请求可能以普通异常返回，不能覆盖当前提示。
+            if (cancellation.IsCancellationRequested)
+            {
+                return;
+            }
+
             _previewStatus.Text = Locale.Format(
                 "LaunchManager.PreviewFailed",
                 exception.GetBaseException().Message);

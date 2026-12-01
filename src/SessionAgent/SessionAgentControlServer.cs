@@ -702,16 +702,20 @@ namespace DesktopTwinSessionAgent
             SendMouse(flags.Down);
             try
             {
-                var steps = Math.Max(1, Math.Min(50, duration / 20));
+                var steps = Math.Max(1, Math.Min(50, Math.Max(1, duration / 20)));
+                var started = Stopwatch.StartNew();
                 for (var i = 1; i <= steps; i++)
                 {
+                    var targetMilliseconds = (long)duration * i / steps;
+                    var remaining = targetMilliseconds - started.ElapsedMilliseconds;
+                    if (remaining > 0)
+                    {
+                        Thread.Sleep((int)remaining);
+                    }
+
                     var x = fromX + ((toX - fromX) * i / steps);
                     var y = fromY + ((toY - fromY) * i / steps);
                     MoveMouse(x, y);
-                    if (steps > 1)
-                    {
-                        Thread.Sleep(Math.Max(1, duration / steps));
-                    }
                 }
             }
             finally
@@ -1141,13 +1145,24 @@ namespace DesktopTwinSessionAgent
 
                 using (process)
                 {
-                    return new Dictionary<string, object>
+                    var result = new Dictionary<string, object>
                     {
                         { "started", true },
                         { "processId", process.Id },
-                        { "name", process.ProcessName },
                         { "target", target }
                     };
+
+                    // 短时程序可能在 Process.Start 返回后、读取名称前退出。
+                    // 名称只是附加信息，不能因此把已经成功的启动报告为失败。
+                    try
+                    {
+                        result["name"] = process.ProcessName;
+                    }
+                    catch
+                    {
+                    }
+
+                    return result;
                 }
             }
             catch (Exception exception)

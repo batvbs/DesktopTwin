@@ -688,6 +688,14 @@ internal sealed class McpLoopbackServer : IDisposable
 
             if (!headers.TryAdd(name, value))
             {
+                if (string.Equals(name, "accept", StringComparison.OrdinalIgnoreCase))
+                {
+                    // HTTP 允许把 Accept 列表拆成多个同名字段；合并后再交给
+                    // 上层。其他重复字段仍可能造成请求走私，继续拒绝。
+                    headers[name] = headers[name] + ", " + value;
+                    continue;
+                }
+
                 // 重复的 Host/Content-Length/Authorization 等字段可能让不同层
                 // 作出不同选择，统一拒绝而不是静默覆盖。
                 throw new MalformedRequestHeadException("请求头字段重复。");

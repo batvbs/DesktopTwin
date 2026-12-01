@@ -85,6 +85,45 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void 旧单目标缺少自动启动字段时按旧默认开启()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 2,
+              "Launch": {
+                "TargetPath": "C:\\Games\\game.exe"
+              }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        var target = Assert.Single(service.Current.Launch.Targets);
+        Assert.True(target.LaunchOnConnect);
+    }
+
+    [Fact]
+    public void 启动列表中的空元素在加载时被丢弃()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 3,
+              "Launch": {
+                "Targets": [ null ]
+              }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        Assert.Empty(service.Current.Launch.Targets);
+    }
+
+    [Fact]
     public void 写入后能被新实例读回()
     {
         using (var writer = new SettingsService(_directory))

@@ -554,6 +554,45 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 提交启动目标的原位编辑：先按启动器规则校验路径，再拒绝与另一条
+    /// 目标重复的路径，最后才修改模型。
+    /// </summary>
+    internal bool TryCommitLaunchTargetEdit(LaunchTargetItem item, out string error)
+    {
+        if (!item.TryValidateEdit(out var fullPath, out error))
+        {
+            return false;
+        }
+
+        if (LaunchTargets.Any(other =>
+                !ReferenceEquals(other, item)
+                && string.Equals(
+                    NormalizeLaunchPath(other.Path),
+                    fullPath,
+                    StringComparison.OrdinalIgnoreCase)))
+        {
+            error = Locale.Get("LaunchManager.Duplicate.Message");
+            return false;
+        }
+
+        return item.TryCommitEdit(fullPath, out error);
+    }
+
+    private static string NormalizeLaunchPath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException
+                                              or NotSupportedException
+                                              or PathTooLongException)
+        {
+            return path;
+        }
+    }
+
+    /// <summary>
     /// 添加一条要在此分身内启动的程序。重复路径会被拒绝。
     /// </summary>
     internal async Task<bool> AddLaunchTargetAsync(string path, bool runAsAdministrator)
@@ -822,19 +861,32 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (item.RunAsAdministrator)
         {
-            // 提权启动等于在本机管理员上下文里执行这个文件，必须让用户看清目标再确认一次。
+            // 确认框是非模态的，确认期间启动管理仍可修改同一条目。先把用户
+            // 实际看到的路径/参数快照下来，确认后只启动这份快照。
+            var confirmedTarget = new LaunchTarget
+            {
+                Path = item.Path,
+                Arguments = item.Arguments,
+                RunAsAdministrator = true,
+                LaunchOnConnect = item.LaunchOnConnect,
+                ElevatedLaunchConsent = item.Model.ElevatedLaunchConsent
+            };
+
             var confirmed = await Dialogs.ConfirmAsync(
                 Locale.Format(
                     "Startup.ElevatedLaunch.Message",
-                    item.Path,
-                    string.IsNullOrWhiteSpace(item.Arguments)
+                    confirmedTarget.Path,
+                    string.IsNullOrWhiteSpace(confirmedTarget.Arguments)
                         ? string.Empty
-                        : Locale.Format("Startup.ElevatedConfirm.Arguments", item.Arguments)),
+                        : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedTarget.Arguments)),
                 Locale.Get("Startup.ElevatedLaunch.Title"));
             if (!confirmed)
             {
                 return;
             }
+
+            await ExecuteAsync(() => _childSessionService.LaunchTargetAsync(confirmedTarget));
+            return;
         }
 
         await ExecuteAsync(() => _childSessionService.LaunchTargetAsync(item.Model));

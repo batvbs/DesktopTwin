@@ -202,9 +202,21 @@ public sealed class SettingsService : IDisposable
             changed = true;
         }
 
+        // JSON 里的 [null] 会让集合非空，但消费方仍会在 target.LaunchOnConnect
+        // 处 NRE；加载时就丢弃空元素，并标记需要写回修复。
+        if (settings.Launch.Targets.RemoveAll(target => target is null) > 0)
+        {
+            changed = true;
+        }
+
         if (settings.Launch.RecentTargets is null)
         {
             settings.Launch.RecentTargets = [];
+            changed = true;
+        }
+
+        if (settings.Launch.RecentTargets.RemoveAll(string.IsNullOrWhiteSpace) > 0)
+        {
             changed = true;
         }
 
@@ -238,14 +250,14 @@ public sealed class SettingsService : IDisposable
                     Path = launch.TargetPath!,
                     Arguments = launch.TargetArguments,
                     RunAsAdministrator = launch.RunAsAdministrator,
-                    LaunchOnConnect = launch.AutoLaunchOnConnect,
+                    LaunchOnConnect = launch.AutoLaunchOnConnect ?? true,
                     ElevatedLaunchConsent = launch.ElevatedAutoLaunchConsent
                 });
             }
 
             launch.TargetPath = null;
             launch.TargetArguments = string.Empty;
-            launch.AutoLaunchOnConnect = false;
+            launch.AutoLaunchOnConnect = null;
             launch.RunAsAdministrator = false;
             launch.ElevatedAutoLaunchConsent = null;
             launch.RecentTargets.Clear();

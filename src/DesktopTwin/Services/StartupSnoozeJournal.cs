@@ -150,6 +150,13 @@ public static class ScheduledTaskXml
             return TaskEnabledState.Unknown;
         }
 
+        // <Enabled><Unexpected>false</Unexpected></Enabled> 不是合法布尔值；
+        // XElement.Value 会把后代文本拼进来，必须在读取前拒绝子元素。
+        if (enabled[0].HasElements)
+        {
+            return TaskEnabledState.Unknown;
+        }
+
         var text = enabled[0].Value.Trim();
         if (text == "1" || string.Equals(text, "true", StringComparison.OrdinalIgnoreCase))
         {
@@ -680,6 +687,13 @@ public static class RunOnceClassifier
             return false;
         }
 
+        // 裸命令会按当前工作目录/PATH 解析，可能因 DesktopTwin 的启动目录
+        // 恰好位于允许目录而被误放行；必须先要求明确的完整路径。
+        if (!System.IO.Path.IsPathFullyQualified(executablePath))
+        {
+            return false;
+        }
+
         string full;
         try
         {
@@ -846,7 +860,7 @@ internal static class ShortcutTargetResolver
     /// </summary>
     private static string? ResolveExecutablePath(string path)
     {
-        if (Path.IsPathRooted(path))
+        if (Path.IsPathFullyQualified(path))
         {
             return path;
         }
@@ -854,14 +868,17 @@ internal static class ShortcutTargetResolver
         // App Paths 是登录阶段实际生效的 Shell 解析来源；必须本地机器与当前用户
         // 两侧都一致，且值是完整路径，才允许当作守卫目标。
         var appPaths = FindAppPathExecutable(path);
-        if (appPaths is not null)
+        if (appPaths is not null && Path.IsPathFullyQualified(appPaths))
         {
             return appPaths;
         }
 
         // 最后才查 PATH。仍然要求解析结果存在且是明确的完整路径；任何歧义都
         // 直接返回 null，让上层把该启动项记为无法兜底。
-        return FindPathExecutable(path);
+        var fromPath = FindPathExecutable(path);
+        return fromPath is not null && Path.IsPathFullyQualified(fromPath)
+            ? fromPath
+            : null;
     }
 
     private static string? FindAppPathExecutable(string command)
@@ -1189,6 +1206,12 @@ public sealed class StartupSnoozeJournal
     /// 只记录可执行文件路径，不记录或修改启动项内容。
     /// </summary>
     public List<string> DeferredExecutables { get; set; } = new();
+
+    /// <summary>
+    /// 仅用于常驻守卫的路径（例如 Explorer 策略模式下仍可能被会话 0 服务
+    /// 拉起的副本）。这些项并没有失败关闭，不能进入登录阶段的未确认兜底清单。
+    /// </summary>
+    public List<string> GuardOnlyExecutables { get; set; } = new();
 
     /// <summary>所有写入是否都完成（false 表示中途失败，必须恢复）。</summary>
     public bool Completed { get; set; }

@@ -106,6 +106,7 @@ internal static class Strings
         Pair("Mcp.Status.Ready", "MCP 已就绪（127.0.0.1:{0}）"),
         Pair("Mcp.WatchMode.Failed", "无法为 MCP 控制启用观看模式，已拒绝启动 MCP 服务以防止主桌面键鼠被联动。"),
         Pair("Rdp.Error.WatchModeEnforceFailed", "观看模式未能锁定 RDP 输入窗口，已按安全策略断开并注销分身会话。"),
+        Pair("Rdp.Error.ConnectionLostAfterLogin", "登录完成时宿主连接已断开或子会话已不活动。"),
 
         // ---- 自动登录设置对话框 ----
         Pair("AutoLogin.Title", "自动登录设置"),
@@ -487,6 +488,7 @@ internal static class Strings
         Pair("LaunchManager.PreviewCount", "连接后将禁用 {0} 项（下次连接生效）。"),
         Pair("LaunchManager.PreviewFailed", "读取启动项失败：{0}"),
         Pair("LaunchManager.InvalidPath", "请输入完整路径。"),
+        Pair("LaunchManager.InvalidExecutable", "只能选择本地驱动器上存在的 .exe 文件。"),
         Pair("LaunchManager.FileNotFound", "文件不存在。"),
         Pair("LaunchManager.Duplicate.Title", "程序已在列表中"),
         Pair("LaunchManager.Duplicate.Message", "该路径已经配置过，请直接修改现有条目。"),

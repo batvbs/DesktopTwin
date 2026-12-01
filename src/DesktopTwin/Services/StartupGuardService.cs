@@ -93,14 +93,6 @@ internal sealed class StartupGuardService : IDisposable
         "nissrv.exe"
     ];
 
-    private static readonly string[] ProtectedSecurityDirectoryFragments =
-    [
-        @"\huorong\sysdiag\",
-        @"\windows defender\",
-        @"\windows\system32\",
-        @"\windows\systemapps\microsoft.windows.sechealthui_"
-    ];
-
     private readonly HashSet<string> _fallbackPaths;
     private readonly HashSet<string> _managedPaths;
     private readonly uint _mainSessionId;
@@ -280,13 +272,44 @@ internal sealed class StartupGuardService : IDisposable
             return false;
         }
 
-        // 只按产品目录放行，不能因为任意目录里出现同名文件就跳过终止；
-        // 否则攻击者可以把恶意程序命名为 HipsTray.exe 绕过启动项守卫。
-        var normalized = executablePath.Replace(
-            Path.AltDirectorySeparatorChar,
-            Path.DirectorySeparatorChar);
-        return ProtectedSecurityDirectoryFragments.Any(
-            fragment => normalized.Contains(fragment, StringComparison.OrdinalIgnoreCase));
+        // 只按产品目录放行，不能因为任意目录里出现同名文件或目录片段就跳过
+        // 终止；否则 C:\Users\Public\windows\system32\HipsTray.exe 也能绕过。
+        try
+        {
+            var normalized = Path.GetFullPath(executablePath.Replace(
+                Path.AltDirectorySeparatorChar,
+                Path.DirectorySeparatorChar));
+
+            static string Root(string folder) =>
+                string.IsNullOrWhiteSpace(folder)
+                    ? string.Empty
+                    : Path.GetFullPath(folder)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                        + Path.DirectorySeparatorChar;
+
+            bool Under(string root, string relative) =>
+                root.Length > 0
+                && normalized.StartsWith(root + relative, StringComparison.OrdinalIgnoreCase);
+
+            var windows = Root(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+            var programFiles = Root(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+            var programFilesX86 = Root(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+            var programData = Root(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+
+            return Under(windows, @"System32\")
+                   || Under(windows, @"SystemApps\Microsoft.Windows.SecHealthUI_")
+                   || Under(programFiles, @"Windows Defender\")
+                   || Under(programData, @"Microsoft\Windows Defender\")
+                   || Under(programFiles, @"Huorong\Sysdiag\")
+                   || Under(programFilesX86, @"Huorong\Sysdiag\");
+        }
+        catch (Exception exception) when (exception is ArgumentException
+                                              or NotSupportedException
+                                              or PathTooLongException
+                                              or System.Security.SecurityException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -639,7 +662,15 @@ internal sealed class StartupGuardService : IDisposable
         {
             while (!_cancellation.IsCancellationRequested)
             {
-                var childSessionId = TryGetChildSessionId();
+                var childSessionId = TryGetChildSessionId(out var childSessionQueryFailed);
+                if (childSessionQueryFailed)
+                {
+                    // 查询失败已经按隔离失败处理过；不能再把它计作“会话缺席”，
+                    // 否则连续几次失败会重置仍有效的登录身份。
+                    WaitForNextScan();
+                    continue;
+                }
+
                 if (childSessionId is not { } targetSessionId || targetSessionId == 0)
                 {
                     _missingSessionScans++;
@@ -675,10 +706,10 @@ internal sealed class StartupGuardService : IDisposable
 
                 if (ConsumeLoginNotificationRefreshRequested() && _observedSessionId != 0)
                 {
-                    // 同一个会话号也可能对应一次新的登录。通知线程只写时间戳和
-                    // 请求位，真正清基线在这里做，保证字典只由监控线程修改。
-                    ResetObservedSession(preserveLoginCompletion: true);
-                    AppLog.Info("收到新的登录完成通知，启动项守卫已重置旧会话状态。");
+                    // 不能在读取登录时间前清掉原身份：如果紧接着的 WTS 查询失败，
+                    // 会把已知会话误当成首次观察。只有 DecideObservedSession
+                    // 确认登录代次变化时才重置基线。
+                    AppLog.Info("收到新的登录完成通知，等待登录身份校验后决定是否重置。");
                 }
 
                 var childLogonTime = TryGetChildSessionLogonTime(targetSessionId);
@@ -1313,8 +1344,11 @@ internal sealed class StartupGuardService : IDisposable
         }
     }
 
-    private uint? TryGetChildSessionId()
+    private uint? TryGetChildSessionId() => TryGetChildSessionId(out _);
+
+    private uint? TryGetChildSessionId(out bool queryFailed)
     {
+        queryFailed = false;
         try
         {
             return _childSessionIdProvider();
@@ -1322,6 +1356,7 @@ internal sealed class StartupGuardService : IDisposable
         catch (Exception exception) when (exception is InvalidOperationException
                                               or Win32Exception)
         {
+            queryFailed = true;
             var message = "启动项守卫读取子会话失败，无法继续证明启动项隔离："
                           + exception.Message;
             AppLog.Warn(message, exception);

@@ -3,6 +3,7 @@ using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DesktopTwin.Localization;
 using DesktopTwin.Models;
+using DesktopTwin.Services;
 
 namespace DesktopTwin.ViewModel;
 
@@ -110,27 +111,40 @@ public sealed partial class LaunchTargetItem : ObservableObject
     public void CancelEdit() => IsEditing = false;
 
     /// <summary>
-    /// 提交原位编辑。路径必须是已存在的绝对路径。
+    /// 校验草稿路径：必须是启动器接受的本地 .exe。返回规范化后的完整路径。
     /// </summary>
-    public bool TryCommitEdit(out string error)
+    public bool TryValidateEdit(out string fullPath, out string error)
     {
-        var path = EditPath.Trim();
-        if (string.IsNullOrWhiteSpace(path) || !System.IO.Path.IsPathFullyQualified(path))
+        fullPath = string.Empty;
+        try
         {
-            error = Locale.Get("LaunchManager.InvalidPath");
-            return false;
+            fullPath = ChildSessionProcessLauncher.ValidateExecutablePath(EditPath.Trim());
+            error = string.Empty;
+            return true;
         }
-
-        if (!File.Exists(path))
+        catch (FileNotFoundException)
         {
             error = Locale.Get("LaunchManager.FileNotFound");
             return false;
         }
+        catch (Exception exception) when (exception is ArgumentException
+                                              or NotSupportedException
+                                              or PathTooLongException)
+        {
+            error = Locale.Get("LaunchManager.InvalidExecutable");
+            return false;
+        }
+    }
 
-        var changed = !string.Equals(_model.Path, path, StringComparison.OrdinalIgnoreCase)
+    /// <summary>
+    /// 提交已校验过的路径。路径和参数没变时只退出编辑态。
+    /// </summary>
+    public bool TryCommitEdit(string fullPath, out string error)
+    {
+        var changed = !string.Equals(_model.Path, fullPath, StringComparison.OrdinalIgnoreCase)
                       || !string.Equals(_model.Arguments, EditArguments, StringComparison.Ordinal);
 
-        _model.Path = System.IO.Path.GetFullPath(path);
+        _model.Path = fullPath;
         _model.Arguments = EditArguments;
         if (changed)
         {

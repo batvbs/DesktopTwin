@@ -647,6 +647,10 @@ public sealed class ChildSessionService : IDisposable
         RefreshState();
         if (ConnectedState == 1) return true;
 
+        // 取消可能发生在 RefreshState/环境检查之间：此时不能再进入隔离准备，
+        // 更不能在跳过隔离后继续调用原生 Connect。
+        cancellationToken.ThrowIfCancellationRequested();
+
         // 启动项隔离默认关闭：只有用户关掉「在分身里运行」时才会真正关停启动入口。
         // 快照只读一次，避免连接过程中设置被切换造成半隔离。
         var startupAppsEnabled = _settings.Current.Session.StartupAppsEnabled;
@@ -711,6 +715,8 @@ public sealed class ChildSessionService : IDisposable
         MarkAttemptStarted();
         try
         {
+            // 准备阶段结束前可能已被注销；此时绝不能已经发出原生 Connect。
+            cancellationToken.ThrowIfCancellationRequested();
             ConnectCore(Locale.Get("Svc.Status.Starting"), background: background);
             return await WaitForConnectionAttemptAsync(completion, cancellationToken);
         }
@@ -3205,6 +3211,25 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
+        // 登录回调可能晚于一次异常断开：宿主已不再连接，或子会话已经退出时，
+        // 不能把旧出的 explorer 验证结果提交成一次成功连接。
+        var confirmedSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
+        if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) != 1
+            || confirmedSessionId is null
+            || !ChildSessionNativeMethods.IsSessionActive(confirmedSessionId.Value))
+        {
+            AppLog.Warn("登录完成时宿主连接已断开或子会话不再活动，按连接失败处理。");
+            if (attemptCompletion is not { Task.IsCompleted: true })
+            {
+                CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
+                    Locale.Get("Rdp.Error.ConnectionLostAfterLogin"),
+                    0,
+                    0));
+            }
+
+            return;
+        }
+
         // 只有输入与外壳隔离都确认后，才允许提交共享的连接成功状态。
         _lastConnectionFailure = null;
         _initialConnectionRetriesRemaining = 0;
@@ -3563,7 +3588,8 @@ public sealed class ChildSessionService : IDisposable
         }
 
         // 负数来自 OnLogonError：-3 及以下是取消/无权限一类的交互事件，不是密码问题。
-        if (e.ErrorCode <= -3)
+        // 0 表示没有可用错误码（例如登录后连接失效），也不能据此怀疑凭据。
+        if (e.ErrorCode <= 0)
         {
             return false;
         }
