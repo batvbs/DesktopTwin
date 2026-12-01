@@ -766,7 +766,7 @@ public partial class MainWindow : FluentWindow
             await Dialogs.ErrorAsync(Locale.Get("Notify.SettingsExitTimeout"), Locale.Get("Notify.SettingsSaveFailed.Title"));
             return false;
         }
-        catch (Exception error) when (SettingsService.IsSaveFailure(error))
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
         {
             return await Dialogs.ConfirmAsync(
                 Locale.Format("Notify.SettingsExitWithoutSave.Message", error.GetBaseException().Message),

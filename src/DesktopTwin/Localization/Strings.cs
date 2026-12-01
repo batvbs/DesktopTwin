@@ -348,7 +348,7 @@ internal static class Strings
         Pair("Notify.SettingsApplying", "正在应用设置"),
         Pair("Notify.SettingsSaved", "设置已更改"),
         Pair("Notify.SettingsSaveFailed.Title", "设置保存失败"),
-        Pair("Notify.SettingsSaveFailed.Message", "当前更改尚未保存。请检查磁盘空间与设置目录权限，随后修改设置以重试。\n{0}\n{1}"),
+        Pair("Notify.SettingsSaveFailed.Message", "当前更改尚未保存。请检查磁盘空间与设置目录权限，修改设置或退出时会重试。\n{0}\n{1}"),
         Pair("Notify.SettingsExitTimeout", "设置保存仍在进行，请稍后重试退出。"),
         Pair("Notify.SettingsExitWithoutSave.Message", "无法保存设置：{0}\n\n继续退出可能丢失尚未保存的设置。是否继续？"),
         Pair("Notify.SettingsExitWithoutSave.Continue", "不保存并退出"),

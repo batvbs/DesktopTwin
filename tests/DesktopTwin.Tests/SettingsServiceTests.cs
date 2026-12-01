@@ -193,7 +193,7 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task DeferredSaveFailureIsReportedAndRetriesAfterTheBlockClears()
+    public async Task DeferredSaveFailureIsReportedAndANewChangeRetries()
     {
         using var service = new SettingsService(_directory);
         var blocked = service.SettingsPath + ".tmp";
@@ -212,10 +212,12 @@ public sealed class SettingsServiceTests : IDisposable
             Assert.True(error is IOException or UnauthorizedAccessException);
             Assert.False(File.Exists(service.SettingsPath));
             Directory.Delete(blocked);
+            service.Update(s => s with { ChildSessionNoticeAccepted = true });
             await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Null(service.SaveFailure);
             using var reader = new SettingsService(_directory);
             Assert.Equal(3840, reader.Current.Session.DesktopWidth);
+            Assert.True(reader.Current.ChildSessionNoticeAccepted);
         }
         finally
         {
@@ -224,24 +226,24 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public void PendingFlushWritesOnlyWhenThereAreUnsavedChanges()
+    public async Task PendingFlushWritesOnlyWhenThereAreUnsavedChanges()
     {
         using var service = new SettingsService(_directory);
         var blocked = service.SettingsPath + ".tmp";
         Directory.CreateDirectory(blocked);
         try
         {
-            Assert.False(service.HasPendingChanges);
-            service.FlushPending();
+            Assert.True(await service.FlushPendingAsync(TimeSpan.FromSeconds(5)));
             Assert.False(File.Exists(service.SettingsPath));
             service.Update(s => s with { ChildSessionNoticeAccepted = true });
-            Assert.True(service.HasPendingChanges);
-            Assert.True(Record.Exception(service.FlushPending) is IOException or UnauthorizedAccessException);
+            Assert.True(await Record.ExceptionAsync(() => service.FlushPendingAsync(TimeSpan.FromSeconds(5)))
+                is IOException or UnauthorizedAccessException);
             Directory.Delete(blocked);
-            service.FlushPending();
-            Assert.False(service.HasPendingChanges);
+            Assert.True(await service.FlushPendingAsync(TimeSpan.FromSeconds(5)));
             using var reader = new SettingsService(_directory);
             Assert.True(reader.Current.ChildSessionNoticeAccepted);
+            Directory.CreateDirectory(blocked);
+            Assert.True(await service.FlushPendingAsync(TimeSpan.FromSeconds(5)));
         }
         finally { if (Directory.Exists(blocked)) Directory.Delete(blocked); }
     }
@@ -289,7 +291,6 @@ public sealed class SettingsServiceTests : IDisposable
         using var service = new SettingsService(_directory);
         service.Update(s => s with { ChildSessionNoticeAccepted = true });
         Assert.True(service.SettingsFileProtected);
-        Assert.False(service.HasPendingChanges);
         Assert.True(await service.FlushPendingAsync(TimeSpan.FromSeconds(1)));
         Assert.Equal(original, File.ReadAllText(path));
     }

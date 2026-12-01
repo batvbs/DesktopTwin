@@ -10,7 +10,6 @@ namespace DesktopTwin.Services;
 public sealed class SettingsService : IDisposable
 {
     private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(800);
-    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(3);
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true
@@ -23,7 +22,6 @@ public sealed class SettingsService : IDisposable
     private AppSettings? _persisted;
     private bool _disposed;
     private bool _migrated;
-    private bool _retryAttempted;
     private Exception? _saveFailure;
     private Task? _flushOperation;
 
@@ -55,11 +53,6 @@ public sealed class SettingsService : IDisposable
 
     internal Exception? SaveFailure => Volatile.Read(ref _saveFailure);
 
-    internal bool HasPendingChanges
-    {
-        get { lock (_syncRoot) return !SettingsFileProtected && !ReferenceEquals(_persisted, _current); }
-    }
-
     public void Update(Func<AppSettings, AppSettings> change)
     {
         ArgumentNullException.ThrowIfNull(change);
@@ -69,7 +62,6 @@ public sealed class SettingsService : IDisposable
             var next = change(_current) ?? throw new InvalidOperationException("A settings update must return a snapshot.");
             if (ReferenceEquals(next, _current)) return;
             _current = next;
-            _retryAttempted = false;
             if (!SettingsFileProtected) ScheduleSave();
         }
     }
@@ -81,7 +73,7 @@ public sealed class SettingsService : IDisposable
 
     public void Flush() => FlushCore(pendingOnly: false);
 
-    internal void FlushPending() => FlushCore(pendingOnly: true);
+    private void FlushPending() => FlushCore(pendingOnly: true);
 
     internal async Task<bool> FlushPendingAsync(TimeSpan timeout)
     {
@@ -105,8 +97,6 @@ public sealed class SettingsService : IDisposable
             catch (OperationCanceledException) when (deadline.IsCancellationRequested) { return false; }
         }
     }
-
-    internal static bool IsSaveFailure(Exception error) => error is IOException or UnauthorizedAccessException;
 
     private void FlushCore(bool pendingOnly)
     {
@@ -151,7 +141,7 @@ public sealed class SettingsService : IDisposable
                 snapshot = ReferenceEquals(_persisted, _current) ? null : _current;
                 _saveTimer.Dispose();
             }
-            if (snapshot is not null) _ = TryWriteToDisk(snapshot, out notify);
+            if (snapshot is not null) TryWriteToDisk(snapshot, out notify);
         }
         if (notify) SaveStatusChanged?.Invoke();
     }
@@ -167,17 +157,7 @@ public sealed class SettingsService : IDisposable
                 if (_disposed || ReferenceEquals(_persisted, _current)) return;
                 snapshot = _current;
             }
-            if (!TryWriteToDisk(snapshot, out notify))
-            {
-                lock (_syncRoot)
-                {
-                    if (!_retryAttempted && ReferenceEquals(_current, snapshot))
-                    {
-                        _retryAttempted = true;
-                        _saveTimer.Change(RetryDelay, Timeout.InfiniteTimeSpan);
-                    }
-                }
-            }
+            TryWriteToDisk(snapshot, out notify);
         }
         if (notify) SaveStatusChanged?.Invoke();
     }
@@ -214,19 +194,17 @@ public sealed class SettingsService : IDisposable
         }
     }
 
-    private bool TryWriteToDisk(AppSettings snapshot, out bool notify)
+    private void TryWriteToDisk(AppSettings snapshot, out bool notify)
     {
         try
         {
             WriteToDisk(snapshot);
             notify = SetSaveFailure(null);
-            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
             notify = SetSaveFailure(exception);
-            return false;
         }
     }
 

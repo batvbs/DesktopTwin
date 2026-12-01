@@ -84,7 +84,7 @@
     ]
   },
   "SET001": {
-    "description": "Settings snapshots are immutable and atomic; failed saves remain visible and retry once, while exit waits for pending writes and preserves the session when canceled.",
+    "description": "Settings snapshots are immutable and atomic; failed saves remain visible and recover on the next save, while exit waits for pending writes and preserves the session when canceled.",
     "tests": [
       "DesktopTwin.Tests.ArchitectureTests.PublishedSettingsGraphOnlyContainsImmutableValues",
       "DesktopTwin.Tests.SettingsServiceTests.PublishedSettingsRemainImmutableAndUpdatesAreAtomic",
@@ -95,7 +95,7 @@
       "DesktopTwin.Tests.SettingsServiceTests.PreviouslyDamagedHistoryIsRepairedAndPersisted",
       "DesktopTwin.Tests.SettingsServiceTests.FailedFlushReportsErrorAndPreservesTheSnapshotForExit",
       "DesktopTwin.Tests.SettingsServiceTests.FailedDeferredSaveRetainsTheLatestSnapshotForExit",
-      "DesktopTwin.Tests.SettingsServiceTests.DeferredSaveFailureIsReportedAndRetriesAfterTheBlockClears",
+      "DesktopTwin.Tests.SettingsServiceTests.DeferredSaveFailureIsReportedAndANewChangeRetries",
       "DesktopTwin.Tests.SettingsServiceTests.PendingFlushWritesOnlyWhenThereAreUnsavedChanges",
       "DesktopTwin.Tests.SettingsServiceTests.TimedOutExitSaveJoinsTheSameInFlightWrite",
       "DesktopTwin.Tests.SettingsServiceTests.ExitSaveLeavesProtectedSettingsUntouched",

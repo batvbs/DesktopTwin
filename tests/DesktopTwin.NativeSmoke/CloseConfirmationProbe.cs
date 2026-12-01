@@ -54,7 +54,8 @@ internal static class CloseConfirmationProbe
             buttons.Children.OfType<ButtonBase>().Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(app.Dispatcher, () => exit.IsCompleted);
             exit.GetAwaiter().GetResult();
-            if (rig.Platform.Logoffs.Count != 0 || viewModel.IsSessionClosing || !rig.Settings.HasPendingChanges)
+            if (rig.Platform.Logoffs.Count != 0 || viewModel.IsSessionClosing ||
+                !rig.Settings.Current.ChildSessionNoticeAccepted || System.IO.File.Exists(rig.Settings.SettingsPath))
                 throw new InvalidOperationException("Declining to discard unsaved settings did not leave the session intact.");
         }
         finally
@@ -62,6 +63,9 @@ internal static class CloseConfirmationProbe
             if (System.IO.Directory.Exists(blocked)) System.IO.Directory.Delete(blocked);
         }
         rig.Settings.Flush();
+        using var saved = new DesktopTwin.Services.SettingsService(rig.Settings.SettingsDirectory);
+        if (!saved.Current.ChildSessionNoticeAccepted)
+            throw new InvalidOperationException("The retained setting could not be saved after the error was fixed.");
     }
 
     private static void ExerciseConfirmation(Application app, SessionTestRig rig, MainWindow window)
