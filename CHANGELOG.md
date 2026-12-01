@@ -2,6 +2,33 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-02
+
+本版集中在 MCP 分身控制能力，工具从 17 个扩展到 32 个。
+
+### 新增：分身管理
+
+- `desktop_session_status`、`start`、`logoff`、`disconnect`、`reconnect`、
+  `set_muted`、`set_resolution`、`set_input_mode`。
+- 启动与注销复用界面按钮的完整流程（启动项恢复、代理同步、UU 收尾）；
+  MCP 触发时失败只写日志，不弹用户提示。
+- 会话工具由主进程直接执行，分身代理未就绪时也能查询状态、启动或注销。
+
+### 新增：RDP 输入通道
+
+- 鼠标与键盘工具新增 `transport=agent|rdp|auto`。
+- `rdp` 通过宿主输入队列把输入交给 RDP 控件，再经 RDP 协议进入子会话，
+  不受子会话 UIPI 限制，可操作以管理员身份运行的窗口。
+- 使用期间临时解除观看模式，调用结束后立即恢复；宿主会话断开时返回明确错误。
+- 修正 RDP `SendKeys` 的扫描码/lParam 编码和 20 键上限（宿主快捷键复用同一路径）。
+
+### 新增：UI Automation 与终端
+
+- `desktop_uia_tree`、`find`、`get`、`invoke`、`set_value`、`get_text`，
+  在分身端代理内执行，元素缓存 5 分钟。
+- `desktop_terminal_exec` 在分身会话执行命令，支持 `elevated=true`、
+  超时终止进程树、OEM 输出解码和 20 万字符输出上限。
+
 ## [0.3.4] - 2026-12-02
 
 ### 修复

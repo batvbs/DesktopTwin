@@ -1507,19 +1507,21 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 通过 RDP 控件投递鼠标移动。坐标是分身桌面坐标，会按控件客户区缩放。
+    /// 通过宿主输入队列投递鼠标移动。坐标是分身桌面坐标，会按控件客户区缩放。
     /// </summary>
     internal Task<RdpInputOutcome> SendRdpMouseMoveAsync(
         int x,
         int y,
         CancellationToken cancellationToken) =>
         RunRdpInputAsync(
-            host => host.TryPostRdpMouse(DesktopSize, x, y, RdpMouseMessage.Move, 0),
+            host => host.TrySendHostMouse(
+                DesktopSize,
+                new[] { new RdpMouseEvent(RdpMouseMessage.Move, x, y) }),
             cancellationToken);
 
     /// <summary>
-    /// 通过 RDP 控件点击。消息直接进入 RDP 客户端，因此可以点到分身里
-    /// 以管理员身份运行的窗口，不受子会话 UIPI 限制。
+    /// 通过宿主输入队列点击。输入由 RDP 客户端转发到子会话，因此可以点到
+    /// 分身里以管理员身份运行的窗口，不受子会话 UIPI 限制。
     /// </summary>
     internal async Task<RdpInputOutcome> SendRdpMouseClickAsync(
         int x,
@@ -1528,38 +1530,28 @@ public sealed class ChildSessionService : IDisposable
         int clicks,
         CancellationToken cancellationToken)
     {
-        if (!RdpMouseButtons.TryResolve(button, out var down, out var up, out var keyState))
+        if (!RdpMouseButtons.TryResolve(button, out var down, out var up))
         {
             return RdpInputOutcome.Fail("button 必须是 left、right 或 middle。");
         }
 
         var count = Math.Clamp(clicks, 1, 3);
+        var events = new List<RdpMouseEvent>(count * 3);
+        for (var index = 0; index < count; index++)
+        {
+            events.Add(new RdpMouseEvent(RdpMouseMessage.Move, x, y));
+            events.Add(new RdpMouseEvent(down, x, y));
+            events.Add(new RdpMouseEvent(up, x, y));
+        }
+
         return await RunRdpInputAsync(
-            host =>
-            {
-                for (var index = 0; index < count; index++)
-                {
-                    if (!host.TryPostRdpMouse(DesktopSize, x, y, RdpMouseMessage.Move, 0)
-                        || !host.TryPostRdpMouse(DesktopSize, x, y, down, keyState)
-                        || !host.TryPostRdpMouse(DesktopSize, x, y, up, 0))
-                    {
-                        return false;
-                    }
-
-                    if (index < count - 1)
-                    {
-                        Thread.Sleep(60);
-                    }
-                }
-
-                return true;
-            },
+            host => host.TrySendHostMouse(DesktopSize, events),
             cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// 通过 RDP 控件拖动。按下后分多步移动，让远程窗口收到连续的拖动轨迹。
-    /// 步间延迟在 UI 线程之外等待，不会卡住界面。
+    /// 通过宿主输入队列拖动。按下后分多步移动，让远程窗口收到连续的拖动轨迹。
+    /// 整个拖动期间保持同一个输入作用域，步间延迟在 UI 线程之外等待。
     /// </summary>
     internal async Task<RdpInputOutcome> SendRdpMouseDragAsync(
         int fromX,
@@ -1570,7 +1562,7 @@ public sealed class ChildSessionService : IDisposable
         int durationMs,
         CancellationToken cancellationToken)
     {
-        if (!RdpMouseButtons.TryResolve(button, out var down, out var up, out var keyState))
+        if (!RdpMouseButtons.TryResolve(button, out var down, out var up))
         {
             return RdpInputOutcome.Fail("button 必须是 left、right 或 middle。");
         }
@@ -1579,25 +1571,39 @@ public sealed class ChildSessionService : IDisposable
         var steps = Math.Clamp(total / 50, 1, 60);
         var stepDelay = steps > 0 ? total / steps : 0;
 
-        var started = await RunRdpInputAsync(
-            host => host.TryPostRdpMouse(DesktopSize, fromX, fromY, RdpMouseMessage.Move, 0)
-                    && host.TryPostRdpMouse(DesktopSize, fromX, fromY, down, keyState),
+        var begun = await RunRdpInputAsync(
+            host => host.BeginHostInputScope(),
             cancellationToken).ConfigureAwait(false);
-        if (!started.Success)
+        if (!begun.Success)
         {
-            return started;
+            return begun;
         }
 
-        var released = false;
         try
         {
+            var started = await RunRdpInputAsync(
+                host => host.TrySendHostMouse(
+                    DesktopSize,
+                    new[]
+                    {
+                        new RdpMouseEvent(RdpMouseMessage.Move, fromX, fromY),
+                        new RdpMouseEvent(down, fromX, fromY)
+                    }),
+                cancellationToken).ConfigureAwait(false);
+            if (!started.Success)
+            {
+                return started;
+            }
+
             for (var index = 1; index <= steps; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var x = fromX + ((toX - fromX) * index / steps);
                 var y = fromY + ((toY - fromY) * index / steps);
                 var moved = await RunRdpInputAsync(
-                    host => host.TryPostRdpMouse(DesktopSize, x, y, RdpMouseMessage.Move, keyState),
+                    host => host.TrySendHostMouse(
+                        DesktopSize,
+                        new[] { new RdpMouseEvent(RdpMouseMessage.Move, x, y) }),
                     cancellationToken).ConfigureAwait(false);
                 if (!moved.Success)
                 {
@@ -1610,27 +1616,31 @@ public sealed class ChildSessionService : IDisposable
                 }
             }
 
-            var finished = await RunRdpInputAsync(
-                host => host.TryPostRdpMouse(DesktopSize, toX, toY, up, 0),
+            return await RunRdpInputAsync(
+                host => host.TrySendHostMouse(
+                    DesktopSize,
+                    new[] { new RdpMouseEvent(up, toX, toY) }),
                 cancellationToken).ConfigureAwait(false);
-            released = finished.Success;
-            return finished;
         }
         finally
         {
-            if (!released)
+            // 无论成功、失败还是取消，都要补发抬起并恢复观看模式。
+            try
             {
-                // 出错或取消时也必须补发抬起，避免远程桌面一直处于按住状态。
-                try
-                {
-                    await RunRdpInputAsync(
-                        host => host.TryPostRdpMouse(DesktopSize, toX, toY, up, 0),
-                        CancellationToken.None).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    AppLog.Warn("RDP 拖动失败后补发鼠标抬起也失败。", exception);
-                }
+                await RunRdpInputAsync(
+                    host =>
+                    {
+                        host.TrySendHostMouse(
+                            DesktopSize,
+                            new[] { new RdpMouseEvent(up, toX, toY) });
+                        host.EndHostInputScope();
+                        return true;
+                    },
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("RDP 拖动结束清理失败。", exception);
             }
         }
     }
@@ -1642,13 +1652,18 @@ public sealed class ChildSessionService : IDisposable
         bool horizontal,
         CancellationToken cancellationToken) =>
         RunRdpInputAsync(
-            host => host.TryPostRdpMouse(
+            host => host.TrySendHostMouse(
                 DesktopSize,
-                x,
-                y,
-                horizontal ? RdpMouseMessage.HorizontalWheel : RdpMouseMessage.VerticalWheel,
-                0,
-                delta),
+                new[]
+                {
+                    new RdpMouseEvent(
+                        horizontal
+                            ? RdpMouseMessage.HorizontalWheel
+                            : RdpMouseMessage.VerticalWheel,
+                        x,
+                        y,
+                        delta)
+                }),
             cancellationToken);
 
     internal async Task<RdpInputOutcome> SendRdpKeyboardKeyAsync(
@@ -1663,11 +1678,9 @@ public sealed class ChildSessionService : IDisposable
         }
 
         var result = await RunRdpInputAsync(
-            host => host.TrySendRdpKeyStrokes(strokes),
+            host => host.TrySendHostKeys(strokes),
             cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? RdpInputOutcome.Ok
-            : RdpInputOutcome.Fail("分身桌面尚未连接，RDP 按键未发送。");
+        return result;
     }
 
     internal async Task<RdpInputOutcome> SendRdpKeyboardHotkeyAsync(
@@ -1680,11 +1693,9 @@ public sealed class ChildSessionService : IDisposable
         }
 
         var result = await RunRdpInputAsync(
-            host => host.TrySendRdpKeyStrokes(strokes),
+            host => host.TrySendHostKeys(strokes),
             cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? RdpInputOutcome.Ok
-            : RdpInputOutcome.Fail("分身桌面尚未连接，RDP 组合键未发送。");
+        return result;
     }
 
     internal async Task<RdpInputOutcome> SendRdpKeyboardTextAsync(
@@ -1702,11 +1713,9 @@ public sealed class ChildSessionService : IDisposable
         }
 
         var result = await RunRdpInputAsync(
-            host => host.TrySendRdpKeyStrokes(strokes),
+            host => host.TrySendHostKeys(strokes),
             cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? RdpInputOutcome.Ok
-            : RdpInputOutcome.Fail("分身桌面尚未连接，RDP 文本未发送。");
+        return result;
     }
 
     private async Task<RdpInputOutcome> RunRdpInputAsync(

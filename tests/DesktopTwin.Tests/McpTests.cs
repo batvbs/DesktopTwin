@@ -578,6 +578,20 @@ public sealed class RdpInputMappingTests
     }
 
     [Fact]
+    public void RDP按键数据按WM键消息布局()
+    {
+        Assert.Equal(
+            0x001E0001,
+            RdpActiveXHost.CreateRdpKeyData(0x1E, extended: false, isKeyUp: false));
+        Assert.Equal(
+            unchecked((int)0xC01E0001),
+            RdpActiveXHost.CreateRdpKeyData(0x1E, extended: false, isKeyUp: true));
+        Assert.Equal(
+            0x014B0001,
+            RdpActiveXHost.CreateRdpKeyData(0x4B, extended: true, isKeyUp: false));
+    }
+
+    [Fact]
     public void 键名忽略大小写和分隔符()
     {
         Assert.True(RdpInputKeyMap.TryGetNamedKey("Page_Down", out var scanCode, out var extended));

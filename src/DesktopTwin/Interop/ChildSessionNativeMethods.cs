@@ -137,13 +137,27 @@ internal static class ChildSessionNativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ClientToScreenNative(IntPtr window, ref NativePoint point);
 
-    [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
+    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool PostMessageNative(
+    private static extern bool SetForegroundWindowNative(IntPtr window);
+
+    [DllImport("user32.dll", EntryPoint = "GetAncestor")]
+    private static extern IntPtr GetAncestorNative(IntPtr window, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId", SetLastError = true)]
+    private static extern uint GetWindowThreadProcessIdNative(
         IntPtr window,
-        uint message,
-        IntPtr wParam,
-        IntPtr lParam);
+        out int processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(
+        uint attachThread,
+        uint attachToThread,
+        [MarshalAs(UnmanagedType.Bool)] bool attach);
 
     internal static IntPtr GetForegroundWindow() => GetForegroundWindowNative();
 
@@ -732,6 +746,55 @@ internal static class ChildSessionNativeMethods
         return childSessionId;
     }
 
+    /// <summary>
+    /// 把宿主窗口（RDP 控件所在顶层窗口）带到前台，并把焦点交给 RDP 输入窗口。
+    ///
+    /// SendInput 只会进入当前活动窗口；WPF 进程通常不是前台进程，
+    /// 直接 SetForegroundWindow 会被系统拒绝。这里先附加到前台线程的输入队列，
+    /// 设置前台窗口和焦点后再解除附加。
+    /// </summary>
+    internal static bool TryActivateAndFocusRdpInputWindow(IntPtr rdpHostWindow)
+    {
+        if (rdpHostWindow == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
+        if (inputWindow == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var root = GetAncestorNative(rdpHostWindow, 2);
+        if (root == IntPtr.Zero)
+        {
+            root = rdpHostWindow;
+        }
+
+        var foreground = GetForegroundWindowNative();
+        var foregroundThread = foreground == IntPtr.Zero
+            ? 0u
+            : GetWindowThreadProcessIdNative(foreground, out _);
+        var currentThread = GetCurrentThreadId();
+        var attached = foregroundThread != 0
+                       && foregroundThread != currentThread
+                       && AttachThreadInput(currentThread, foregroundThread, true);
+        try
+        {
+            _ = SetForegroundWindowNative(root);
+            _ = SetFocus(inputWindow);
+            return GetFocus() == inputWindow;
+        }
+        finally
+        {
+            if (attached)
+            {
+                _ = AttachThreadInput(currentThread, foregroundThread, false);
+            }
+        }
+    }
+
     internal static bool TryFocusRdpInputWindow(IntPtr rdpHostWindow)
     {
         var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
@@ -793,14 +856,17 @@ internal static class ChildSessionNativeMethods
     }
 
     /// <summary>
-    /// 读取 RDP 输入窗口的客户区尺寸。RDP 鼠标注入要把分身桌面坐标映射到
-    /// 这个窗口，而不是宿主窗口（后者还包含标题栏、边框或黑边）。
+    /// 读取 RDP 输入窗口在宿主桌面上的客户区矩形（屏幕坐标）。
     /// </summary>
-    internal static bool TryGetRdpInputWindowClientSize(
+    internal static bool TryGetRdpInputWindowClientRect(
         IntPtr rdpHostWindow,
+        out int left,
+        out int top,
         out int width,
         out int height)
     {
+        left = 0;
+        top = 0;
         width = 0;
         height = 0;
         var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
@@ -810,53 +876,17 @@ internal static class ChildSessionNativeMethods
             return false;
         }
 
-        width = rect.Right - rect.Left;
-        height = rect.Bottom - rect.Top;
-        return width > 0 && height > 0;
-    }
-
-    /// <summary>
-    /// 向 RDP 的 Input Capture Window 投递鼠标消息。
-    ///
-    /// 这是绕过分身会话 UIPI 的关键：消息由 RDP 客户端控件接收并转换成
-    /// RDP 协议的鼠标事件，不经过子会话的 SendInput 权限检查，因此对以管理员
-    /// 身份运行的窗口同样有效。窗口即使因观看模式被 EnableWindow(false)
-    /// 禁用，PostMessage 仍能送达。
-    /// </summary>
-    /// <param name="screenCoordinates">
-    /// 滚轮消息的 lParam 使用屏幕坐标；普通移动/按键使用客户区坐标。
-    /// </param>
-    internal static bool TryPostRdpMouseMessage(
-        IntPtr rdpHostWindow,
-        uint message,
-        int x,
-        int y,
-        bool screenCoordinates,
-        int keyState)
-    {
-        var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
-        if (inputWindow == IntPtr.Zero)
+        var origin = new NativePoint { X = 0, Y = 0 };
+        if (!ClientToScreenNative(inputWindow, ref origin))
         {
             return false;
         }
 
-        var pointX = x;
-        var pointY = y;
-        if (screenCoordinates)
-        {
-            var point = new NativePoint { X = x, Y = y };
-            if (!ClientToScreenNative(inputWindow, ref point))
-            {
-                return false;
-            }
-
-            pointX = point.X;
-            pointY = point.Y;
-        }
-
-        var lParam = unchecked((IntPtr)((pointY << 16) | (pointX & 0xFFFF)));
-        var wParam = unchecked((IntPtr)keyState);
-        return PostMessageNative(inputWindow, message, wParam, lParam);
+        left = origin.X;
+        top = origin.Y;
+        width = rect.Right - rect.Left;
+        height = rect.Bottom - rect.Top;
+        return width > 0 && height > 0;
     }
 
     private static IntPtr FindRdpInputWindow(IntPtr rdpHostWindow, out bool fromCache)

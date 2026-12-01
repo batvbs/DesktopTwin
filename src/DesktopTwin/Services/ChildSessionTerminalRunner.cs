@@ -62,9 +62,9 @@ internal static class ChildSessionTerminalRunner
 
         try
         {
-            File.WriteAllBytes(
-                scriptPath,
-                EncodeOem(BuildScript(command, effectiveWorkingDirectory, outputPath, exitPath)));
+            var script = BuildScript(command, effectiveWorkingDirectory, outputPath, exitPath);
+            File.WriteAllBytes(scriptPath, EncodeOem(script));
+            AppLog.Info($"MCP 终端脚本已写入 {scriptPath}。");
 
             var cmdPath = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
@@ -85,8 +85,12 @@ internal static class ChildSessionTerminalRunner
                 cancellationToken.ThrowIfCancellationRequested();
                 if (Environment.TickCount64 >= launchDeadline)
                 {
+                    var files = Directory.Exists(directory)
+                        ? string.Join(", ", Directory.GetFiles(directory))
+                        : "(目录不存在)";
                     throw new InvalidOperationException(
-                        "终端命令未能在分身会话中启动（等待输出文件超时）。");
+                        "终端命令未能在分身会话中启动（等待输出文件超时）。"
+                        + $"脚本：{scriptPath}；目录内容：{files}");
                 }
 
                 await Task.Delay(100, cancellationToken).ConfigureAwait(false);
@@ -153,7 +157,7 @@ internal static class ChildSessionTerminalRunner
         return "@echo off\r\n"
                + "cd /d \"" + workingDirectory + "\"\r\n"
                + "call :desktoptwin_run > \"" + outputPath + "\" 2>&1\r\n"
-               + "echo %ERRORLEVEL%> \"" + exitPath + "\"\r\n"
+               + "echo %ERRORLEVEL% > \"" + exitPath + "\"\r\n"
                + "exit /b 0\r\n"
                + ":desktoptwin_run\r\n"
                + command + "\r\n"
@@ -332,7 +336,9 @@ internal static class ChildSessionTerminalRunner
         return new string(characters);
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    // 必须显式指定 Unicode：默认 ANSI 封送会把托管字符串先转成 ANSI 字节，
+    // 而 WideCharToMultiByte 会把这些字节当成 UTF-16 再读一遍，生成的脚本是乱码。
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int WideCharToMultiByte(
         uint codePage,
         uint flags,
@@ -343,7 +349,7 @@ internal static class ChildSessionTerminalRunner
         IntPtr defaultChar,
         IntPtr usedDefaultChar);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int MultiByteToWideChar(
         uint codePage,
         uint flags,

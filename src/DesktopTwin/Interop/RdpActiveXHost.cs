@@ -27,8 +27,10 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 {
     // Windows 10+ 自带的非脚本化 RDP ActiveX 控件（MsRdpClient10）。
     private const string RdpClientClsid = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
+    // SendKeys 的 pbArrayKeyUp 是 2 字节 VARIANT_BOOL 数组。
     private const short VariantFalse = 0;
     private const short VariantTrue = -1;
+
     private const int RedirectAudioToClient = 0;
     private const int DisableRemoteAudio = 2;
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(1);
@@ -1234,131 +1236,159 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             var stroke = strokes[index];
             keyUpStates[index] = stroke.IsKeyUp ? VariantTrue : VariantFalse;
-            keyData[index] = CreateRdpScanCode(stroke.Key);
+            keyData[index] = CreateRdpKeyData(
+                stroke.Key.ScanCode,
+                stroke.Key.IsExtended,
+                stroke.IsKeyUp);
         }
 
-        var nonScriptableClient = (IMsRdpClientNonScriptable)GetRequiredOcx();
-        nonScriptableClient.SendKeys(
-            strokes.Length,
-            ref keyUpStates[0],
-            ref keyData[0]);
+        SendScanCodeEvents(strokes.Length, keyUpStates, keyData);
     }
 
-    /// <summary>
-    /// 通过 RDP 控件的非脚本化接口发送扫描码。与 <see cref="SendShortcut"/>
-    /// 不同，这里不要求输入窗口获得焦点，也不解除观看模式的输入屏蔽：
-    /// MCP 的按键走 RDP 协议，本来就不需要宿主桌面接收输入。
-    /// </summary>
-    internal bool TrySendRdpKeyStrokes(System.Collections.Generic.IReadOnlyList<RdpKeyStroke> strokes)
+    private void SendScanCodeEvents(int count, short[] keyUpStates, int[] keyData)
     {
-        if (ConnectedState != 1)
+        // SendKeys 单次最多 20 个键，超过会返回 E_INVALIDARG。
+        const int maxKeysPerCall = 20;
+        var keyUpHandle = GCHandle.Alloc(keyUpStates, GCHandleType.Pinned);
+        var keyDataHandle = GCHandle.Alloc(keyData, GCHandleType.Pinned);
+        try
+        {
+            var nonScriptableClient = (IMsRdpClientNonScriptable)GetRequiredOcx();
+            var keyUpBase = keyUpHandle.AddrOfPinnedObject();
+            var keyDataBase = keyDataHandle.AddrOfPinnedObject();
+            for (var offset = 0; offset < count; offset += maxKeysPerCall)
+            {
+                var size = Math.Min(maxKeysPerCall, count - offset);
+                nonScriptableClient.SendKeys(
+                    size,
+                    IntPtr.Add(keyUpBase, offset * sizeof(short)),
+                    IntPtr.Add(keyDataBase, offset * sizeof(int)));
+            }
+        }
+        finally
+        {
+            keyUpHandle.Free();
+            keyDataHandle.Free();
+        }
+    }
+
+    private bool _hostInputScopeActive;
+    private bool _hostInputRestoreBlocked;
+
+    /// <summary>
+    /// 进入“宿主输入作用域”：临时解除观看模式，激活 RDP 控件并聚焦输入窗口。
+    /// SendInput 只有在宿主会话的活动桌面上才会进入 RDP 控件；调用返回后
+    /// 必须通过 <see cref="EndHostInputScope"/> 恢复观看模式。
+    /// </summary>
+    internal bool BeginHostInputScope()
+    {
+        if (ConnectedState != 1 || !IsHandleCreated)
         {
             return false;
         }
 
-        if (strokes.Count == 0)
+        if (_hostInputScopeActive)
         {
             return true;
         }
 
-        var keyUpStates = new short[strokes.Count];
-        var keyData = new int[strokes.Count];
-        for (var index = 0; index < strokes.Count; index++)
+        _hostInputRestoreBlocked = _inputBlocked;
+        if (_hostInputRestoreBlocked
+            && SetInputBlocked(false) != RdpInputWindowApplyResult.Applied)
         {
-            var stroke = strokes[index];
-            keyUpStates[index] = stroke.IsKeyUp ? VariantTrue : VariantFalse;
-            keyData[index] = stroke.ScanCode | (stroke.Extended ? 0x0100 : 0);
+            AppLog.Warn("RDP 宿主输入：解除观看模式失败，无法注入输入。");
+            _hostInputRestoreBlocked = false;
+            return false;
         }
 
-        var nonScriptableClient = (IMsRdpClientNonScriptable)GetRequiredOcx();
-        nonScriptableClient.SendKeys(
-            strokes.Count,
-            ref keyUpStates[0],
-            ref keyData[0]);
+        if (!ChildSessionNativeMethods.TryActivateAndFocusRdpInputWindow(Handle))
+        {
+            AppLog.Warn("RDP 宿主输入：无法激活宿主窗口或聚焦输入窗口。");
+            if (_hostInputRestoreBlocked)
+            {
+                _ = SetInputBlocked(true);
+            }
+
+            _hostInputRestoreBlocked = false;
+            return false;
+        }
+
+        _hostInputScopeActive = true;
         return true;
     }
 
-    internal const int MouseKeyLeft = 0x0001;
-    internal const int MouseKeyRight = 0x0002;
-    internal const int MouseKeyMiddle = 0x0010;
-
-    private const uint WmMouseMove = 0x0200;
-    private const uint WmLeftButtonDown = 0x0201;
-    private const uint WmLeftButtonUp = 0x0202;
-    private const uint WmRightButtonDown = 0x0204;
-    private const uint WmRightButtonUp = 0x0205;
-    private const uint WmMiddleButtonDown = 0x0207;
-    private const uint WmMiddleButtonUp = 0x0208;
-    private const uint WmMouseWheel = 0x020A;
-    private const uint WmMouseHWheel = 0x020E;
-
-    /// <summary>
-    /// 把分身桌面坐标映射到 RDP 输入窗口并投递鼠标消息。消息由 RDP 客户端
-    /// 转成协议事件，不受分身会话 UIPI 限制，可点到以管理员身份运行的窗口。
-    /// </summary>
-    internal bool TryPostRdpMouse(
-        DrawingSize desktopSize,
-        int x,
-        int y,
-        RdpMouseMessage message,
-        int keyState,
-        int wheelDelta = 0)
+    internal void EndHostInputScope()
     {
-        if (ConnectedState != 1
-            || !IsHandleCreated
-            || !ChildSessionNativeMethods.TryGetRdpInputWindowClientSize(
-                Handle,
-                out var clientWidth,
-                out var clientHeight)
-            || !RdpInputCoordinates.TryMap(
-                x,
-                y,
-                desktopSize.Width,
-                desktopSize.Height,
-                clientWidth,
-                clientHeight,
-                out var clientX,
-                out var clientY))
+        if (!_hostInputScopeActive)
         {
-            return false;
+            return;
         }
 
-        var nativeMessage = message switch
+        _hostInputScopeActive = false;
+
+        // 给 RDP 控件留出处理输入队列的时间，再重新屏蔽本机输入。
+        System.Threading.Thread.Sleep(80);
+        if (_hostInputRestoreBlocked
+            && SetInputBlocked(true) != RdpInputWindowApplyResult.Applied)
         {
-            RdpMouseMessage.Move => WmMouseMove,
-            RdpMouseMessage.LeftDown => WmLeftButtonDown,
-            RdpMouseMessage.LeftUp => WmLeftButtonUp,
-            RdpMouseMessage.RightDown => WmRightButtonDown,
-            RdpMouseMessage.RightUp => WmRightButtonUp,
-            RdpMouseMessage.MiddleDown => WmMiddleButtonDown,
-            RdpMouseMessage.MiddleUp => WmMiddleButtonUp,
-            RdpMouseMessage.VerticalWheel => WmMouseWheel,
-            RdpMouseMessage.HorizontalWheel => WmMouseHWheel,
-            _ => 0u
-        };
-        if (nativeMessage == 0)
-        {
-            return false;
+            AppLog.Warn("RDP 宿主输入结束后未能恢复观看模式，请手动切回观看模式。");
         }
 
-        var screenCoordinates = message is RdpMouseMessage.VerticalWheel
-            or RdpMouseMessage.HorizontalWheel;
-        var parameter = screenCoordinates
-            ? unchecked((wheelDelta & 0xFFFF) << 16)
-            : keyState;
-        return ChildSessionNativeMethods.TryPostRdpMouseMessage(
-            Handle,
-            nativeMessage,
-            clientX,
-            clientY,
-            screenCoordinates,
-            parameter);
+        _hostInputRestoreBlocked = false;
     }
 
-    private static int CreateRdpScanCode(RemoteKey key)
+    private bool WithHostInputScope(Func<bool> action)
     {
-        const int extendedScanCodeFlag = 0x0100;
-        return key.ScanCode | (key.IsExtended ? extendedScanCodeFlag : 0);
+        var alreadyActive = _hostInputScopeActive;
+        if (!BeginHostInputScope())
+        {
+            return false;
+        }
+
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            if (!alreadyActive)
+            {
+                EndHostInputScope();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 通过宿主输入队列发送鼠标事件。事件由 RDP 客户端接收并转发到子会话，
+    /// 不受子会话 UIPI 限制，可以点击以管理员身份运行的窗口。
+    /// </summary>
+    internal bool TrySendHostMouse(
+        DrawingSize desktopSize,
+        System.Collections.Generic.IReadOnlyList<RdpMouseEvent> events) =>
+        WithHostInputScope(() => RdpHostInput.TrySendMouse(desktopSize, Handle, events));
+
+    /// <summary>
+    /// 通过宿主输入队列发送扫描码按键，同样绕过分身会话 UIPI。
+    /// </summary>
+    internal bool TrySendHostKeys(System.Collections.Generic.IReadOnlyList<RdpKeyStroke> strokes) =>
+        WithHostInputScope(() => RdpHostInput.TrySendKeys(strokes));
+
+    internal static int CreateRdpKeyData(int scanCode, bool extended, bool isKeyUp)
+    {
+        // SendKeys 的 keyData 按 WM_KEYDOWN 的 lParam 解释：重复次数 1
+        // 在低 16 位，扫描码在 16-23 位，扩展键标志在 24 位；
+        // 抬起事件还必须设置 previous-state（30）和 transition（31）位。
+        const int repeatCount = 1;
+        const int extendedKeyFlag = 0x01000000;
+        var data = repeatCount
+                   | ((scanCode & 0xFF) << 16)
+                   | (extended ? extendedKeyFlag : 0);
+        if (isKeyUp)
+        {
+            data |= unchecked((int)0xC0000000);
+        }
+
+        return data;
     }
 
     private void OnLoginComplete()
@@ -2254,10 +2284,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
         void NotifyRedirectDeviceChange(nuint wParam, nint lParam);
 
+        // VARIANT_BOOL*/LONG* 必须是真正的数组指针。用 ref short 时 COM
+        // 封送只会复制一个元素，numKeys>1 就会读到栈上的垃圾并返回 E_FAIL。
         void SendKeys(
             int numKeys,
-            [In] ref short keyUpStates,
-            [In] ref int keyData);
+            IntPtr pbArrayKeyUp,
+            IntPtr plKeyData);
     }
 
     private readonly record struct RemoteKey(int ScanCode, bool IsExtended);

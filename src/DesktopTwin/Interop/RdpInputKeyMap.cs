@@ -33,12 +33,10 @@ internal static class RdpMouseButtons
     public static bool TryResolve(
         string button,
         out RdpMouseMessage down,
-        out RdpMouseMessage up,
-        out int keyState)
+        out RdpMouseMessage up)
     {
         down = RdpMouseMessage.LeftDown;
         up = RdpMouseMessage.LeftUp;
-        keyState = RdpActiveXHost.MouseKeyLeft;
         if (string.IsNullOrWhiteSpace(button)
             || string.Equals(button, "left", StringComparison.OrdinalIgnoreCase))
         {
@@ -49,7 +47,6 @@ internal static class RdpMouseButtons
         {
             down = RdpMouseMessage.RightDown;
             up = RdpMouseMessage.RightUp;
-            keyState = RdpActiveXHost.MouseKeyRight;
             return true;
         }
 
@@ -57,7 +54,6 @@ internal static class RdpMouseButtons
         {
             down = RdpMouseMessage.MiddleDown;
             up = RdpMouseMessage.MiddleUp;
-            keyState = RdpActiveXHost.MouseKeyMiddle;
             return true;
         }
 

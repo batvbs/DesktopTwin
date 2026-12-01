@@ -558,6 +558,25 @@ internal sealed class McpHostController : IMcpHostController
     private static bool TryReadInt(JsonObject arguments, string name, out int value)
     {
         value = 0;
-        return arguments[name] is JsonValue node && node.TryGetValue(out value);
+        if (arguments[name] is not JsonValue node
+            || node.GetValueKind() != System.Text.Json.JsonValueKind.Number)
+        {
+            return false;
+        }
+
+        // 参数校验阶段会把整数统一规范成 long 的 JsonValue；这里不能直接
+        // TryGetValue<int>，否则合法的 12 会被误判成非整数。
+        if (node.TryGetValue<long>(out var parsed))
+        {
+            if (parsed < int.MinValue || parsed > int.MaxValue)
+            {
+                return false;
+            }
+
+            value = (int)parsed;
+            return true;
+        }
+
+        return node.TryGetValue(out value);
     }
 }

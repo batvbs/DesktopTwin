@@ -2,7 +2,7 @@
 
 DesktopTwin 可以把「分身桌面」包装成一个本机 MCP 服务，让支持 Streamable HTTP 的 MCP 客户端截图并操作 RDP 子会话。
 
-核心保证：MCP 服务不向主桌面发送任何鼠标或键盘输入。移动鼠标、点击、拖拽、滚轮、文本输入、按键和热键全部由运行在 RDP 子会话里的 `SessionAgent` 执行；服务没有主会话 `SendInput` 回退路径。MCP 启动时会先进入观看模式，避免内嵌 RDP 控件把分身里的远程指针位置联动回主会话光标；之后仍可手动切回控制模式，但控制模式下的指针联动由 RDP 控件本身带来。
+核心保证：默认的 `transport=agent` 不向主桌面发送任何鼠标或键盘输入，移动、点击、拖拽、滚轮、文本、按键和热键全部由运行在 RDP 子会话里的 `SessionAgent` 执行。需要操作分身里以管理员身份运行的窗口时，可以显式使用 `transport=rdp`：主进程临时解除观看模式、聚焦 RDP 控件，把输入注入宿主输入队列，再由 RDP 协议送进子会话，因此不受子会话 UIPI 限制；调用结束后会立即恢复观看模式。MCP 启动时会先进入观看模式，避免内嵌 RDP 控件把分身里的远程指针位置联动回主会话光标；之后仍可手动切回控制模式，但控制模式下的指针联动由 RDP 控件本身带来。
 
 > 这里的「分身桌面」指 DesktopTwin 用 `WTSEnableChildSessions` 创建、再通过内置 RDP 控件连接的 Windows 子会话，不是同一个登录会话里的普通虚拟桌面。
 
@@ -60,7 +60,22 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 17 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 32 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+
+### 会话管理
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_session_status` | 查询连接状态、会话号、会话是否存在、静音、分辨率、观看/控制模式 | 无 |
+| `desktop_session_start` | 按「启动并连接」的完整流程启动分身 | 无 |
+| `desktop_session_logoff` | 断开 RDP 并注销分身会话 | 无 |
+| `desktop_session_disconnect` | 只断开 RDP，保留分身会话和其中的程序 | 无 |
+| `desktop_session_reconnect` | 重连已经存在的分身会话 | 无 |
+| `desktop_session_set_muted` | 静音或恢复分身声音（通过重连生效） | `muted` |
+| `desktop_session_set_resolution` | 修改分身分辨率（通过重连生效） | `width`、`height` |
+| `desktop_session_set_input_mode` | 切换观看/控制模式 | `mode`：`watch` 或 `control` |
+
+`desktop_session_start` 与界面按钮共用启动项恢复、代理同步和首次告知流程；`desktop_session_reconnect` 只重连已有会话，不会新建会话。修改静音或分辨率会触发 RDP 重连，返回结果里的 `applying=true` 表示重连已经开始，随后可用 `desktop_session_status` 确认。
 
 ### 桌面与截图
 
@@ -92,6 +107,37 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_text` 单次最多 100,000 个字符。
 
+鼠标和键盘工具都接受可选的 `transport`：
+
+| 取值 | 行为 |
+| --- | --- |
+| `agent`（默认） | 由子会话里的 `SessionAgent` 调用 `SendInput`；支持完整 Unicode，但不能操作更高完整性级别的窗口 |
+| `rdp` | 主进程临时切到控制模式，通过宿主输入队列 + RDP 协议注入；可以操作管理员窗口，键盘文本仅支持当前键盘布局下的 ASCII |
+| `auto` | 先走代理，代理返回错误时再回退到 RDP |
+
+`transport=rdp` 需要宿主桌面会话处于活动状态；宿主会话被断开时输入无法进入 RDP 控件，工具会返回明确错误，而不会假装成功。使用 `rdp` 期间观看模式会被短暂解除，调用结束后立即恢复。
+
+### UI Automation
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_uia_tree` | 读取窗口的 UIA 树 | 可选 `windowId`、`maxDepth`、`maxNodes` |
+| `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找元素 | 至少一个条件；可选 `windowId`、`maxResults` |
+| `desktop_uia_get` | 读取元素属性、屏幕区域和支持的模式 | `elementId` |
+| `desktop_uia_invoke` | 执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click | `elementId`；可选 `action` |
+| `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
+| `desktop_uia_get_text` | 通过 TextPattern/ValuePattern/名称读取文本 | `elementId`；可选 `maxLength` |
+
+`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_tree` 和 `desktop_uia_find` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。UIA 对管理员窗口仍会被 UIPI 拦截并返回 `access_denied`，此时改用 `transport=rdp` 的坐标输入。
+
+### 终端
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_terminal_exec` | 在分身会话里执行命令并返回合并输出和退出码 | `command`；可选 `workingDirectory`、`timeoutMs`、`elevated` |
+
+命令通过临时计划任务在目标会话中启动；`elevated=true` 使用最高可用令牌，因此即使分身端代理是普通权限也能执行管理员命令。输出按 OEM 代码页解码，单次最多返回 200,000 个字符；超时后会结束整棵进程树。`timedOut=true` 表示命令被超时终止，`exitCode=-1` 表示没有拿到有效退出码。命令是真正的终端执行能力，只应把 MCP 令牌交给可信客户端。
+
 ### 窗口与进程
 
 | 工具 | 作用 | 主要参数 |
@@ -122,17 +168,18 @@ MCP 客户端
   ▼
 DesktopTwin 主进程
   │  环回、Host/Origin、路径令牌、可选 Bearer 校验
+  ├─ 会话工具 / RDP 输入 / 管理员终端：直接在主进程执行
   ▼
 当前用户专属命名管道
   │  4 字节长度 + JSON 请求帧
   ▼
 RDP 子会话中的 SessionAgent
-  │  子会话桌面上的 SendInput / PostMessage / Clipboard / Process API
+  │  子会话桌面上的 SendInput / UIA / Clipboard / Process API
   ▼
 分身桌面
 ```
 
-`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举和进程操作都在子会话的进程与桌面环境中完成。
+`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举、UIA 和进程操作都在子会话的进程与桌面环境中完成。会话工具、`transport=rdp` 输入和 `desktop_terminal_exec` 由主进程直接执行，因此分身代理未就绪时也能启动/管理会话或执行终端命令。
 
 ## 安全模型
 
@@ -149,7 +196,7 @@ RDP 子会话中的 SessionAgent
 
 ## 隔离边界
 
-- **键鼠隔离**：所有注入调用都发生在子会话的 `SessionAgent` 进程中，不会调用主会话的输入 API。MCP 启动时会先进入观看模式；之后可以手动切回控制模式，但 RDP ActiveX 在控制模式下可能把远程指针位置联动到本机光标，需要完全隔离时请保持观看模式。
+- **键鼠隔离**：默认 `transport=agent` 的注入发生在子会话的 `SessionAgent` 进程中，不会调用主会话的输入 API。`transport=rdp` 是显式选择的高权限通道：主进程会临时解除观看模式，通过宿主输入队列把输入交给 RDP 控件，调用结束后立即恢复观看模式。MCP 启动时会先进入观看模式；之后可以手动切回控制模式，但 RDP ActiveX 在控制模式下可能把远程指针位置联动到本机光标，需要完全隔离时请保持观看模式。
 - **远程指针联动**：RDP ActiveX 在控制模式下可能把远程指针移动映射到本机光标，即使输入源来自子会话。观看模式会禁用 RDP 输入窗口；这是 MCP 键鼠隔离的推荐状态。
 - **窗口和进程隔离**：列表、启动、聚焦、关闭与结束操作以子会话为运行上下文；进程操作额外按 `SessionId` 校验。
 - **RDP 画面**：MCP 截图读取子会话桌面，不截取主桌面。
@@ -167,6 +214,9 @@ RDP 子会话中的 SessionAgent
 | 工具返回 `agent_unavailable` | 子会话或控制管道尚未就绪，确认分身已连接且状态变为「MCP 已就绪」 |
 | 工具返回 `invalid_coordinates` | 坐标超出分身桌面虚拟屏幕；先调用 `desktop_get_info` 获取边界 |
 | 工具返回截图或输入失败 | 确认分身没有锁屏、不是 UAC 安全桌面，且目标窗口没有以更高完整性级别阻止注入 |
+| UIA 返回 `access_denied` | 目标是管理员/更高完整性窗口；改用 `transport=rdp` 的坐标点击或键盘输入 |
+| `transport=rdp` 返回输入失败 | 宿主桌面会话必须处于活动状态（不能被断开或锁屏）；也可以改用 `transport=agent` |
+| 终端返回 `timedOut=true` | 命令超过 `timeoutMs`，进程树已被强制结束；可提高超时或缩短命令 |
 | 客户端连不上但地址正确 | 检查客户端是否支持 `type: "http"`；确认没有代理拦截 `127.0.0.1`；确认地址中的令牌没有被截断 |
 | 修改启用状态后工具失效 | DesktopTwin 会同步并可能重启 `SessionAgent`；等待状态恢复为「MCP 已就绪」后重试 |
 | 切回控制模式后主桌面指针被联动 | 这是 RDP 控件在控制模式下的行为，MCP 注入仍在子会话内；需要完全隔离时请保持观看模式 |
@@ -176,5 +226,9 @@ RDP 子会话中的 SessionAgent
 - `src/DesktopTwin/Services/McpLoopbackServer.cs`
 - `src/DesktopTwin/Services/McpProtocolHandler.cs`
 - `src/DesktopTwin/Services/McpToolCatalog.cs`
+- `src/DesktopTwin/Services/McpHostController.cs`
+- `src/DesktopTwin/Services/ChildSessionTerminalRunner.cs`
+- `src/DesktopTwin/Interop/RdpHostInput.cs`
 - `src/SessionAgent/SessionAgentControlServer.cs`
+- `src/SessionAgent/SessionAgentUia.cs`
 - `src/SessionAgent/SessionAgentDesktopNative.cs`
