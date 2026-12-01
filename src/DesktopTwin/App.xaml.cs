@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.IO;
 using System.Threading;
@@ -28,6 +28,7 @@ public partial class App : Application
     private const string ActivateEventName = @"Global\DesktopTwin.Activate";
 
     private SettingsService? _settings;
+    private StartupSnoozeService? _startupSnooze;
     private AutoLoginService? _autoLogin;
     private ChildSessionService? _childSessionService;
     private MainWindow? _mainWindow;
@@ -41,6 +42,14 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // 独立恢复助手必须排在单实例检查之前：主进程退出时助手可能还没拿到互斥体，
+        // 它不是第二个交互实例，也绝不能创建窗口或抢激活事件。
+        if (StartupRecoveryCommand.TryHandle(e.Args, out var recoveryExitCode))
+        {
+            Shutdown(recoveryExitCode);
+            return;
+        }
 
         // 命令行入口要先处理：它只生成语言模板，不该走到单实例检查（否则已有实例在跑时
         // 会变成「把旧窗口叫到前台」，什么都不生成），也不该创建任何窗口。
@@ -131,7 +140,31 @@ public partial class App : Application
         };
 
         _autoLogin = new AutoLoginService(_settings);
-        _childSessionService = new ChildSessionService(_settings, _autoLogin);
+        _startupSnooze = new StartupSnoozeService();
+
+        // 上次异常退出（进程被杀、蓝屏、断电）可能把启动项留在「已关闭」状态。
+        // 恢复互斥体最长可等 45 秒，不能在窗口显示前占着 UI 线程；改为后台执行。
+        // 连接流程还会再次调用 RecoverStartupIsolationBeforeConnect，两者共用
+        // 同一把跨进程互斥体，因此恢复完成前不会真正开始连接。
+        var startupRecovery = Task.Run(() =>
+        {
+            try
+            {
+                var recovery = _startupSnooze.RecoverOnStartup();
+                return recovery is null
+                    ? null
+                    : recovery.Success
+                        ? "上次退出时未能恢复开机启动项，已按日志自动恢复：" + recovery.Message
+                        : "上次关停的开机启动项未能全部恢复，请检查：" + recovery.Message;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("启动时恢复开机启动项失败。", exception);
+                return "恢复开机启动项失败：" + exception.Message;
+            }
+        });
+
+        _childSessionService = new ChildSessionService(_settings, _autoLogin, _startupSnooze);
 
         // 窗口由服务按需创建（首次显示或首次连接时），这里只负责触发显示，
         // 避免出现「服务持有一个窗口、App 又建了一个窗口」的重复实例。
@@ -141,6 +174,41 @@ public partial class App : Application
 
         // 托盘图标常驻：窗口被隐藏后，这是唯一能把它叫回来的入口。
         _trayIcon = new TrayIconService(_childSessionService);
+
+        // 恢复结果要看得见：托盘图标建好之后才弹，否则提示会掉在地上。
+        _ = ShowStartupRecoveryNoticeAsync(startupRecovery);
+    }
+
+    /// <summary>
+    /// 背景恢复完成后把结果弹到托盘。恢复完成前不阻塞窗口显示或连接入口。
+    /// </summary>
+    private static async Task ShowStartupRecoveryNoticeAsync(Task<string?> recovery)
+    {
+        string? notice;
+        try
+        {
+            notice = await recovery.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("读取启动项恢复结果失败。", exception);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(notice))
+        {
+            return;
+        }
+
+        AppLog.Warn(notice);
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        await dispatcher.InvokeAsync(
+            () => ShowTrayBalloon(AppLocale.Get("Snooze.Title"), notice));
     }
 
     /// <summary>

@@ -14,6 +14,11 @@ ViewModel               MainWindowViewModel（状态映射、命令、通知）
 Services                ChildSessionService      会话生命周期与状态机
                         ChildSessionProcessLauncher  跨会话启动进程
                         ChildSessionEnvironmentCheck 只读环境预检
+                        StartupSnoozeService        启动项隔离与按日志恢复
+                        StartupGuardService         子会话启动程序守卫
+                        McpLoopbackServer            MCP 环回 HTTP 端点
+                        McpProtocolHandler           JSON-RPC / MCP 工具分发
+                        SessionAgentControlClient    命名管道客户端
                         SettingsService / AppLog     持久化与日志
    │  调用
 Interop                 ChildSessionNativeMethods  wtsapi32 / user32
@@ -33,6 +38,7 @@ Interop                 ChildSessionNativeMethods  wtsapi32 / user32
 StartAsync
   ├─ RefreshEnvironmentCheck()        只读预检，结论缓存给界面与失败诊断
   ├─ EnsureChildSessionsEnabled()     WTSIsChildSessionsEnabled → WTSEnableChildSessions(true)
+  ├─ PrepareStartupIsolationAsync()  按日志隔离启动项（默认关闭），见「启动项隔离」
   └─ ConnectCore()
        ├─ TryGetChildSessionId()      已有会话就复用，不重复创建
        ├─ 创建并显示窗口
@@ -63,7 +69,57 @@ LaunchProgramCoreAsync
 `RunLevel` 由设置决定：默认「普通权限」，这样能减少与反作弊/账号安全机制的冲突；
 需要时可在控制中心勾选「以管理员权限启动目标程序」。
 
-### 3. 注销
+### 3. 启动项隔离
+
+分身会话用同一个账户登录，Windows 会把这个账户的开机自启动项在子会话里再跑一遍；
+单实例程序还会把窗口交回主桌面，看起来就是「主桌面又冒出来一个窗口」。这个流程默认不启用
+（用户让启动项照常在分身里运行）；只有在设置里关掉「允许开机自启动项在分身里运行」后，
+连接前才会先隔离启动入口，同时保留可见的标准 Explorer 桌面：
+
+```
+PrepareStartupIsolationAsync(startupAppsEnabled)
+  ├─ StartupSnoozeService.EnsureSnoozed(ExplorerRunPolicies)
+  │    ├─ 枚举 HKCU/HKLM Run/RunOnce、StartupApproved、计划任务与 UWP State
+  │    ├─ StartupSnoozeJournal 先落盘原值（是否存在 / REG_DWORD / 值）
+  │    ├─ 四处固定的 Explorer Run/RunOnce 策略写入 REG_DWORD 1
+  │    ├─ 启动文件夹、计划任务、商店应用逐项关停并回读确认
+  │    └─ 单项失败只恢复该项并记录警告，其余启动项继续；Explorer 策略按整组回滚；日志读不出来就保留日志等下次恢复
+  ├─ StartStartupGuard(已确认关闭的启动程序)
+  └─ 连接（见上一节）
+```
+
+- 只改 Explorer 的 Run/RunOnce 策略，不直接改写 `Run`、`Run32` 或受安全软件保护的
+  原始值；日志没写成功就一条也不动。
+- 启动项隔离是尽力而为，不是保证：枚举或关停单个项目失败时跳过该项并记录警告，
+  不阻断连接；无法覆盖的项会列在托盘提示里，仍需用户留意。
+- 恢复按原值写回，只删除本次确认写入的值；值被外部改动时失败关闭，不猜造。
+- 恢复失败会保留日志：下次启动先补恢复，恢复成功前不允许连接。
+- `StartupGuardService` 处理绕过启动入口的副本（例如 Session 0 服务重新拉起）：
+  按子会话、规范化后的完整路径和启动时间核对，无法证明来源时失败关闭并结束该子会话。
+- 连接期间不使用隐藏外壳；登录后必须确认本次子会话里的 `%WINDIR%\explorer.exe`
+  可见桌面，否则判定连接失败并注销该会话。
+- 注销、退出和异常退出都会触发 `RestoreStartupIsolationCore`，按日志逐项恢复启动项。
+
+### 4. MCP 控制
+
+MCP 端点只监听 IPv4 环回地址。主进程本身不调用 `SendInput` 控制分身，而是把工具请求转发给子会话里的
+`SessionAgent`：
+
+```
+MCP client
+  └─ POST /mcp/{accessToken}
+       └─ McpLoopbackServer          Host / Origin / 路径令牌 / Bearer 校验
+            └─ McpProtocolHandler     initialize、tools/list、tools/call
+                 └─ SessionAgentControlClient
+                      └─ 命名管道（当前用户 ACL + 随机管道名）
+                           └─ SessionAgent（RDP 子会话，STA 串行线程）
+                                └─ 子会话桌面 / 窗口 / 进程 / 剪贴板
+```
+
+这条链路没有主会话输入回退：如果命名管道不可用，工具返回 `agent_unavailable`；如果子会话拒绝注入，
+工具失败而不是改向主桌面发送输入。详细配置与工具清单见 [MCP 桌面控制](mcp.md)。
+
+### 5. 注销
 
 ```
 LogoffAndHideAsync
@@ -79,17 +135,30 @@ LogoffAndHideAsync
 
 ## 状态与线程
 
-- `ChildSessionService` 的所有状态刷新都在 UI 线程（`DispatcherTimer` 每 500ms 一次），
-  因此界面读取状态时不需要额外同步。
+- `ChildSessionService` 的 `DispatcherTimer` 仍每 500ms 触发一次，但 WTS、注册表和服务
+  查询会先在线程池完成；RDP ActiveX 的 `ConnectedState` 和状态发布留在 UI 线程。
+  这样轮询频率和检查范围不变，系统调用不会压住界面输入。
 - RDP ActiveX 的事件回调（`OnLoginComplete` / `OnDisconnected` / `OnLogonError`）来自 COM，
   已在 `RdpActiveXHost` 内部转换到宿主控件线程再抛事件。
-- 启动进程的 COM 操作放在 `Task.Run` 里，用 `SemaphoreSlim` 串行化，避免并发注册同名任务。
+- 启动阶段的分身进程拉起、启动项隔离/恢复中的计划任务 COM 操作，以及首次 SessionAgent
+  同步放在 `Task.Run` 里；共享操作分别用 `SemaphoreSlim` / `_agentStartSync` 串行化，
+  避免并发注册同名任务。并非所有入口都已异步化：用户在设置界面切换相关开关时，
+  SessionAgent 同步仍可能沿同步命令路径执行。
+- 状态轮询触发的 SessionAgent 心跳/进程探针和子会话结束后的登录自启项补同步通过
+  单飞标记排队到线程池，500ms 状态事件只负责判断是否需要排队，避免探针或安装任务堆叠。
+  后台化范围是启动与连接准备路径；设置界面触发的同步命令仍可能占用 UI 线程，
+  性能结论只适用于已经测量的路径。
 
-## RDP 设置切换为什么要重连
+## RDP 设置切换：音频重连，观看模式不重连
 
-`KeyboardHookMode`（系统组合键发到哪一侧）和 `AudioRedirectionMode`（是否重定向音频）
-只能在**连接建立时**设置。因此切换这两个开关时，程序会主动断开并重连一次，
-并把「待生效的改动」记在 `_pendingRdpSettingChanges` 里，重连成功后回调通知界面。
+`AudioRedirectionMode`（是否重定向音频）在连接建立时设置，所以修改音频开关仍会主动
+断线重连一次，并把待生效改动记在 `_pendingRdpSettingChanges` 里。
+
+观看/控制模式不再走重连路径。程序继续使用同一个 RDP 连接、子会话和登录状态，只对
+当前 `Input Capture Window` 应用输入阻断，并切换 `KeyboardHookMode`（系统组合键发到哪一侧）。
+Microsoft 的文档把 `KeyboardHookMode` 描述为连接时属性，但实际连接建立后写入即可生效；
+项目已用真实连接验证按键路由会随模式改变。若即时写入或输入窗口阻断失败，切换会
+失败关闭并保持可验证的安全状态，不会悄悄改走重连。
 
 ## 输入屏蔽（观看模式）
 
@@ -97,7 +166,8 @@ RDP ActiveX 内部有一个标题为 `Input Capture Window` 的子窗口，所�
 `ChildSessionNativeMethods.SetRdpInputWindowEnabled` 通过 `EnumChildWindows` 找到它并 `EnableWindow(false)`，
 即可实现「只显示画面、不接收输入」，画面渲染不受影响。
 
-这个窗口每次连接都会重建，因此观看模式必须在每次 `OnLoginComplete` 后重新施加（见 `ChildSessionService`）。
+同一个连接内切换模式会复用这个窗口句柄；重新连接后句柄可能变化，因此观看模式必须在
+每次 `OnLoginComplete` 后重新施加（见 `ChildSessionService`）。
 
 ## 想加「游戏鼠标模式」需要动哪里
 

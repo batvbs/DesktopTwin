@@ -1,6 +1,9 @@
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace DesktopTwin.Interop;
 
@@ -13,10 +16,32 @@ namespace DesktopTwin.Interop;
 internal static class ProcessNativeMethods
 {
     private const uint ProcessTerminate = 0x0001;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint Synchronize = 0x00100000;
+    private const uint WaitObject0 = 0;
+    private const uint WaitTimeout = 0x00000102;
+    private const uint WaitFailed = 0xFFFFFFFF;
+    private const int ErrorInvalidData = 13;
+    private const int ErrorTimeout = 1460;
     private const uint TokenAdjustPrivileges = 0x0020;
     private const uint TokenQuery = 0x0008;
     private const uint SePrivilegeEnabled = 0x00000002;
     private const string SeDebugPrivilege = "SeDebugPrivilege";
+
+    /// <summary>
+    /// 进程生命周期内不可变的安全身份字段。镜像路径已经归一化。
+    /// </summary>
+    internal readonly record struct ProcessIdentitySnapshot(
+        int ProcessId,
+        uint SessionId,
+        long CreationTimeUtc,
+        string ImagePath)
+    {
+        internal bool IsComplete => ProcessId > 0
+                                    && SessionId > 0
+                                    && CreationTimeUtc > 0
+                                    && !string.IsNullOrWhiteSpace(ImagePath);
+    }
 
     /// <summary>
     /// 启用当前进程的 <c>SeDebugPrivilege</c>。失败不抛异常——拿不到就退回普通结束流程。
@@ -93,6 +118,400 @@ internal static class ProcessNativeMethods
         }
     }
 
+    /// <summary>
+    /// 在持有的进程句柄上复核创建时间、完整镜像路径和目标会话，再结束并等待同一进程。
+    /// PID 可能在枚举与操作之间被复用，因此不能只凭 PID 直接调用 TerminateProcess。
+    /// </summary>
+    /// <param name="processId">枚举时记录的进程标识。</param>
+    /// <param name="expectedSessionId">已捕获的子会话号。</param>
+    /// <param name="expectedCreationTimeUtc">枚举时记录的进程创建时间（UTC FILETIME 刻度）。</param>
+    /// <param name="expectedImagePath">枚举时确认过的完整镜像路径。</param>
+    /// <param name="timeoutMilliseconds">等待该句柄对应进程退出的最长时间。</param>
+    /// <param name="terminated">本次是否实际发出了终止请求；进程若已先退出则为 false。</param>
+    /// <param name="errorCode">失败时的 Win32 错误码；身份不匹配使用 ERROR_INVALID_DATA。</param>
+    /// <returns>身份完全一致且句柄对应进程已经退出时返回 true。</returns>
+    internal static bool TryTerminateProcessExact(
+        int processId,
+        uint expectedSessionId,
+        long expectedCreationTimeUtc,
+        string expectedImagePath,
+        int timeoutMilliseconds,
+        out bool terminated,
+        out int errorCode)
+    {
+        terminated = false;
+        errorCode = 0;
+        if (processId <= 0
+            || expectedSessionId == 0
+            || expectedCreationTimeUtc <= 0
+            || string.IsNullOrWhiteSpace(expectedImagePath)
+            || timeoutMilliseconds <= 0)
+        {
+            errorCode = ErrorInvalidData;
+            return false;
+        }
+
+        var handle = OpenProcess(
+            ProcessTerminate | ProcessQueryLimitedInformation | Synchronize,
+            inheritHandle: false,
+            processId);
+        if (handle == IntPtr.Zero)
+        {
+            errorCode = Marshal.GetLastPInvokeError();
+            return false;
+        }
+
+        try
+        {
+            if (!GetProcessTimes(handle, out var creation, out _, out _, out _))
+            {
+                errorCode = Marshal.GetLastPInvokeError();
+                return false;
+            }
+
+            if (ToFileTimeTicks(creation) != expectedCreationTimeUtc)
+            {
+                errorCode = ErrorInvalidData;
+                return false;
+            }
+
+            var imagePath = QueryImagePath(handle);
+            if (imagePath is null)
+            {
+                errorCode = Marshal.GetLastPInvokeError();
+                return false;
+            }
+
+            // MainModule 和 QueryFullProcessImageName 对同一文件可能分别返回短名、
+            // 卷 GUID 或目录联接别名。枚举与终止阶段必须共用同一个最终路径边界，
+            // 否则安全校验会变成永久误拒绝，或在别名下误放行。
+            if (!TryNormalizeImagePath(imagePath, out var normalizedImagePath)
+                || !TryNormalizeImagePath(expectedImagePath, out var normalizedExpectedImagePath)
+                || !string.Equals(
+                    normalizedImagePath,
+                    normalizedExpectedImagePath,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                errorCode = ErrorInvalidData;
+                return false;
+            }
+
+            // 该 API 只能按 PID 查询，但此时句柄已固定进程对象，创建时间和最终
+            // 镜像路径也已与该对象核对；进程会话号在生命周期内不可变，因此这里
+            // 只作为纵深校验，不会把终止目标切换到另一个 PID。
+            if (!ProcessIdToSessionId((uint)processId, out var sessionId))
+            {
+                errorCode = Marshal.GetLastPInvokeError();
+                return false;
+            }
+
+            if (sessionId != expectedSessionId)
+            {
+                errorCode = ErrorInvalidData;
+                return false;
+            }
+
+            if (!TryCheckProcessRunning(handle, out var running, out var runningError))
+            {
+                errorCode = runningError;
+                return false;
+            }
+
+            if (running)
+            {
+                if (!TerminateProcess(handle, exitCode: 1))
+                {
+                    var terminateError = Marshal.GetLastPInvokeError();
+                    // 进程可能在活动检查之后自行退出；此时 TerminateProcess
+                    // 会返回 ERROR_ACCESS_DENIED。对同一句柄做零超时等待，
+                    // 已发出信号就按“无需终止”继续，不能因此中止替换。
+                    if (WaitForSingleObject(handle, 0) != WaitObject0)
+                    {
+                        errorCode = terminateError;
+                        return false;
+                    }
+                }
+                else
+                {
+                    terminated = true;
+                }
+            }
+
+            var waitResult = WaitForSingleObject(handle, (uint)timeoutMilliseconds);
+            if (waitResult == WaitObject0)
+            {
+                return true;
+            }
+
+            errorCode = waitResult switch
+            {
+                WaitTimeout => ErrorTimeout,
+                WaitFailed => ReadWaitFailureErrorCode(),
+                _ => ErrorInvalidData
+            };
+            return false;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
+    }
+
+    /// <summary>
+    /// 用句柄等待状态判断进程是否仍在运行。不能用退出码 259：
+    /// 进程可以真的以 259 退出，退出码本身不能证明仍活动。
+    /// 返回 false 表示等待调用本身失败（不是“已退出”）。
+    /// </summary>
+    private static bool TryCheckProcessRunning(
+        IntPtr handle,
+        out bool running,
+        out int errorCode)
+    {
+        errorCode = 0;
+        var state = WaitForSingleObject(handle, 0);
+        if (state == WaitTimeout)
+        {
+            running = true;
+            return true;
+        }
+
+        if (state == WaitObject0)
+        {
+            running = false;
+            return true;
+        }
+
+        running = false;
+        errorCode = state == WaitFailed ? ReadWaitFailureErrorCode() : ErrorInvalidData;
+        return false;
+    }
+
+    /// <summary>
+    /// 只读捕获进程身份快照：PID、会话号、创建时间和最终镜像路径。
+    /// 不能只凭 PID 认定桌面外壳仍在运行，PID 可能在两次轮询之间被复用。
+    /// </summary>
+    internal static bool TryGetProcessIdentity(
+        int processId,
+        out ProcessIdentitySnapshot snapshot,
+        out int errorCode)
+    {
+        snapshot = default;
+        errorCode = 0;
+        if (processId <= 0)
+        {
+            errorCode = ErrorInvalidData;
+            return false;
+        }
+
+        var handle = OpenProcess(
+            ProcessQueryLimitedInformation | Synchronize,
+            inheritHandle: false,
+            processId);
+        if (handle == IntPtr.Zero)
+        {
+            errorCode = Marshal.GetLastPInvokeError();
+            return false;
+        }
+
+        try
+        {
+            if (!GetProcessTimes(handle, out var creation, out _, out _, out _))
+            {
+                errorCode = Marshal.GetLastPInvokeError();
+                return false;
+            }
+
+            var imagePath = QueryImagePath(handle);
+            if (imagePath is null
+                || !TryNormalizeImagePath(imagePath, out var normalizedImagePath))
+            {
+                errorCode = imagePath is null
+                    ? Marshal.GetLastPInvokeError()
+                    : ErrorInvalidData;
+                return false;
+            }
+
+            // ProcessIdToSessionId 只能按 PID 查询；若进程恰好退出并复用 PID，
+            // 查询结果可能属于另一个对象。紧跟查询前后都要求固定句柄仍处于活动
+            // 状态，一旦原进程已退出就失败关闭，不能把会话号拼到旧句柄身份上。
+            if (!TryCheckProcessRunning(handle, out var runningBeforeSession, out var beforeSessionError)
+                || !runningBeforeSession)
+            {
+                errorCode = beforeSessionError != 0 ? beforeSessionError : ErrorInvalidData;
+                return false;
+            }
+
+            if (!ProcessIdToSessionId((uint)processId, out var sessionId))
+            {
+                errorCode = Marshal.GetLastPInvokeError();
+                return false;
+            }
+
+            if (sessionId == 0)
+            {
+                errorCode = ErrorInvalidData;
+                return false;
+            }
+
+            if (!TryCheckProcessRunning(handle, out var runningAfterSession, out var afterSessionError)
+                || !runningAfterSession)
+            {
+                errorCode = afterSessionError != 0 ? afterSessionError : ErrorInvalidData;
+                return false;
+            }
+
+            snapshot = new ProcessIdentitySnapshot(
+                processId,
+                sessionId,
+                ToFileTimeTicks(creation),
+                normalizedImagePath);
+            return true;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
+    }
+
+    private static long ToFileTimeTicks(FileTime value)
+    {
+        return ((long)value.HighDateTime << 32) | value.LowDateTime;
+    }
+
+    private static int ReadWaitFailureErrorCode()
+    {
+        var lastError = Marshal.GetLastPInvokeError();
+        return lastError != 0 ? lastError : ErrorInvalidData;
+    }
+
+    /// <summary>
+    /// 把进程镜像路径归一为完整路径。文件可读取时通过文件句柄解析到最终
+    /// 路径，使 8.3 短名、卷 GUID、目录联接和符号链接别名得到同一结果；
+    /// 文件尚不存在或无权打开时退回确定性的词法完整路径。SessionAgentService
+    /// 的枚举、替换和启动项守卫必须共用这一边界。
+    /// </summary>
+    internal static bool TryNormalizeImagePath(string? path, out string normalizedPath)
+    {
+        normalizedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var candidate = path.Trim();
+            if (!Path.IsPathFullyQualified(candidate))
+            {
+                return false;
+            }
+
+            normalizedPath = Path.GetFullPath(candidate);
+            if (!Path.IsPathFullyQualified(normalizedPath))
+            {
+                return false;
+            }
+
+            if (TryGetFinalImagePath(normalizedPath, out var finalPath))
+            {
+                normalizedPath = finalPath;
+            }
+
+            return Path.IsPathFullyQualified(normalizedPath);
+        }
+        catch (Exception exception) when (exception is ArgumentException
+                                              or NotSupportedException
+                                              or PathTooLongException
+                                              or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryGetFinalImagePath(string candidate, out string finalPath)
+    {
+        finalPath = string.Empty;
+        try
+        {
+            using var handle = File.OpenHandle(
+                candidate,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var capacity = 512;
+            while (capacity <= 32768)
+            {
+                var buffer = new StringBuilder(capacity);
+                var length = GetFinalPathNameByHandle(
+                    handle,
+                    buffer,
+                    (uint)buffer.Capacity,
+                    fileNameNormalized: 0);
+                if (length == 0)
+                {
+                    return false;
+                }
+
+                if (length < (uint)buffer.Capacity)
+                {
+                    var resolved = buffer.ToString(0, (int)length);
+                    finalPath = RemoveExtendedPathPrefix(resolved);
+                    return Path.IsPathFullyQualified(finalPath);
+                }
+
+                capacity = checked((int)length + 1);
+            }
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or ArgumentException
+                                              or NotSupportedException)
+        {
+            // 文件不存在或当前令牌无权读取内容时仍可比较词法路径；
+            // 调用方在无法证明路径相等时会失败关闭，绝不会放宽终止条件。
+        }
+
+        return false;
+    }
+
+    private static string RemoveExtendedPathPrefix(string path)
+    {
+        const string uncPrefix = @"\\?\UNC\";
+        if (path.StartsWith(uncPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return @"\\" + path.Substring(uncPrefix.Length);
+        }
+
+        // 只去掉本地盘符路径的 \\?\ 前缀；卷 GUID 和设备路径必须保留，
+        // 否则会变成相对路径而丢失可比较性。
+        return path.Length >= 7
+               && path.StartsWith(@"\\?\", StringComparison.Ordinal)
+               && char.IsAsciiLetter(path[4])
+               && path[5] == ':'
+               && path[6] == '\\'
+            ? path.Substring(4)
+            : path;
+    }
+
+    private static string? QueryImagePath(IntPtr handle)
+    {
+        var buffer = new StringBuilder(capacity: 32768);
+        var length = (uint)buffer.Capacity;
+        if (!QueryFullProcessImageName(handle, 0, buffer, ref length))
+        {
+            return null;
+        }
+
+        return buffer.ToString(0, (int)length);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime
+    {
+        internal uint LowDateTime;
+        internal uint HighDateTime;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Luid
     {
@@ -117,6 +536,37 @@ internal static class ProcessNativeMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(
+        IntPtr process,
+        out FileTime creationTime,
+        out FileTime exitTime,
+        out FileTime kernelTime,
+        out FileTime userTime);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandle(
+        SafeFileHandle file,
+        StringBuilder path,
+        uint pathLength,
+        uint fileNameNormalized);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(
+        IntPtr process,
+        uint flags,
+        StringBuilder executableName,
+        ref uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

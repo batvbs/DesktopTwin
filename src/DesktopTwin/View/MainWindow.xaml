@@ -173,24 +173,18 @@
                                        CornerRadius="0"
                                        Icon="{ui:SymbolIcon AppsList24}">
                         <ui:DropDownButton.Flyout>
-                            <ContextMenu>
-                                <ui:MenuItem Command="{Binding SelectTargetProgramCommand}"
+                            <ContextMenu x:Name="ControlCenterMenu"
+                                         Opened="OnControlCenterMenuOpened">
+                                <ui:MenuItem x:Name="SelectTargetMenuItem"
+                                             Command="{Binding SelectTargetProgramCommand}"
                                              Header="{loc:Loc Menu.SelectTarget}"
                                              Icon="{ui:SymbolIcon FolderOpen24}" />
-                                <ui:MenuItem Command="{Binding LaunchTargetCommand}"
-                                             Header="{loc:Loc Menu.LaunchTarget}"
-                                             Icon="{ui:SymbolIcon Play24}" />
-                                <ui:MenuItem Header="{Binding TargetProgramText, StringFormat={loc:Loc Menu.TargetProgram}}"
-                                             IsEnabled="False" />
-                                <ui:MenuItem Command="{Binding ToggleAutoLaunchCommand}"
-                                             Header="{loc:Loc Menu.AutoLaunch}"
-                                             IsCheckable="True"
-                                             IsChecked="{Binding AutoLaunchOnConnect, Mode=OneWay}" />
-                                <ui:MenuItem Command="{Binding ToggleRunAsAdministratorCommand}"
-                                             Header="{loc:Loc Menu.RunAsAdmin}"
-                                             IsCheckable="True"
-                                             IsChecked="{Binding RunAsAdministrator, Mode=OneWay}"
-                                             ToolTip="{loc:Loc Menu.RunAsAdmin.ToolTip}" />
+                                <ui:MenuItem x:Name="LaunchProgramsMenu"
+                                             Header="{loc:Loc Menu.LaunchPrograms}"
+                                             Visibility="Collapsed" />
+                                <ui:MenuItem Command="{Binding OpenLaunchManagerCommand}"
+                                             Header="{loc:Loc Menu.LaunchManager}"
+                                             Icon="{ui:SymbolIcon Settings24}" />
                                 <Separator />
                                 <ui:MenuItem Command="{Binding ToggleSmallWindowModeCommand}"
                                              Header="{Binding WindowSizeModeMenuHeader}"
@@ -287,6 +281,20 @@
                                     <ui:MenuItem Command="{Binding OpenSystemAutoLoginSettingsCommand}"
                                                  Header="{loc:Loc Menu.AutoLogin.System}"
                                                  ToolTip="{loc:Loc Menu.AutoLogin.System.ToolTip}" />
+                                </ui:MenuItem>
+                                <ui:MenuItem Header="{Binding McpMenuHeader}">
+                                    <ui:MenuItem Command="{Binding ToggleMcpControlCommand}"
+                                                 Header="{loc:Loc Menu.Mcp.Enable}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding McpEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.Mcp.Enable.ToolTip}" />
+                                    <ui:MenuItem Header="{Binding McpStatusText}"
+                                                 IsEnabled="False" />
+                                    <Separator />
+                                    <ui:MenuItem Command="{Binding CopyMcpClientConfigCommand}"
+                                                 Header="{loc:Loc Menu.Mcp.CopyConfig}"
+                                                 Icon="{ui:SymbolIcon Copy24}"
+                                                 ToolTip="{loc:Loc Menu.Mcp.CopyConfig.ToolTip}" />
                                 </ui:MenuItem>
                                 <Separator />
                                 <ui:MenuItem Header="{loc:Loc Menu.Diagnostics}">

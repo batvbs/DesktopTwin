@@ -131,17 +131,29 @@ DesktopTwin 做的事情就是：
 
 ### 从源码构建
 
-需要 .NET SDK 10.0 或更高版本。
+需要 .NET SDK 10.0（含 Windows Desktop 组件）。直接在仓库根目录运行打包脚本：
 
 ```powershell
-git clone https://github.com/batvbs/DesktopTwin.git desktop-twin
-cd desktop-twin
-dotnet build -c Release
-dotnet publish src/DesktopTwin -c Release -r win-x64 --self-contained false -o publish
+powershell -NoProfile -ExecutionPolicy Bypass -File build/build.ps1
 ```
 
-产物在 `publish\DesktopTwin.exe`（框架依赖，需要目标机安装 .NET 10 桌面运行时）。
-如需免安装运行时，把 `--self-contained false` 换成 `--self-contained true`。
+脚本会做 WPF 单文件发布，并在 `artifacts/dist` 生成两个版本和不含压缩包的
+`README.txt`：`DesktopTwin-<版本>.exe` 自带运行时，`DesktopTwin-<版本>-NET10.exe`
+是框架依赖版（目标机需安装 .NET 10 桌面运行时），两者都会写入各自的 SHA256。
+
+手动发布时必须保留 WPF 单文件参数，否则 XAML 和原生依赖可能缺失：
+
+```powershell
+# 框架依赖
+dotnet publish src/DesktopTwin -c Release -r win-x64 --self-contained false `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:DebugType=none -o publish/framework
+
+# 自带运行时（框架依赖版不能开启此压缩选项）
+dotnet publish src/DesktopTwin -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -o publish/standalone
+```
 
 ---
 
@@ -162,10 +174,13 @@ dotnet publish src/DesktopTwin -c Release -r win-x64 --self-contained false -o p
 | 托盘图标 | 常驻通知区域；窗口隐藏后可从托盘唤回，右键可显示/隐藏/全屏/退出 |
 | 诊断与修复 | 启动失败自动弹出；分警告/提示/已解决三档，可自动修复的直接给按钮 |
 | UU 视角切换 | 可选全局热键，在「UU 控制整台电脑」与「UU 控制桌面分身」之间切换（默认关闭） |
+| MCP 桌面控制 | 可选。让本机 MCP 客户端通过随机令牌保护的环回端点截图并操作分身桌面；所有键鼠输入只进入分身，MCP 启动时先进入观看模式以避免 RDP 指针联动主桌面（默认关闭） |
+| 启动项隔离 | 可选，默认关闭。在「启动管理」里开启「阻止在分身内启动」后，连接前启用四个 Explorer Run/RunOnce 策略，并逐项隔离启动文件夹、相关计划任务和 UWP 自启，断开或退出时按日志恢复；子会话守卫会阻止服务重新拉起的重复副本 |
 | 自动登录 | 可选。DPAPI 加密保存密码，连接时静默认证；保存时可当场验证凭据 |
-| 环境预检 | 启动前检查版本、RDP 开关、Windows Hello 限制、RDP 补丁、服务状态 |
 | 诊断 | 一键复制环境快照、打开日志目录 |
 | 界面语言 | 内置简体中文；同目录放一个 `<程序名>.lng` 即可换成别的语言 |
+
+MCP 的启用方式、客户端配置、17 个工具、隔离边界和排查方法见 [docs/mcp.md](docs/mcp.md)。
 
 ---
 

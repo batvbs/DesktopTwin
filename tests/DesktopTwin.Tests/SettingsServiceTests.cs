@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using DesktopTwin.Models;
 using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
@@ -29,10 +30,7 @@ public sealed class SettingsServiceTests : IDisposable
         // 显示比例默认 1:1（文字最清晰的一档）；自适应缩放需要用户主动选
         Assert.False(settings.Session.SmartSizing);
         Assert.True(settings.Session.KeepAspectRatio);
-        Assert.True(settings.Launch.AutoLaunchOnConnect);
-
-        // 提权默认关闭：减少与反作弊、账号安全机制的冲突
-        Assert.False(settings.Launch.RunAsAdministrator);
+        Assert.Empty(settings.Launch.Targets);
 
         // 首次运行提示默认未确认
         Assert.False(settings.ChildSessionNoticeAccepted);
@@ -43,8 +41,86 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.True(settings.Automation.AutoLoginEnabled);
         Assert.Equal("Ctrl+Alt+U", settings.Automation.UuViewSwitchHotkey);
 
+        // MCP 默认关闭；令牌由首次启用时生成，不在默认设置里写死。
+        Assert.False(settings.Mcp.Enabled);
+        Assert.Equal(McpSettings.DefaultPort, settings.Mcp.Port);
+        Assert.Empty(settings.Mcp.AccessToken);
+        Assert.Empty(settings.Mcp.PipeName);
+
         // 全屏顶栏默认不固定：只在鼠标到顶端时出现
         Assert.False(settings.Window.FullscreenBarPinned);
+
+        // 开机自启动项隔离默认不启用：允许启动项照常在分身里运行，避免升级后行为悄然变化
+        Assert.True(settings.Session.StartupAppsEnabled);
+        Assert.False(settings.Session.Topmost);
+    }
+
+    [Fact]
+    public void 旧单目标设置迁移为启动列表()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 2,
+              "Launch": {
+                "TargetPath": "C:\\Games\\game.exe",
+                "TargetArguments": "--windowed",
+                "RunAsAdministrator": true,
+                "AutoLaunchOnConnect": true,
+                "ElevatedAutoLaunchConsent": "consent"
+              }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        var target = Assert.Single(service.Current.Launch.Targets);
+        Assert.Equal(@"C:\Games\game.exe", target.Path);
+        Assert.Equal("--windowed", target.Arguments);
+        Assert.True(target.RunAsAdministrator);
+        Assert.True(target.LaunchOnConnect);
+        Assert.Equal("consent", target.ElevatedLaunchConsent);
+        Assert.Null(service.Current.Launch.TargetPath);
+    }
+
+    [Fact]
+    public void 旧单目标缺少自动启动字段时按旧默认开启()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 2,
+              "Launch": {
+                "TargetPath": "C:\\Games\\game.exe"
+              }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        var target = Assert.Single(service.Current.Launch.Targets);
+        Assert.True(target.LaunchOnConnect);
+    }
+
+    [Fact]
+    public void 启动列表中的空元素在加载时被丢弃()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 3,
+              "Launch": {
+                "Targets": [ null ]
+              }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        Assert.Empty(service.Current.Launch.Targets);
     }
 
     [Fact]
@@ -55,10 +131,21 @@ public sealed class SettingsServiceTests : IDisposable
             writer.Current.Session.DesktopWidth = 2560;
             writer.Current.Session.DesktopHeight = 1440;
             writer.Current.Session.AudioMuted = true;
-            writer.Current.Launch.TargetPath = @"C:\Games\game.exe";
-            writer.Current.Launch.RunAsAdministrator = true;
+            writer.Current.Launch.Targets.Add(new LaunchTarget
+            {
+                Path = @"C:\Games\game.exe",
+                Arguments = "--windowed",
+                RunAsAdministrator = true,
+                LaunchOnConnect = false
+            });
             writer.Current.ChildSessionNoticeAccepted = true;
             writer.Current.Window.FullscreenBarPinned = true;
+            writer.Current.Mcp.Enabled = true;
+            writer.Current.Mcp.Port = 41000;
+            writer.Current.Mcp.AccessToken = "mcp-token";
+            writer.Current.Mcp.PipeName = "pipe-name";
+            writer.Current.Session.StartupAppsEnabled = false;
+            writer.Current.Session.Topmost = true;
             writer.Flush();
         }
 
@@ -66,12 +153,59 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal(2560, reader.Current.Session.DesktopWidth);
         Assert.Equal(1440, reader.Current.Session.DesktopHeight);
         Assert.True(reader.Current.Session.AudioMuted);
-        Assert.Equal(@"C:\Games\game.exe", reader.Current.Launch.TargetPath);
-        Assert.True(reader.Current.Launch.RunAsAdministrator);
+        var target = Assert.Single(reader.Current.Launch.Targets);
+        Assert.Equal(@"C:\Games\game.exe", target.Path);
+        Assert.Equal("--windowed", target.Arguments);
+        Assert.True(target.RunAsAdministrator);
+        Assert.False(target.LaunchOnConnect);
         Assert.True(reader.Current.ChildSessionNoticeAccepted);
+        Assert.True(reader.Current.Mcp.Enabled);
+        Assert.Equal(41000, reader.Current.Mcp.Port);
+        Assert.Equal("mcp-token", reader.Current.Mcp.AccessToken);
+        Assert.Equal("pipe-name", reader.Current.Mcp.PipeName);
 
         // 全屏顶栏的固定状态要能记住，否则每次进全屏都要重新点一次图钉。
         Assert.True(reader.Current.Window.FullscreenBarPinned);
+
+        // 这两个开关必须能跨重启记住，否则用户关掉自启动、取消置顶，下次开又被打开。
+        Assert.False(reader.Current.Session.StartupAppsEnabled);
+        Assert.True(reader.Current.Session.Topmost);
+    }
+
+    [Fact]
+    public void 显式为null的MCP设置会迁移为默认值()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 1,
+              "Mcp": null
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        Assert.NotNull(service.Current.Mcp);
+        Assert.False(service.Current.Mcp.Enabled);
+        Assert.Equal(McpSettings.DefaultPort, service.Current.Mcp.Port);
+    }
+
+    [Fact]
+    public void 旧设置升级后启动项隔离默认不启用()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            """
+            {
+              "SettingsVersion": 1,
+              "Session": { "StartupAppsEnabled": false }
+            }
+            """);
+
+        using var service = new SettingsService(_directory);
+
+        Assert.True(service.Current.Session.StartupAppsEnabled);
     }
 
     [Fact]

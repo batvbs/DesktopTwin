@@ -25,13 +25,38 @@ public static class ChildSessionProcessLauncher
     private const string TaskNamePrefix = "DesktopTwin-SessionLaunch-";
 
     /// <summary>
-    /// 清扫时要认的任务名前缀。
-    ///
-    /// 除了本类创建的 <see cref="TaskNamePrefix"/>，分身端代理用的
-    /// <c>DesktopTwin-SessionAgent-</c> 也是同一种一次性任务——
-    /// 不清扫的话，程序异常退出会让它们一直躺在任务计划程序里。
+    /// 分身端代理使用的临时计划任务前缀。
     /// </summary>
-    private const string CommonTaskNamePrefix = "DesktopTwin-";
+    private const string SessionAgentTaskNamePrefix = "DesktopTwin-SessionAgent-";
+
+    /// <summary>
+    /// 分身端代理的持久登录任务名。
+    ///
+    /// 这个名字故意不以临时任务前缀结尾，避免 <see cref="SweepOrphanTasks()"/>
+    /// 把用户登录后仍应保留的任务当成异常残留删掉。
+    /// </summary>
+    internal const string SessionAgentStartupTaskName = "DesktopTwin-SessionAgent-Autostart";
+
+    /// <summary>
+    /// 持久登录任务的固定描述。创建、覆盖和删除都必须用同一份元数据校验，
+    /// 防止同名但来源不同的任务被误改或误删。
+    /// </summary>
+    internal const string SessionAgentStartupTaskDescription = "DesktopTwin 分身端登录自启";
+
+    /// <summary>
+    /// 本程序注册任务时写入的作者。创建和清扫都必须使用这一份常量。
+    /// </summary>
+    internal const string TaskAuthor = "DesktopTwin";
+
+    /// <summary>
+    /// 本程序注册临时任务时写入的描述前缀。创建和清扫都必须使用这一份常量。
+    /// </summary>
+    internal const string TaskDescriptionPrefix = "临时启动 ";
+
+    /// <summary>
+    /// 临时任务描述中文件名与会话号之间的分隔符。
+    /// </summary>
+    internal const string TaskDescriptionSessionSeparator = " 到分身会话 ";
 
     /// <summary>
     /// 临时任务的延迟清理时间：要留够「任务真正拉起进程」的余量。
@@ -59,7 +84,10 @@ public static class ChildSessionProcessLauncher
 
     private const int TaskActionExecute = 0;
     private const int TaskCreate = 2;
+    private const int TaskCreateOrUpdate = 6;
     private const int TaskLogonInteractiveToken = 3;
+    private const int TaskTriggerLogon = 9;
+    private const int TaskInstancesIgnoreNew = 2;
 
     /// <summary>
     /// 以最高权限运行（管理员）。
@@ -137,6 +165,21 @@ public static class ChildSessionProcessLauncher
     }
 
     /// <summary>
+    /// 可注入的任务计划程序根目录视图。
+    ///
+    /// 生产实现只负责 COM 读写；所有“该不该删”的判定都在不接触 COM 的
+    /// <see cref="SweepOrphanTasks(IOrphanTaskFolder)"/> 里，测试可以安全地注入假实现。
+    /// </summary>
+    internal interface IOrphanTaskFolder
+    {
+        IReadOnlyList<string> GetTaskNames();
+
+        bool TryGetRegistrationInfo(string taskName, out string? author, out string? description);
+
+        void DeleteTask(string taskName);
+    }
+
+    /// <summary>
     /// 清扫上一次异常退出遗留的临时计划任务。
     ///
     /// 正常流程会在启动后立刻删除任务；如果进程在注册与删除之间被结束，任务就会留在系统里。
@@ -168,25 +211,12 @@ public static class ChildSessionProcessLauncher
             dynamic scheduler = schedulerObject;
             scheduler.Connect();
             rootFolderObject = scheduler.GetFolder("\\");
-            dynamic rootFolder = rootFolderObject;
-
-            foreach (var taskName in EnumerateTaskNames(rootFolder))
+            if (rootFolderObject is null)
             {
-                if (!taskName.StartsWith(CommonTaskNamePrefix, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    rootFolder.DeleteTask(taskName, 0);
-                    AppLog.Info($"已清理残留的临时计划任务 {taskName}");
-                }
-                catch (COMException exception)
-                {
-                    AppLog.Warn($"清理残留计划任务 {taskName} 失败。", exception);
-                }
+                return;
             }
+
+            SweepOrphanTasks(new ComOrphanTaskFolder(rootFolderObject));
         }
         catch (InvalidOperationException exception)
         {
@@ -194,16 +224,500 @@ public static class ChildSessionProcessLauncher
             // 但要留下记录：真正启动程序时同一个守卫会再次拦下。
             AppLog.Warn("跳过残留计划任务清扫：COM 注册未通过校验。", exception);
         }
-        catch (Exception exception) when (exception is COMException
-                                              or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
-                                              or InvalidCastException)
+        catch (Exception exception)
         {
+            // 清扫是启动时的尽力而为操作：COM 不可用、权限被拒或任务已被并发删除，
+            // 都不能让进程崩掉，更不能在不确定来源时删除任务。
             AppLog.Warn("清扫残留计划任务失败，忽略。", exception);
         }
         finally
         {
             ReleaseComObject(rootFolderObject);
             ReleaseComObject(schedulerObject);
+        }
+    }
+
+    /// <summary>
+    /// 不接触真实任务计划程序的清扫核心。任何读取或删除失败都只跳过当前候选。
+    /// </summary>
+    internal static void SweepOrphanTasks(IOrphanTaskFolder folder)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+
+        string[] taskNames;
+        try
+        {
+            taskNames = [.. folder.GetTaskNames()];
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("枚举残留计划任务失败，跳过清扫。", exception);
+            return;
+        }
+
+        foreach (var taskName in taskNames)
+        {
+            if (!IsManagedTemporaryTaskName(taskName))
+            {
+                continue;
+            }
+
+            bool metadataRead;
+            string? author;
+            string? description;
+            try
+            {
+                metadataRead = folder.TryGetRegistrationInfo(taskName, out author, out description);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn($"读取临时计划任务 {taskName} 的注册信息失败，跳过清扫。", exception);
+                continue;
+            }
+
+            if (!metadataRead)
+            {
+                AppLog.Warn($"临时计划任务 {taskName} 的注册信息不可读取，跳过清扫。");
+                continue;
+            }
+
+            if (!HasExpectedTaskRegistrationInfo(author, description))
+            {
+                AppLog.Warn($"临时计划任务 {taskName} 的作者或描述不是 DesktopTwin 写入的，跳过清扫。");
+                continue;
+            }
+
+            try
+            {
+                folder.DeleteTask(taskName);
+                AppLog.Info($"已清理残留的临时计划任务 {taskName}");
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn($"清理残留计划任务 {taskName} 失败。", exception);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 创建或更新当前用户的交互式登录任务。
+    ///
+    /// 该任务只在用户登录时触发，使用交互令牌、普通权限，不保存密码，也不注册开机触发器。
+    /// 任务名固定，因此重复安装是幂等的；覆盖前会先校验同名任务的作者与描述，
+    /// 避免把用户或其他程序创建的同名任务误当成自己的。
+    /// </summary>
+    internal static void CreateOrUpdateSessionAgentLogonTask(string executablePath, string arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var fullPath = ValidateExecutablePath(executablePath);
+        var workingDirectory = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            throw new ArgumentException("分身端代理没有可用的工作目录。", nameof(executablePath));
+        }
+
+        var accountName = GetCurrentUserAccountName();
+        EnsureTaskSchedulerIsTrusted();
+
+        var schedulerType = Type.GetTypeFromProgID("Schedule.Service")
+            ?? throw new InvalidOperationException("当前 Windows 未提供任务计划程序 COM 服务。");
+
+        object? schedulerObject = null;
+        object? rootFolderObject = null;
+        object? existingTaskObject = null;
+        object? existingDefinitionObject = null;
+        object? existingInfoObject = null;
+        object? taskDefinitionObject = null;
+        object? registrationInfoObject = null;
+        object? settingsObject = null;
+        object? principalObject = null;
+        object? triggersObject = null;
+        object? actionsObject = null;
+        object? triggerObject = null;
+        object? actionObject = null;
+        object? registeredTaskObject = null;
+
+        try
+        {
+            schedulerObject = Activator.CreateInstance(schedulerType)
+                ?? throw new InvalidOperationException("无法创建任务计划程序 COM 对象。");
+            dynamic scheduler = schedulerObject;
+            scheduler.Connect();
+
+            rootFolderObject = scheduler.GetFolder("\\");
+            dynamic rootFolder = rootFolderObject;
+
+            // 同名任务可能是用户或其他程序创建的。覆盖之前必须确认来源；
+            // 读不到元数据时一律拒绝，不能拿 TASK_CREATE_OR_UPDATE 去赌。
+            try
+            {
+                existingTaskObject = rootFolder.GetTask(SessionAgentStartupTaskName);
+            }
+            catch (Exception exception) when (IsTaskNotFound(exception))
+            {
+                existingTaskObject = null;
+            }
+
+            if (existingTaskObject is not null)
+            {
+                dynamic existingTask = existingTaskObject;
+                existingDefinitionObject = existingTask.Definition;
+                dynamic existingDefinition = existingDefinitionObject;
+                existingInfoObject = existingDefinition.RegistrationInfo;
+                dynamic existingInfo = existingInfoObject;
+                if (!HasExpectedSessionAgentTaskRegistrationInfo(
+                        existingInfo.Author as string,
+                        existingInfo.Description as string))
+                {
+                    throw new InvalidOperationException(
+                        $"计划任务 {SessionAgentStartupTaskName} 已存在，但不是 DesktopTwin 创建的同名任务，拒绝覆盖。");
+                }
+            }
+
+            taskDefinitionObject = scheduler.NewTask(0);
+            dynamic taskDefinition = taskDefinitionObject;
+
+            registrationInfoObject = taskDefinition.RegistrationInfo;
+            dynamic registrationInfo = registrationInfoObject;
+            registrationInfo.Author = TaskAuthor;
+            registrationInfo.Description = SessionAgentStartupTaskDescription;
+
+            settingsObject = taskDefinition.Settings;
+            dynamic settings = settingsObject;
+            settings.Enabled = true;
+            settings.Hidden = true;
+            settings.AllowDemandStart = true;
+            settings.DisallowStartIfOnBatteries = false;
+            settings.StopIfGoingOnBatteries = false;
+            settings.ExecutionTimeLimit = "PT0S";
+            settings.MultipleInstances = TaskInstancesIgnoreNew;
+            settings.RunOnlyIfIdle = false;
+
+            principalObject = taskDefinition.Principal;
+            dynamic principal = principalObject;
+            principal.UserId = accountName;
+            principal.LogonType = TaskLogonInteractiveToken;
+            principal.RunLevel = TaskRunLevelLimited;
+
+            triggersObject = taskDefinition.Triggers;
+            dynamic triggers = triggersObject;
+            triggerObject = triggers.Create(TaskTriggerLogon);
+            dynamic trigger = triggerObject;
+            trigger.UserId = accountName;
+            trigger.Enabled = true;
+
+            actionsObject = taskDefinition.Actions;
+            dynamic actions = actionsObject;
+            actionObject = actions.Create(TaskActionExecute);
+            dynamic action = actionObject;
+            action.Path = fullPath;
+            action.Arguments = arguments;
+            action.WorkingDirectory = workingDirectory;
+
+            registeredTaskObject = rootFolder.RegisterTaskDefinition(
+                SessionAgentStartupTaskName,
+                taskDefinition,
+                TaskCreateOrUpdate,
+                accountName,
+                null,
+                TaskLogonInteractiveToken,
+                null);
+
+            if (registeredTaskObject is null)
+            {
+                throw new InvalidOperationException("任务计划程序没有返回已注册的登录任务。");
+            }
+        }
+        finally
+        {
+            ReleaseComObject(registeredTaskObject);
+            ReleaseComObject(actionObject);
+            ReleaseComObject(triggerObject);
+            ReleaseComObject(actionsObject);
+            ReleaseComObject(triggersObject);
+            ReleaseComObject(principalObject);
+            ReleaseComObject(settingsObject);
+            ReleaseComObject(registrationInfoObject);
+            ReleaseComObject(taskDefinitionObject);
+            ReleaseComObject(existingInfoObject);
+            ReleaseComObject(existingDefinitionObject);
+            ReleaseComObject(existingTaskObject);
+            ReleaseComObject(rootFolderObject);
+            ReleaseComObject(schedulerObject);
+        }
+    }
+
+    /// <summary>
+    /// 删除本程序的持久登录任务。任务不存在视为成功；同名但来源不明的任务拒绝删除。
+    /// </summary>
+    /// <returns>任务已不存在或已成功删除时返回 true。</returns>
+    internal static bool TryDeleteSessionAgentLogonTask(out string error)
+    {
+        error = string.Empty;
+        object? schedulerObject = null;
+        object? rootFolderObject = null;
+        object? taskObject = null;
+        object? definitionObject = null;
+        object? registrationInfoObject = null;
+
+        try
+        {
+            EnsureTaskSchedulerIsTrusted();
+
+            var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+            if (schedulerType is null)
+            {
+                error = "当前 Windows 未提供任务计划程序 COM 服务。";
+                return false;
+            }
+
+            schedulerObject = Activator.CreateInstance(schedulerType);
+            if (schedulerObject is null)
+            {
+                error = "无法创建任务计划程序 COM 对象。";
+                return false;
+            }
+
+            dynamic scheduler = schedulerObject;
+            scheduler.Connect();
+            rootFolderObject = scheduler.GetFolder("\\");
+            dynamic rootFolder = rootFolderObject;
+
+            try
+            {
+                taskObject = rootFolder.GetTask(SessionAgentStartupTaskName);
+            }
+            catch (Exception exception) when (IsTaskNotFound(exception))
+            {
+                return true;
+            }
+
+            if (taskObject is null)
+            {
+                error = "任务计划程序返回了空的登录任务对象。";
+                return false;
+            }
+
+            dynamic task = taskObject;
+            definitionObject = task.Definition;
+            dynamic definition = definitionObject;
+            registrationInfoObject = definition.RegistrationInfo;
+            dynamic registrationInfo = registrationInfoObject;
+            if (!HasExpectedSessionAgentTaskRegistrationInfo(
+                    registrationInfo.Author as string,
+                    registrationInfo.Description as string))
+            {
+                error = $"计划任务 {SessionAgentStartupTaskName} 的来源不是 DesktopTwin，拒绝删除。";
+                return false;
+            }
+
+            rootFolder.DeleteTask(SessionAgentStartupTaskName, 0);
+            return true;
+        }
+        catch (Exception exception) when (exception is COMException
+                                              or InvalidOperationException
+                                              or UnauthorizedAccessException
+                                              or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
+                                              or InvalidCastException)
+        {
+            error = exception.Message;
+            return false;
+        }
+        finally
+        {
+            ReleaseComObject(registrationInfoObject);
+            ReleaseComObject(definitionObject);
+            ReleaseComObject(taskObject);
+            ReleaseComObject(rootFolderObject);
+            ReleaseComObject(schedulerObject);
+        }
+    }
+
+    /// <summary>
+    /// 持久登录任务的作者与描述必须同时精确匹配。作者单独匹配不够：
+    /// 其他程序可以同样写 DesktopTwin，但不会知道这段固定描述。
+    /// </summary>
+    internal static bool HasExpectedSessionAgentTaskRegistrationInfo(
+        string? author,
+        string? description)
+    {
+        return string.Equals(author, TaskAuthor, StringComparison.Ordinal)
+            && string.Equals(description, SessionAgentStartupTaskDescription, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 任务计划程序对「任务不存在」返回文件不存在；部分包装层则抛文件异常。
+    /// 0x8004130F 是 SCHED_E_ACCOUNT_INFORMATION_NOT_SET（账户信息不可用），
+    /// 不是任务缺失，绝不能当成删除成功。其他错误继续向上抛。
+    /// </summary>
+    private static bool IsTaskNotFound(Exception exception)
+    {
+        if (exception is FileNotFoundException)
+        {
+            return true;
+        }
+
+        return exception is COMException comException
+            && comException.HResult == unchecked((int)0x80070002);
+    }
+
+    /// <summary>
+    /// 取当前交互用户的账户名。任务创建和删除都必须绑定同一个身份。
+    /// </summary>
+    private static string GetCurrentUserAccountName()
+    {
+        using var currentIdentity = WindowsIdentity.GetCurrent();
+        var accountName = currentIdentity.Name;
+        if (string.IsNullOrWhiteSpace(accountName))
+        {
+            throw new InvalidOperationException("无法读取当前用户身份，不能注册分身端登录任务。");
+        }
+
+        return accountName;
+    }
+
+    /// <summary>
+    /// 只接受本程序创建的两类任务名，且后缀必须恰好是 32 位十六进制 GUID。
+    /// 名称大小写与 GUID 大小写均按 Windows 任务计划程序的实际语义处理：
+    /// 前缀必须精确，GUID 的 a-f 允许大小写。
+    /// </summary>
+    internal static bool IsManagedTemporaryTaskName(string? taskName)
+    {
+        if (taskName is null)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> suffix;
+        if (taskName.StartsWith(TaskNamePrefix, StringComparison.Ordinal))
+        {
+            suffix = taskName.AsSpan(TaskNamePrefix.Length);
+        }
+        else if (taskName.StartsWith(SessionAgentTaskNamePrefix, StringComparison.Ordinal))
+        {
+            suffix = taskName.AsSpan(SessionAgentTaskNamePrefix.Length);
+        }
+        else
+        {
+            return false;
+        }
+
+        if (suffix.Length != 32)
+        {
+            return false;
+        }
+
+        foreach (var character in suffix)
+        {
+            if (!char.IsAsciiHexDigit(character))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 校验注册信息是否由本程序写入，且描述符合创建时使用的固定格式。
+    /// 空字段、未知作者或任意自定义描述一律返回 false。
+    /// </summary>
+    internal static bool HasExpectedTaskRegistrationInfo(string? author, string? description)
+    {
+        if (!string.Equals(author, TaskAuthor, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(description)
+            || !description.StartsWith(TaskDescriptionPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var separatorIndex = description.LastIndexOf(
+            TaskDescriptionSessionSeparator,
+            StringComparison.Ordinal);
+        if (separatorIndex <= TaskDescriptionPrefix.Length)
+        {
+            return false;
+        }
+
+        var sessionIdText = description.AsSpan(
+            separatorIndex + TaskDescriptionSessionSeparator.Length);
+        return uint.TryParse(
+            sessionIdText,
+            NumberStyles.None,
+            CultureInfo.InvariantCulture,
+            out _);
+    }
+
+    /// <summary>
+    /// 生成创建任务时写入的固定描述，供创建与清扫共用同一格式。
+    /// </summary>
+    internal static string BuildTaskDescription(string executablePath, uint childSessionId)
+    {
+        return TaskDescriptionPrefix
+            + Path.GetFileName(executablePath)
+            + TaskDescriptionSessionSeparator
+            + childSessionId.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private sealed class ComOrphanTaskFolder : IOrphanTaskFolder
+    {
+        private readonly object _rootFolderObject;
+
+        public ComOrphanTaskFolder(object rootFolderObject)
+        {
+            _rootFolderObject = rootFolderObject;
+        }
+
+        public IReadOnlyList<string> GetTaskNames()
+        {
+            return EnumerateTaskNames(_rootFolderObject);
+        }
+
+        public bool TryGetRegistrationInfo(
+            string taskName,
+            out string? author,
+            out string? description)
+        {
+            object? taskObject = null;
+            object? definitionObject = null;
+            object? registrationInfoObject = null;
+            try
+            {
+                dynamic rootFolder = _rootFolderObject;
+                taskObject = rootFolder.GetTask(taskName);
+                if (taskObject is null)
+                {
+                    author = null;
+                    description = null;
+                    return false;
+                }
+
+                dynamic task = taskObject;
+                definitionObject = task.Definition;
+                dynamic definition = definitionObject;
+                registrationInfoObject = definition.RegistrationInfo;
+                dynamic registrationInfo = registrationInfoObject;
+                author = registrationInfo.Author as string;
+                description = registrationInfo.Description as string;
+                return true;
+            }
+            finally
+            {
+                ReleaseComObject(registrationInfoObject);
+                ReleaseComObject(definitionObject);
+                ReleaseComObject(taskObject);
+            }
+        }
+
+        public void DeleteTask(string taskName)
+        {
+            dynamic rootFolder = _rootFolderObject;
+            rootFolder.DeleteTask(taskName, 0);
         }
     }
 
@@ -240,7 +754,7 @@ public static class ChildSessionProcessLauncher
                                               or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException
                                               or InvalidCastException)
         {
-            // 枚举失败时返回已经拿到的部分，调用方只关心名字前缀匹配。
+            // 枚举失败时返回已经拿到的部分；每个名字随后还要经过精确名称与元数据双重校验。
             return [.. names];
         }
         finally
@@ -259,7 +773,7 @@ public static class ChildSessionProcessLauncher
     /// 2. HKLM 注册检查 fail-open。改 HKLM 已经需要管理员权限，这一层只做兜底；
     ///    读不到时放行并记日志，避免策略收紧的机器上功能整体不可用。
     /// </summary>
-    private static void EnsureTaskSchedulerIsTrusted()
+    internal static void EnsureTaskSchedulerIsTrusted()
     {
         EnsureNoUserClassOverride();
         EnsureMachineRegistrationIsSystemOwned();
@@ -415,6 +929,7 @@ public static class ChildSessionProcessLauncher
     /// <returns>是否已成功下发启动任务。</returns>
     internal static bool RunInSession(
         uint sessionId,
+        DateTime expectedLogonTimeUtc,
         string executablePath,
         string arguments,
         string taskNamePrefix)
@@ -427,7 +942,8 @@ public static class ChildSessionProcessLauncher
                 arguments,
                 Path.GetDirectoryName(executablePath) ?? string.Empty,
                 runAsAdministrator: false,
-                taskNamePrefix: taskNamePrefix);
+                taskNamePrefix: taskNamePrefix,
+                expectedLogonTimeUtc: expectedLogonTimeUtc);
             return true;
         }
         catch (Exception exception) when (exception is InvalidOperationException
@@ -447,7 +963,8 @@ public static class ChildSessionProcessLauncher
         string arguments,
         string workingDirectory,
         bool runAsAdministrator,
-        string? taskNamePrefix = null)
+        string? taskNamePrefix = null,
+        DateTime? expectedLogonTimeUtc = null)
     {
         // 会话可能在用户点击后被重建，启动前必须确认目标会话号仍然有效，
         // 否则会把程序启动到一个已经注销的会话里（表现为「点了没反应」）。
@@ -460,21 +977,36 @@ public static class ChildSessionProcessLauncher
                 + "。");
         }
 
+        if (expectedLogonTimeUtc is { } expectedLogonTime)
+        {
+            var actualLogonTime = ChildSessionNativeMethods.TryGetSessionLogonTime(childSessionId);
+            if (actualLogonTime is not { } actual
+                || expectedLogonTime == default
+                || actual.Ticks != expectedLogonTime.Ticks)
+            {
+                throw new InvalidOperationException(
+                    $"目标分身会话的登录身份已发生变化。请求登录时间 "
+                    + $"{expectedLogonTime:O}，当前登录时间 "
+                    + (actualLogonTime?.ToString("O", CultureInfo.InvariantCulture) ?? "未知")
+                    + "。");
+            }
+        }
+
         EnsureTaskSchedulerIsTrusted();
 
         var schedulerType = Type.GetTypeFromProgID("Schedule.Service")
             ?? throw new InvalidOperationException("当前 Windows 未提供任务计划程序 COM 服务。");
 
         var taskName = (taskNamePrefix ?? TaskNamePrefix) + Guid.NewGuid().ToString("N");
-        string accountName;
-        using (var currentIdentity = WindowsIdentity.GetCurrent())
-        {
-            accountName = currentIdentity.Name;
-        }
+        var accountName = GetCurrentUserAccountName();
 
         object? schedulerObject = null;
         object? rootFolderObject = null;
         object? taskDefinitionObject = null;
+        object? registrationInfoObject = null;
+        object? settingsObject = null;
+        object? principalObject = null;
+        object? actionsObject = null;
         object? actionObject = null;
         object? registeredTaskObject = null;
         object? runningTaskObject = null;
@@ -492,24 +1024,31 @@ public static class ChildSessionProcessLauncher
             taskDefinitionObject = scheduler.NewTask(0);
             dynamic taskDefinition = taskDefinitionObject;
 
-            taskDefinition.RegistrationInfo.Author = "DesktopTwin";
-            taskDefinition.RegistrationInfo.Description =
-                $"临时启动 {Path.GetFileName(executablePath)} 到分身会话 {childSessionId}";
+            registrationInfoObject = taskDefinition.RegistrationInfo;
+            dynamic registrationInfo = registrationInfoObject;
+            registrationInfo.Author = TaskAuthor;
+            registrationInfo.Description = BuildTaskDescription(executablePath, childSessionId);
 
-            taskDefinition.Settings.Enabled = true;
-            taskDefinition.Settings.Hidden = true;
-            taskDefinition.Settings.AllowDemandStart = true;
-            taskDefinition.Settings.DisallowStartIfOnBatteries = false;
-            taskDefinition.Settings.StopIfGoingOnBatteries = false;
-            taskDefinition.Settings.ExecutionTimeLimit = "PT0S";
+            settingsObject = taskDefinition.Settings;
+            dynamic settings = settingsObject;
+            settings.Enabled = true;
+            settings.Hidden = true;
+            settings.AllowDemandStart = true;
+            settings.DisallowStartIfOnBatteries = false;
+            settings.StopIfGoingOnBatteries = false;
+            settings.ExecutionTimeLimit = "PT0S";
 
-            taskDefinition.Principal.UserId = accountName;
-            taskDefinition.Principal.LogonType = TaskLogonInteractiveToken;
-            taskDefinition.Principal.RunLevel = runAsAdministrator
+            principalObject = taskDefinition.Principal;
+            dynamic principal = principalObject;
+            principal.UserId = accountName;
+            principal.LogonType = TaskLogonInteractiveToken;
+            principal.RunLevel = runAsAdministrator
                 ? TaskRunLevelHighest
                 : TaskRunLevelLimited;
 
-            actionObject = taskDefinition.Actions.Create(TaskActionExecute);
+            actionsObject = taskDefinition.Actions;
+            dynamic actions = actionsObject;
+            actionObject = actions.Create(TaskActionExecute);
             dynamic action = actionObject;
             action.Path = executablePath;
             action.Arguments = arguments;
@@ -557,6 +1096,10 @@ public static class ChildSessionProcessLauncher
             ReleaseComObject(runningTaskObject);
             ReleaseComObject(registeredTaskObject);
             ReleaseComObject(actionObject);
+            ReleaseComObject(actionsObject);
+            ReleaseComObject(principalObject);
+            ReleaseComObject(settingsObject);
+            ReleaseComObject(registrationInfoObject);
             ReleaseComObject(taskDefinitionObject);
             ReleaseComObject(rootFolderObject);
             ReleaseComObject(schedulerObject);
@@ -576,6 +1119,15 @@ public static class ChildSessionProcessLauncher
             try
             {
                 await Task.Delay(TaskCleanupDelay).ConfigureAwait(false);
+
+                // 延迟清理同样会在提权进程中实例化 COM。必须重新做一次注册表
+                // 守卫，不能因为任务名是自己生成的，就假设 45 秒后 COM 仍然可信。
+                if (!IsManagedTemporaryTaskName(taskName))
+                {
+                    return;
+                }
+
+                EnsureTaskSchedulerIsTrusted();
 
                 var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
                 if (schedulerType is null)

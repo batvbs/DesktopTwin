@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace DesktopTwin.Models;
@@ -11,7 +11,7 @@ public sealed class AppSettings
     /// <summary>
     /// 当前设置文件的结构版本。新增需要迁移的默认值变更时递增。
     /// </summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 3;
 
     /// <summary>
     /// 设置文件写入时的结构版本。旧文件里没有这一项，反序列化后为 0。
@@ -37,6 +37,11 @@ public sealed class AppSettings
     /// 与外部工具联动、以及自动登录相关的可选设置。
     /// </summary>
     public AutomationSettings Automation { get; set; } = new();
+
+    /// <summary>
+    /// 供外部 AI 客户端使用的本机 MCP 控制服务。默认关闭。
+    /// </summary>
+    public McpSettings Mcp { get; set; } = new();
 
     /// <summary>
     /// 用户是否已确认过「本程序会修改系统级 Child Sessions 开关」的首次运行提示。
@@ -129,49 +134,63 @@ public sealed class SessionSettings
     /// 窗口是否置顶。
     /// </summary>
     public bool Topmost { get; set; }
+
+    /// <summary>
+    /// 是否允许开机自启动项在分身会话里运行。
+    ///
+    /// 默认开启：分身在同一个账户下登录，Windows 会把用户和公共启动项在子会话里再跑一遍；
+    /// 单实例程序还会通过协议 / IPC 把窗口拉回主桌面，用户看到的就是「主桌面又冒出来一堆」。
+    /// 需要隔离时把这一项关掉：连接前临时禁用、断开时按原样恢复（见 <c>StartupSnoozeService</c>）。
+    /// 启动项隔离属于新功能，默认不启用，避免升级后行为悄然变化。
+    /// </summary>
+    public bool StartupAppsEnabled { get; set; } = true;
 }
 
 /// <summary>
 /// 在分身会话中启动目标程序的设置。
 /// </summary>
-public sealed class LaunchSettings
+/// <summary>
+/// 「在分身内启动」的一条目标程序。
+/// </summary>
+public sealed class LaunchTarget
 {
-    /// <summary>
-    /// 连接成功后自动启动的程序路径。
-    /// </summary>
-    public string? TargetPath { get; set; }
+    /// <summary>可执行文件完整路径。</summary>
+    public string Path { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 启动目标程序时使用的命令行参数。
-    /// </summary>
-    public string TargetArguments { get; set; } = string.Empty;
+    /// <summary>命令行参数。</summary>
+    public string Arguments { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 连接成功后是否自动启动目标程序。
-    /// </summary>
-    public bool AutoLaunchOnConnect { get; set; } = true;
-
-    /// <summary>
-    /// 是否以管理员权限启动目标程序。
-    ///
-    /// 默认关闭：以普通权限运行能减少与反作弊、账号安全机制的冲突。
-    /// 只有当目标程序自身要求提权（例如需要写入受保护目录）时才需要打开。
-    /// </summary>
+    /// <summary>是否以管理员权限启动。</summary>
     public bool RunAsAdministrator { get; set; }
 
-    /// <summary>
-    /// 「连接成功后自动启动 + 以管理员权限启动」的一次性授权凭据（DPAPI 加密的 Base64）。
-    ///
-    /// 自动 + 提权等于「只要改一下 settings.json 就能在本机管理员上下文里执行任意程序」，
-    /// 所以默认不自动执行。但这两个开关同时勾选本身就是用户的明确意图——
-    /// 于是改成「用户在界面上确认一次，程序记住这次授权」：授权与目标路径、参数绑定，
-    /// 之后改了目标程序就要重新确认，不会变成一张可以随 settings.json 一起改的白条。
-    /// </summary>
-    public string? ElevatedAutoLaunchConsent { get; set; }
+    /// <summary>连接成功后是否自动启动。</summary>
+    public bool LaunchOnConnect { get; set; } = true;
 
     /// <summary>
-    /// 最近使用过的目标程序路径，最新的排在最前。
+    /// 「管理员 + 自动启动」的一次性授权凭据（DPAPI 加密的 Base64）。
+    /// 与路径、参数绑定；修改目标后自动失效。
     /// </summary>
+    public string? ElevatedLaunchConsent { get; set; }
+}
+
+/// <summary>
+/// 分身内启动设置。
+/// </summary>
+public sealed class LaunchSettings
+{
+    /// <summary>要在分身内启动的目标程序。</summary>
+    public List<LaunchTarget> Targets { get; set; } = [];
+
+    // 以下字段属于旧版单目标设置，仅用于 v3 迁移，迁移后清空。
+    public string? TargetPath { get; set; }
+    public string TargetArguments { get; set; } = string.Empty;
+    /// <summary>
+    /// 旧版单目标设置里的「连接后自动启动」。可空是为了区分旧文件里
+    /// 缺省（旧版默认 true）和显式 false。
+    /// </summary>
+    public bool? AutoLaunchOnConnect { get; set; }
+    public bool RunAsAdministrator { get; set; }
+    public string? ElevatedAutoLaunchConsent { get; set; }
     public List<string> RecentTargets { get; set; } = [];
 }
 
@@ -243,6 +262,41 @@ public sealed class AutomationSettings
     /// </summary>
     public string? AutoLoginUserName { get; set; }
 
+}
+
+/// <summary>
+/// MCP 控制服务设置。
+///
+/// 服务只绑定 IPv4 回环地址，且要求请求路径携带随机令牌。端口和令牌会持久化，
+/// 这样 MCP 客户端配置不必每次启动都改。令牌不是账户凭据，但能发起键鼠操作，
+/// 因此不要粘贴到不可信的日志或公开配置里。
+/// </summary>
+public sealed class McpSettings
+{
+    /// <summary>
+    /// 默认监听端口。端口被占用时会自动改用系统分配的端口并写回这里。
+    /// </summary>
+    public const int DefaultPort = 39721;
+
+    /// <summary>
+    /// 是否启用 MCP 控制服务。
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>
+    /// 监听端口。0 表示由系统分配。
+    /// </summary>
+    public int Port { get; set; } = DefaultPort;
+
+    /// <summary>
+    /// 访问令牌。为空时由主程序生成 256 位随机值。
+    /// </summary>
+    public string AccessToken { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 主进程与分身代理之间的命名管道名。为空时生成随机值。
+    /// </summary>
+    public string PipeName { get; set; } = string.Empty;
 }
 
 /// <summary>

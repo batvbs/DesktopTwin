@@ -18,6 +18,10 @@ public sealed class WindowAspectRatioBehaviorTests
         using var fixture = new WindowFixture();
         var events = 0;
         var callbacks = 0;
+        // 屏幕可能比测试想要的宽度窄（远程桌面小窗口）：WPF 会把窗口夹到工作区宽度，
+        // 固定写 599 会随环境失败。按当前工作区取一个能放下的目标宽度。
+        var targetWidth = FitWidth(599);
+        var startWidth = targetWidth - 99;
         fixture.Window.SizeChanged += (_, _) => events++;
         DispatcherHookEventHandler onPosted = (_, e) =>
         {
@@ -29,7 +33,7 @@ public sealed class WindowAspectRatioBehaviorTests
         {
             for (var i = 0; i < 100; i++)
             {
-                fixture.Window.Width = 500 + i;
+                fixture.Window.Width = startWidth + i;
                 fixture.Window.UpdateLayout();
             }
 
@@ -42,7 +46,7 @@ public sealed class WindowAspectRatioBehaviorTests
         }
 
         DrainDispatcher();
-        Assert.InRange(fixture.Window.ActualWidth, 599 - 1, 599 + 1);
+        Assert.InRange(fixture.Window.ActualWidth, targetWidth - 1, targetWidth + 1);
         fixture.AssertContentRatio();
     });
 
@@ -50,10 +54,10 @@ public sealed class WindowAspectRatioBehaviorTests
     public void InteractiveResizeCancelsQueuedCorrectionAndNonDragResizeStillWorks() => RunOnSta(() =>
     {
         using var fixture = new WindowFixture();
-        fixture.Window.Width = 600;
+        fixture.Window.Width = FitWidth(600);
         fixture.Window.UpdateLayout();
         SendMessage(fixture.Handle, 0x0231, 0, 0); // WM_ENTERSIZEMOVE
-        fixture.SendSizing(800);
+        fixture.SendSizing(FitWidth(800));
 
         fixture.Window.Height = 400;
         fixture.Window.UpdateLayout();
@@ -61,7 +65,9 @@ public sealed class WindowAspectRatioBehaviorTests
         Assert.InRange(fixture.Window.ActualHeight, 400 - 1, 400 + 1);
 
         SendMessage(fixture.Handle, 0x0232, 0, 0); // WM_EXITSIZEMOVE
-        fixture.Window.Width = 640;
+        // 退出拖拽后再改一次宽度；小屏上 600/640 都会被夹成同一个宽度，
+        // 必须保证这次赋值真的改变宽度，否则不会触发比例校正。
+        fixture.Window.Width = Math.Max(200, FitWidth(640) - 100);
         fixture.Window.UpdateLayout();
         DrainDispatcher();
         fixture.AssertContentRatio();
@@ -166,6 +172,13 @@ public sealed class WindowAspectRatioBehaviorTests
             new Action(() => frame.Continue = false));
         Dispatcher.PushFrame(frame);
     }
+
+    /// <summary>
+    /// 把测试想要的窗口宽度夹到当前工作区能放下的范围。
+    /// WPF 会把超过屏幕宽度的窗口夹到工作区，固定宽度会随显示器/远程桌面尺寸失败。
+    /// </summary>
+    private static int FitWidth(int preferred) =>
+        Math.Max(200, Math.Min(preferred, (int)Math.Floor(SystemParameters.WorkArea.Width) - 40));
 
     private static void RunOnSta(Action action)
     {

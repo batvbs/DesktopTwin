@@ -82,6 +82,26 @@ public sealed class SettingsService : IDisposable
     }
 
     /// <summary>
+    /// 在保存锁内修改启动目标列表。计时器会在同一把锁内序列化 Current，
+    /// 避免 UI 的 Add/Remove 与写盘枚举重叠。
+    /// </summary>
+    public void UpdateLaunchTargets(Action<List<LaunchTarget>> update)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        lock (_syncRoot)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            update(Current.Launch.Targets);
+            _savePending = true;
+            _saveTimer.Change(SaveDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>
     /// 立即写盘，用于「改完马上就要被别的进程读到」的场景。
     /// </summary>
     public void Flush()
@@ -128,7 +148,16 @@ public sealed class SettingsService : IDisposable
             }
 
             _savePending = false;
-            WriteToDisk();
+            try
+            {
+                WriteToDisk();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                // 计时器回调里的异常会逃到线程池；保存失败只记录，不能让进程退出。
+                AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
+            }
         }
     }
 
@@ -182,6 +211,44 @@ public sealed class SettingsService : IDisposable
             changed = true;
         }
 
+        if (settings.Mcp is null)
+        {
+            settings.Mcp = new McpSettings();
+            changed = true;
+        }
+
+        if (settings.Launch is null)
+        {
+            settings.Launch = new LaunchSettings();
+            changed = true;
+        }
+
+        // 非空引用注解不会阻止 JSON 把集合显式写成 null；补齐后再进入
+        // 版本判断，避免 Targets.Count / RecentTargets.Clear 直接 NRE。
+        if (settings.Launch.Targets is null)
+        {
+            settings.Launch.Targets = [];
+            changed = true;
+        }
+
+        // JSON 里的 [null] 会让集合非空，但消费方仍会在 target.LaunchOnConnect
+        // 处 NRE；加载时就丢弃空元素，并标记需要写回修复。
+        if (settings.Launch.Targets.RemoveAll(target => target is null) > 0)
+        {
+            changed = true;
+        }
+
+        if (settings.Launch.RecentTargets is null)
+        {
+            settings.Launch.RecentTargets = [];
+            changed = true;
+        }
+
+        if (settings.Launch.RecentTargets.RemoveAll(string.IsNullOrWhiteSpace) > 0)
+        {
+            changed = true;
+        }
+
         if (settings.SettingsVersion >= AppSettings.CurrentVersion)
         {
             return changed;
@@ -191,6 +258,38 @@ public sealed class SettingsService : IDisposable
         if (settings.SettingsVersion < 1)
         {
             settings.Session.SmartSizing = false;
+        }
+
+        // v2：启动项隔离改为默认不启用（StartupAppsEnabled 默认开启）。
+        // 旧文件里没有这一项，反序列化后是 false——按新默认改回 true，
+        // 避免升级后悄悄开始关闭用户的开机自启动项。
+        if (settings.SettingsVersion < 2)
+        {
+            settings.Session.StartupAppsEnabled = true;
+        }
+
+        // v3：单目标启动设置迁移为多目标列表；旧字段清空，避免两套数据并存。
+        if (settings.SettingsVersion < 3)
+        {
+            var launch = settings.Launch;
+            if (launch.Targets.Count == 0 && !string.IsNullOrWhiteSpace(launch.TargetPath))
+            {
+                launch.Targets.Add(new LaunchTarget
+                {
+                    Path = launch.TargetPath!,
+                    Arguments = launch.TargetArguments,
+                    RunAsAdministrator = launch.RunAsAdministrator,
+                    LaunchOnConnect = launch.AutoLaunchOnConnect ?? true,
+                    ElevatedLaunchConsent = launch.ElevatedAutoLaunchConsent
+                });
+            }
+
+            launch.TargetPath = null;
+            launch.TargetArguments = string.Empty;
+            launch.AutoLaunchOnConnect = null;
+            launch.RunAsAdministrator = false;
+            launch.ElevatedAutoLaunchConsent = null;
+            launch.RecentTargets.Clear();
         }
 
         settings.SettingsVersion = AppSettings.CurrentVersion;
@@ -208,7 +307,9 @@ public sealed class SettingsService : IDisposable
             File.WriteAllText(temporaryPath, JsonSerializer.Serialize(Current, SerializerOptions));
             File.Move(temporaryPath, SettingsPath, overwrite: true);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or InvalidOperationException)
         {
             AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
         }

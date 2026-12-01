@@ -1,7 +1,11 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -25,15 +29,26 @@ public partial class MainWindowViewModel : ObservableObject
 {
     private const double DefaultWindowWidth = 1280d;
     private const double SmallWindowWidth = 500d;
+    private const long SessionAgentStartupReconcileIntervalMs = 10_000;
 
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
     private readonly DispatcherTimer _notificationTimer;
     private readonly UuViewSwitchService _uuViewSwitchService;
     private readonly UuViewLockService _uuViewLockService;
+    private LaunchManagerWindow? _launchManagerWindow;
     private readonly SessionAgentService _sessionAgent;
+    private readonly McpEnablementCoordinator _mcpEnablementCoordinator;
+    private readonly object _sessionAgentSyncGate = new();
     private long _lastAgentStartTicks;
+    private long _lastSessionAgentStartupReconcileTicks;
+    private volatile bool _sessionAgentStartupNeedsReconcile;
+    private int _sessionAgentHealthProbeInProgress;
+    private int _sessionAgentStartupReconcileInProgress;
+    private int _sessionAgentOnlineSnapshot;
+    private int _sessionAgentOnlineSessionId = -1;
     private GlobalHotkeyService? _globalHotkey;
+    private McpLoopbackServer? _mcpServer;
     private Window? _hotkeyWindow;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
@@ -72,6 +87,11 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _isTopmost;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StartupAppsMenuText))]
+    [NotifyPropertyChangedFor(nameof(StartupAppsMenuToolTip))]
+    private bool _startupAppsEnabled;
+
+    [ObservableProperty]
     private bool _isAdaptive = true;
 
     [ObservableProperty]
@@ -98,20 +118,14 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(WatchModeButtonText))]
     [NotifyPropertyChangedFor(nameof(WatchModeButtonToolTip))]
+    [NotifyCanExecuteChangedFor(nameof(SwitchWindowCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ShowDesktopCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ShowTaskViewCommand))]
     private bool _isWatchModeEnabled;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AudioButtonToolTip))]
     private bool _isAudioMuted;
-
-    [ObservableProperty]
-    private string _targetProgramText = Locale.Get("Menu.TargetProgram.None");
-
-    [ObservableProperty]
-    private bool _autoLaunchOnConnect = true;
-
-    [ObservableProperty]
-    private bool _runAsAdministrator;
 
     [ObservableProperty]
     private bool _isNotificationOpen;
@@ -147,6 +161,18 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private bool _hasAutoLoginPassword;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(McpMenuHeader))]
+    [NotifyPropertyChangedFor(nameof(WatchModeButtonToolTip))]
+    private bool _mcpEnabled;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CopyMcpClientConfigCommand))]
+    private bool _isMcpListening;
+
+    [ObservableProperty]
+    private string _mcpStatusText = Locale.Get("Mcp.Status.Disabled");
+
     /// <summary>
     /// 创建 ViewModel 并订阅服务事件。
     /// </summary>
@@ -156,6 +182,7 @@ public partial class MainWindowViewModel : ObservableObject
         _settings = settings;
 
         _isTopmost = childSessionService.TopmostEnabled;
+        _startupAppsEnabled = settings.Current.Session.StartupAppsEnabled;
         _isAdaptive = childSessionService.SmartSizingEnabled;
         _keepAspectRatio = childSessionService.KeepAspectRatio;
         _normalWindowPosition = childSessionService.NormalWindowPosition;
@@ -163,10 +190,12 @@ public partial class MainWindowViewModel : ObservableObject
         _sendSystemShortcutsToRemote = childSessionService.SendSystemShortcutsToRemote;
         _isAudioMuted = childSessionService.AudioMuted;
         _isWatchModeEnabled = childSessionService.WatchModeEnabled;
-        _autoLaunchOnConnect = settings.Current.Launch.AutoLaunchOnConnect;
-        _runAsAdministrator = settings.Current.Launch.RunAsAdministrator;
-        _targetProgramText = BuildTargetProgramText(settings.Current.Launch.TargetPath);
         _isSmallWindowMode = settings.Current.Window.SmallWindowMode;
+
+        foreach (var target in settings.Current.Launch.Targets)
+        {
+            LaunchTargets.Add(new LaunchTargetItem(target, OnLaunchTargetsChanged));
+        }
 
         _uuViewSwitchService = new UuViewSwitchService(childSessionService);
         _uuViewLockService = new UuViewLockService(_uuViewSwitchService, Dispatcher.CurrentDispatcher);
@@ -175,6 +204,13 @@ public partial class MainWindowViewModel : ObservableObject
         _uuViewLockEnabled = settings.Current.Automation.UuViewLockEnabled;
         _autoLoginEnabled = settings.Current.Automation.AutoLoginEnabled;
         _hasAutoLoginPassword = childSessionService.AutoLogin?.HasStoredPassword == true;
+        _mcpEnabled = settings.Current.Mcp.Enabled;
+
+        // 只在用户主动开启时新生成机密；关闭状态下保留已有配置，供下次开启继续使用。
+        if (_mcpEnabled && McpSecretStore.Ensure(settings.Current.Mcp))
+        {
+            settings.SaveSoon();
+        }
 
         // 分身内的热键代理：Console 侧的热键在焦点进分身画面后会失效，
         // 必须由分身会话里的这个代理接住，再回头通知主端执行切换。
@@ -184,6 +220,52 @@ public partial class MainWindowViewModel : ObservableObject
         // 切换后串流端被自动恢复成功时告诉用户一声，免得用户以为得手动重连。
         _uuViewSwitchService.StreamerRecovered += OnStreamerRecovered;
 
+        _mcpEnablementCoordinator = new McpEnablementCoordinator(
+            new McpEnablementCoordinator.Operations(
+                persistEnabled: value =>
+                {
+                    _settings.Current.Mcp.Enabled = value;
+                    _settings.SaveSoon();
+                },
+                startMcp: () => ApplyMcpService(
+                    notifyUser: false,
+                    notifySuccess: false,
+                    rollbackOnFailure: false),
+                syncSessionAgent: () => SyncSessionAgent(),
+                stopMcp: StopMcpService,
+                setUiEnabled: value =>
+                {
+                    McpEnabled = value;
+                    // 回滚到原本的 false 时属性值没有变化，不会自动通知；
+                    // 显式通知让单向绑定的菜单项取消勾选。
+                    OnPropertyChanged(nameof(McpEnabled));
+                },
+                updateStatus: UpdateMcpStatus,
+                notifyError: (title, message, exception) =>
+                {
+                    if (exception is not null)
+                    {
+                        AppLog.Error("MCP 启用失败，已回滚。", exception);
+                    }
+
+                    ShowNotification(
+                        title,
+                        message,
+                        InfoBarSeverity.Error,
+                        TimeSpan.FromSeconds(10));
+                },
+                reportRollbackSyncWarning: (message, exception) =>
+                {
+                    if (exception is null)
+                    {
+                        AppLog.Warn(message);
+                    }
+                    else
+                    {
+                        AppLog.Warn(message, exception);
+                    }
+                }));
+
         _notificationTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromSeconds(5)
@@ -192,6 +274,7 @@ public partial class MainWindowViewModel : ObservableObject
 
         _childSessionService.StateChanged += OnChildSessionStateChanged;
         _childSessionService.ConnectionFailed += OnChildSessionConnectionFailed;
+        _childSessionService.IsolationFailed += OnChildSessionIsolationFailed;
         _childSessionService.SystemShortcutsReconnectCompleted += OnSystemShortcutsReconnectCompleted;
         _childSessionService.AudioReconnectCompleted += OnAudioReconnectCompleted;
         _childSessionService.AutoLaunchSkipped += OnAutoLaunchSkipped;
@@ -203,6 +286,20 @@ public partial class MainWindowViewModel : ObservableObject
     /// 置顶按钮提示文本。
     /// </summary>
     public string TopmostButtonToolTip => IsTopmost ? Locale.Get("Main.Topmost.Off") : Locale.Get("Main.Topmost.On");
+
+    /// <summary>
+    /// 菜单里「开机自启动项」那一项的当前状态。
+    /// </summary>
+    public string StartupAppsMenuText => StartupAppsEnabled
+        ? Locale.Get("Main.StartupApps.Allowed")
+        : Locale.Get("Main.StartupApps.Suppressed");
+
+    /// <summary>
+    /// 「开机自启动项」菜单项的按下后行为。
+    /// </summary>
+    public string StartupAppsMenuToolTip => StartupAppsEnabled
+        ? Locale.Get("Main.StartupApps.Off")
+        : Locale.Get("Main.StartupApps.On");
 
     /// <summary>
     /// 音频按钮提示文本。
@@ -233,9 +330,13 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 观看/控制切换按钮的提示：说明当前模式，并告知点击后的去向。
     /// </summary>
-    public string WatchModeButtonToolTip => IsWatchModeEnabled
-        ? Locale.Get("Main.WatchMode.Button.Watch.ToolTip")
-        : Locale.Get("Main.WatchMode.Button.Control.ToolTip");
+    public string WatchModeButtonToolTip => McpEnabled
+        ? IsWatchModeEnabled
+            ? Locale.Get("Main.WatchMode.Button.Watch.McpEnabled.ToolTip")
+            : Locale.Get("Main.WatchMode.Button.Control.McpEnabled.ToolTip")
+        : IsWatchModeEnabled
+            ? Locale.Get("Main.WatchMode.Button.Watch.ToolTip")
+            : Locale.Get("Main.WatchMode.Button.Control.ToolTip");
 
     /// <summary>
     /// 尺寸切换目标宽度。
@@ -367,123 +468,176 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(TopmostButtonToolTip));
     }
 
+    partial void OnStartupAppsEnabledChanged(bool value)
+    {
+        _settings.Current.Session.StartupAppsEnabled = value;
+        _settings.SaveSoon();
+    }
+
     partial void OnIsSmallWindowModeChanged(bool value)
     {
         _settings.Current.Window.SmallWindowMode = value;
         _settings.SaveSoon();
     }
 
-    partial void OnAutoLaunchOnConnectChanged(bool value)
+    /// <summary>分身内启动目标列表（菜单与启动管理共用）。</summary>
+    public ObservableCollection<LaunchTargetItem> LaunchTargets { get; } = [];
+
+    /// <summary>是否已配置任何目标程序。</summary>
+    public bool HasLaunchTargets => LaunchTargets.Count > 0;
+
+    private void OnLaunchTargetsChanged()
     {
-        _settings.Current.Launch.AutoLaunchOnConnect = value;
         _settings.SaveSoon();
-
-        // 打开自动启动时如果已经开着「管理员权限」，要补一次明确授权
-        // （用户可能是先勾了提权、再勾自动启动）。
-        if (value && _settings.Current.Launch.RunAsAdministrator)
-        {
-            _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: true);
-        }
-    }
-
-    partial void OnRunAsAdministratorChanged(bool value)
-    {
-        _settings.Current.Launch.RunAsAdministrator = value;
-        _settings.SaveSoon();
-
-        // 「自动启动 + 提权」= 每次连上分身都会以管理员权限跑这个程序。
-        // 这是一条需要用户明确点头的路径，所以在这里要一次确认，
-        // 确认结果与目标程序绑定后存下来，后面就不再拦。
-        if (value && _settings.Current.Launch.AutoLaunchOnConnect)
-        {
-            _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: false);
-        }
-        else if (!value)
-        {
-            // 关掉提权就不需要这份授权了，顺手清掉，避免以后误用。
-            _settings.Current.Launch.ElevatedAutoLaunchConsent = null;
-            _settings.SaveSoon();
-        }
+        OnPropertyChanged(nameof(HasLaunchTargets));
     }
 
     /// <summary>
     /// 为「自动启动 + 管理员权限」取得一次性授权。
     ///
-    /// 授权与当前目标程序的路径、参数绑定：之后换了目标程序就要重新确认。
-    /// 没选过目标程序时先不弹（等选了目标再说），避免弹一个没有对象的确认框。
+    /// 授权与目标程序的路径、参数绑定：之后改了目标就要重新确认。
     /// </summary>
-    /// <param name="revertAutoLaunch">用户拒绝时，是否把「自动启动」开关退回关闭。</param>
-    /// <param name="launchImmediately">授权成功后立刻启动一次（用于「连接时被跳过」的补救）。</param>
-    private async Task EnsureElevatedAutoLaunchConsentAsync(
-        bool revertAutoLaunch,
-        bool launchImmediately = false)
+    /// <returns>已授权（或不需要授权）时返回 true；用户拒绝返回 false。</returns>
+    private async Task<bool> EnsureElevatedLaunchConsentAsync(LaunchTargetItem item)
     {
-        var launch = _settings.Current.Launch;
-        if (string.IsNullOrWhiteSpace(launch.TargetPath))
+        if (!item.RunAsAdministrator || !item.LaunchOnConnect)
         {
-            ShowNotification(
-                Locale.Get("Startup.NeedTarget.Title"),
-                Locale.Get("Startup.NeedTarget.Message"),
-                InfoBarSeverity.Informational);
-            return;
+            return true;
         }
 
         if (ElevatedLaunchConsent.IsValid(
-                launch.ElevatedAutoLaunchConsent,
-                launch.TargetPath,
-                launch.TargetArguments))
+                item.Model.ElevatedLaunchConsent,
+                item.Path,
+                item.Arguments))
         {
-            return;
+            return true;
         }
 
+        var confirmedPath = item.Path;
+        var confirmedArguments = item.Arguments;
         var confirmed = await Dialogs.ConfirmAsync(
             Locale.Format(
                 "Startup.ElevatedConfirm.Message",
-                launch.TargetPath,
-                string.IsNullOrWhiteSpace(launch.TargetArguments)
+                confirmedPath,
+                string.IsNullOrWhiteSpace(confirmedArguments)
                     ? string.Empty
-                    : Locale.Format("Startup.ElevatedConfirm.Arguments", launch.TargetArguments)),
+                    : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedArguments)),
             Locale.Get("Startup.ElevatedConfirm.Title"));
 
         if (!confirmed)
         {
-            if (revertAutoLaunch)
-            {
-                AutoLaunchOnConnect = false;
-            }
-            else
-            {
-                RunAsAdministrator = false;
-            }
-
-            return;
+            return false;
         }
 
-        launch.ElevatedAutoLaunchConsent = ElevatedLaunchConsent.Issue(
-            launch.TargetPath,
-            launch.TargetArguments);
-        _settings.SaveSoon();
-        AppLog.Info($"已授权「自动以管理员权限启动」：{launch.TargetPath}");
-
-        if (launchImmediately)
+        // 确认框是非模态的：确认期间条目可能被修改。授权必须绑定用户
+        // 实际确认的那份路径/参数，变化后要求重新确认。
+        if (!string.Equals(item.Path, confirmedPath, StringComparison.Ordinal)
+            || !string.Equals(item.Arguments, confirmedArguments, StringComparison.Ordinal))
         {
-            // 这次连接时因为没授权被跳过了：现在补上，立刻启动一次，
-            // 用户不必再去菜单里点「立即在分身中启动」。
-            try
-            {
-                await _childSessionService.LaunchTargetAsync();
-            }
-            catch (Exception exception) when (exception is InvalidOperationException
-                                                  or System.ComponentModel.Win32Exception
-                                                  or ObjectDisposedException)
-            {
-                AppLog.Warn("授权后立刻启动目标程序失败。", exception);
-                ShowNotification(
-                    Locale.Get("Startup.LaunchFailed.Title"),
-                    Locale.Format("Startup.LaunchFailed.Message", exception.GetBaseException().Message),
-                    InfoBarSeverity.Warning);
-            }
+            return false;
         }
+
+        item.Model.ElevatedLaunchConsent = ElevatedLaunchConsent.Issue(
+            confirmedPath,
+            confirmedArguments);
+        OnLaunchTargetsChanged();
+        AppLog.Info($"已授权「自动以管理员权限启动」：{confirmedPath}");
+        return true;
+    }
+
+    /// <summary>启动管理窗口：确认「管理员 + 自动启动」授权。</summary>
+    internal Task<bool> ConfirmTargetLaunchOptionsAsync(LaunchTargetItem item) =>
+        EnsureElevatedLaunchConsentAsync(item);
+
+    /// <summary>启动管理窗口：只读预览将禁用的启动项。</summary>
+    internal Task<StartupIsolationPreview> LoadStartupIsolationPreviewAsync(
+        CancellationToken cancellationToken = default) =>
+        _childSessionService.PreviewStartupIsolationAsync(cancellationToken);
+
+    /// <summary>启动管理窗口：删除一条目标程序。</summary>
+    internal void RemoveLaunchTarget(LaunchTargetItem item)
+    {
+        if (LaunchTargets.Remove(item))
+        {
+            _settings.UpdateLaunchTargets(targets => targets.Remove(item.Model));
+            OnLaunchTargetsChanged();
+        }
+    }
+
+    /// <summary>
+    /// 提交启动目标的原位编辑：先按启动器规则校验路径，再拒绝与另一条
+    /// 目标重复的路径，最后才修改模型。
+    /// </summary>
+    internal bool TryCommitLaunchTargetEdit(LaunchTargetItem item, out string error)
+    {
+        if (!item.TryValidateEdit(out var fullPath, out error))
+        {
+            return false;
+        }
+
+        if (LaunchTargets.Any(other =>
+                !ReferenceEquals(other, item)
+                && string.Equals(
+                    NormalizeLaunchPath(other.Path),
+                    fullPath,
+                    StringComparison.OrdinalIgnoreCase)))
+        {
+            error = Locale.Get("LaunchManager.Duplicate.Message");
+            return false;
+        }
+
+        return item.TryCommitEdit(fullPath, out error);
+    }
+
+    private static string NormalizeLaunchPath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException
+                                              or NotSupportedException
+                                              or PathTooLongException)
+        {
+            return path;
+        }
+    }
+
+    /// <summary>
+    /// 添加一条要在此分身内启动的程序。重复路径会被拒绝。
+    /// </summary>
+    internal async Task<bool> AddLaunchTargetAsync(string path, bool runAsAdministrator)
+    {
+        if (LaunchTargets.Any(item =>
+                string.Equals(
+                    NormalizeLaunchPath(item.Path),
+                    NormalizeLaunchPath(path),
+                    StringComparison.OrdinalIgnoreCase)))
+        {
+            ShowNotification(
+                Locale.Get("LaunchManager.Duplicate.Title"),
+                Locale.Get("LaunchManager.Duplicate.Message"),
+                InfoBarSeverity.Informational);
+            return false;
+        }
+
+        var target = new LaunchTarget
+        {
+            Path = path,
+            RunAsAdministrator = runAsAdministrator,
+            LaunchOnConnect = true
+        };
+        var item = new LaunchTargetItem(target, OnLaunchTargetsChanged);
+        LaunchTargets.Add(item);
+        _settings.UpdateLaunchTargets(targets => targets.Add(target));
+        OnLaunchTargetsChanged();
+
+        if (target.RunAsAdministrator && !await EnsureElevatedLaunchConsentAsync(item))
+        {
+            item.RunAsAdministrator = false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -497,6 +651,65 @@ public partial class MainWindowViewModel : ObservableObject
     private async Task StartAsync()
     {
         using var operation = _childSessionService.BeginSessionOperation();
+
+        // 上次异常退出可能留下尚未恢复的启动项。启动阶段的首次恢复失败时，
+        // 用户再次点「启动并连接」必须重新尝试；恢复不成功就停止，不能把
+        // 残留的关闭状态继续叠加到下一次隔离里。
+        try
+        {
+            var recovery = await Task.Run(_childSessionService.RecoverStartupIsolationBeforeConnect);
+            if (recovery is { Success: false })
+            {
+                AppLog.Warn("连接前恢复开机启动项失败，已阻止启动：" + recovery.Message);
+                ShowNotification(
+                    Locale.Get("Snooze.RecoveryFailed.Title"),
+                    Locale.Format("Snooze.RecoveryFailed.Message", recovery.Message),
+                    InfoBarSeverity.Error,
+                    TimeSpan.FromSeconds(15));
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("连接前恢复开机启动项异常，已阻止启动。", exception);
+            ShowNotification(
+                Locale.Get("Snooze.RecoveryFailed.Title"),
+                Locale.Format("Snooze.RecoveryFailed.Message", exception.GetBaseException().Message),
+                InfoBarSeverity.Error,
+                TimeSpan.FromSeconds(15));
+            return;
+        }
+
+        // 恢复成功后，隔离日志中的 StartupApproved 原状态已回写。此时必须重新
+        // 同步一次代理：升级前遗留的 AppData Run 值需要迁移到 ProgramData，
+        // 否则旧的可写代理仍可能在下次登录时执行。同步失败则中止连接。
+        // 文件替换、ACL 和计划任务注册都可能被安全软件扫描数秒，必须离开 UI 线程。
+        // 恢复期间用户可能已注销：先检查取消，避免再改登录任务。
+        try
+        {
+            operation.Token.ThrowIfCancellationRequested();
+            var synced = await Task.Run(() => SyncSessionAgent(startInChildSession: false), operation.Token);
+            // 令牌不能中断已开始的同步；它返回 false 时先看用户是否已注销，
+            // 取消不应被显示成同步失败。
+            operation.Token.ThrowIfCancellationRequested();
+            if (!synced)
+            {
+                AppLog.Warn("连接前同步分身代理失败，已阻止启动。");
+                ShowNotification(
+                    Locale.Get("Agent.SyncFailed.Title"),
+                    Locale.Get("Agent.SyncFailed.Message"),
+                    InfoBarSeverity.Error,
+                    TimeSpan.FromSeconds(15));
+                return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 注销/取消不是错误：安静结束本次启动，不再弹失败提示。
+            AppLog.Info("连接前准备已取消，跳过本次启动。");
+            return;
+        }
+
         _startRequested = true;
         IsConnectionPromptVisible = false;
         try
@@ -549,61 +762,78 @@ public partial class MainWindowViewModel : ObservableObject
         Execute(_childSessionService.HideWindow);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseSessionNavigation))]
     private void SwitchWindow()
     {
-        Execute(_childSessionService.ShowChildSessionTaskView);
-    }
-
-    /// <summary>
-    /// 选择要在分身中启动的程序。选择后立即保存，下次连接时自动启动。
-    /// </summary>
-    [RelayCommand]
-    private void SelectTargetProgram()
-    {
-        var fileDialog = new OpenFileDialog
-        {
-            Title = Locale.Get("Dialog.SelectProgram.Title"),
-            Filter = Locale.Get("Dialog.SelectProgram.Filter"),
-            CheckFileExists = true,
-            CheckPathExists = true,
-            DereferenceLinks = true,
-            Multiselect = false
-        };
-
-        if (fileDialog.ShowDialog() != true)
+        if (!RejectSessionNavigationWhileWatchMode())
         {
             return;
         }
 
-        var path = Path.GetFullPath(fileDialog.FileName);
-        var launch = _settings.Current.Launch;
-        launch.TargetPath = path;
+        Execute(_childSessionService.ShowChildSessionTaskView);
+    }
 
-        // 最近使用列表去重后置顶，最多保留 8 条。
-        launch.RecentTargets.RemoveAll(item =>
-            string.Equals(item, path, StringComparison.OrdinalIgnoreCase));
-        launch.RecentTargets.Insert(0, path);
-        if (launch.RecentTargets.Count > 8)
+    private bool CanUseSessionNavigation() => !IsWatchModeEnabled;
+
+    /// <summary>
+    /// 观看模式锁住 RDP 输入窗口时，切换窗口/桌面视图都要发送系统组合键。
+    /// XAML 的 CanExecute 只是按钮提示，代码后置仍可直接 Execute，所以这里再守一道。
+    /// </summary>
+    private bool RejectSessionNavigationWhileWatchMode()
+    {
+        if (!IsWatchModeEnabled)
         {
-            launch.RecentTargets.RemoveRange(8, launch.RecentTargets.Count - 8);
+            return true;
         }
 
-        _settings.SaveSoon();
-        TargetProgramText = BuildTargetProgramText(path);
         ShowNotification(
-                Locale.Get("Notify.TargetSelected.Title"),
-                Locale.Format("Notify.TargetSelected.Message", Path.GetFileName(path)),
-            InfoBarSeverity.Success);
+            Locale.Get("Notify.WatchMode.NavigationBlocked.Title"),
+            Locale.Get("Notify.WatchMode.NavigationBlocked.Message"),
+            InfoBarSeverity.Informational);
+        return false;
+    }
 
-        // 换了目标程序，之前那份「自动以管理员权限启动」的授权就作废了
-        // （它是和路径绑定的），这里重新确认一次；不确认就退化成「跳过并提示」。
-        if (launch.RunAsAdministrator && launch.AutoLaunchOnConnect)
+    /// <summary>
+    /// 选择要在分身中运行的程序；对话框左下角可选择是否以管理员权限启动。
+    /// </summary>
+    [RelayCommand]
+    private async Task SelectTargetProgramAsync()
+    {
+        var selection = await SelectProgramDialog.ShowAsync(
+            Application.Current?.MainWindow,
+            initialPath: null,
+            initialRunAsAdministrator: false);
+        if (selection is not { } picked)
         {
-            launch.ElevatedAutoLaunchConsent = null;
-            _settings.SaveSoon();
-            _ = EnsureElevatedAutoLaunchConsentAsync(revertAutoLaunch: false);
+            return;
         }
+
+        if (!await AddLaunchTargetAsync(picked.Path, picked.RunAsAdministrator))
+        {
+            return;
+        }
+
+        ShowNotification(
+            Locale.Get("Notify.TargetSelected.Title"),
+            Locale.Format("Notify.TargetSelected.Message", Path.GetFileName(picked.Path)),
+            InfoBarSeverity.Success);
+    }
+
+    /// <summary>
+    /// 打开「启动管理」。
+    /// </summary>
+    [RelayCommand]
+    private void OpenLaunchManager()
+    {
+        if (_launchManagerWindow is { IsVisible: true } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        _launchManagerWindow = LaunchManagerWindow.Create(this);
+        _launchManagerWindow.Closed += (_, _) => _launchManagerWindow = null;
+        Dialogs.Show(_launchManagerWindow);
     }
 
     /// <summary>
@@ -637,48 +867,131 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 在分身中立即启动当前目标程序。
+    /// 在分身中立即启动一条已配置的目标程序。
     /// </summary>
     [RelayCommand]
-    private async Task LaunchTargetAsync()
+    private async Task LaunchConfiguredTargetAsync(LaunchTargetItem? item)
     {
-        var launch = _settings.Current.Launch;
-        if (launch.RunAsAdministrator && !string.IsNullOrWhiteSpace(launch.TargetPath))
+        if (item is null || string.IsNullOrWhiteSpace(item.Path))
         {
-            // 提权启动等于在本机管理员上下文里执行这个文件，必须让用户看清目标再确认一次。
+            return;
+        }
+
+        if (item.RunAsAdministrator)
+        {
+            // 确认框是非模态的，确认期间启动管理仍可修改同一条目。先把用户
+            // 实际看到的路径/参数快照下来，确认后只启动这份快照。
+            var confirmedTarget = new LaunchTarget
+            {
+                Path = item.Path,
+                Arguments = item.Arguments,
+                RunAsAdministrator = true,
+                LaunchOnConnect = item.LaunchOnConnect,
+                ElevatedLaunchConsent = item.Model.ElevatedLaunchConsent
+            };
+
             var confirmed = await Dialogs.ConfirmAsync(
-            Locale.Format(
-                "Startup.ElevatedLaunch.Message",
-                launch.TargetPath,
-                string.IsNullOrWhiteSpace(launch.TargetArguments)
-                    ? string.Empty
-                    : Locale.Format("Startup.ElevatedConfirm.Arguments", launch.TargetArguments)),
-            Locale.Get("Startup.ElevatedLaunch.Title"));
+                Locale.Format(
+                    "Startup.ElevatedLaunch.Message",
+                    confirmedTarget.Path,
+                    string.IsNullOrWhiteSpace(confirmedTarget.Arguments)
+                        ? string.Empty
+                        : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedTarget.Arguments)),
+                Locale.Get("Startup.ElevatedLaunch.Title"));
             if (!confirmed)
             {
                 return;
             }
+
+            await ExecuteAsync(() => _childSessionService.LaunchTargetAsync(confirmedTarget));
+            return;
         }
 
-        await ExecuteAsync(_childSessionService.LaunchTargetAsync);
+        await ExecuteAsync(() => _childSessionService.LaunchTargetAsync(item.Model));
     }
 
     /// <summary>
-    /// 切换「连接成功后自动启动目标程序」。
+    /// 开关 MCP 桌面控制。默认关闭，开启后只监听 IPv4 环回地址。
     /// </summary>
     [RelayCommand]
-    private void ToggleAutoLaunch()
+    private void ToggleMcpControl()
     {
-        AutoLaunchOnConnect = !AutoLaunchOnConnect;
+        var enabling = !McpEnabled;
+
+        if (!enabling)
+        {
+            // 关闭同样必须走统一安全路径：stop 抛错时仍要落盘 false、刷新 UI，
+            // 并重新同步分身代理，不能因为一次 Dispose 异常跳过后续清理。
+            if (_mcpEnablementCoordinator.Disable(
+                    Locale.Get("Notify.McpDisableFailed.Title"),
+                    Locale.Get("Notify.McpDisableFailed.Message"),
+                    notifyUser: true))
+            {
+                ShowNotification(
+                    Locale.Get("Notify.McpDisabled.Title"),
+                    Locale.Get("Notify.McpDisabled.Message"),
+                    InfoBarSeverity.Informational);
+            }
+
+            return;
+        }
+
+        if (!_mcpEnablementCoordinator.Enable(
+                Locale.Get("Notify.McpFailed.Title"),
+                "MCP 已启动，但分身控制通道安装失败。"))
+        {
+            return;
+        }
+
+        ShowNotification(
+            Locale.Get("Notify.McpEnabled.Title"),
+            Locale.Format("Notify.McpEnabled.Message", _mcpServer?.Port ?? _settings.Current.Mcp.Port),
+            InfoBarSeverity.Success,
+            TimeSpan.FromSeconds(7));
     }
 
     /// <summary>
-    /// 切换「以管理员权限启动目标程序」。
+    /// 复制可直接粘贴到 MCP 客户端配置里的 JSON。
     /// </summary>
-    [RelayCommand]
-    private void ToggleRunAsAdministrator()
+    [RelayCommand(CanExecute = nameof(CanCopyMcpClientConfig))]
+    private void CopyMcpClientConfig()
     {
-        RunAsAdministrator = !RunAsAdministrator;
+        if (_mcpServer is null || !_mcpServer.IsListening)
+        {
+            return;
+        }
+
+        try
+        {
+            var config = new Dictionary<string, object>
+            {
+                ["mcpServers"] = new Dictionary<string, object>
+                {
+                    ["desktop-twin"] = new Dictionary<string, object>
+                    {
+                        ["type"] = "http",
+                        ["url"] = _mcpServer.Endpoint,
+                        ["headers"] = new Dictionary<string, string>
+                        {
+                            ["Authorization"] = "Bearer " + _settings.Current.Mcp.AccessToken
+                        }
+                    }
+                }
+            };
+
+            var json = JsonSerializer.Serialize(
+                config,
+                new JsonSerializerOptions { WriteIndented = true });
+            Clipboard.SetText(json);
+            ShowNotification(
+                Locale.Get("Notify.McpConfigCopied.Title"),
+                Locale.Get("Notify.McpConfigCopied.Message"),
+                InfoBarSeverity.Success);
+        }
+        catch (Exception exception)
+        {
+            ShowError(exception);
+        }
     }
 
     /// <summary>
@@ -696,6 +1009,18 @@ public partial class MainWindowViewModel : ObservableObject
         : Locale.Get("Menu.AutoLogin.Disabled");
 
     /// <summary>
+    /// MCP 菜单文本。
+    /// </summary>
+    public string McpMenuHeader => McpEnabled
+        ? Locale.Get("Menu.Mcp.Enabled")
+        : Locale.Get("Menu.Mcp.Disabled");
+
+    /// <summary>
+    /// 是否已有可复制的 MCP 端点。
+    /// </summary>
+    public bool CanCopyMcpClientConfig => IsMcpListening && _mcpServer is not null;
+
+    /// <summary>
     /// 当前 UU 切换热键的可读文本。
     /// </summary>
     public string UuHotkeyText =>
@@ -708,7 +1033,17 @@ public partial class MainWindowViewModel : ObservableObject
     internal void AttachWindow(Window window)
     {
         _hotkeyWindow = window;
-        ApplyUuHotkey(notifySuccess: false);
+        var mcpApplied = ApplyMcpService(notifyUser: false, notifySuccess: false);
+        // 注册热键必须留在 UI 线程；分身端安装会替换文件、写 ACL 和计划任务，
+        // 统一延后到用户点击启动后的后台连接准备阶段。
+        var agentReady = ApplyUuHotkey(notifySuccess: false, syncSessionAgent: false);
+        if (mcpApplied && McpEnabled && !agentReady)
+        {
+            RollbackMcpEnablement(
+                Locale.Get("Notify.McpFailed.Title"),
+                "MCP 已启动，但分身控制通道安装失败。",
+                notifyUser: true);
+        }
     }
 
     /// <summary>
@@ -717,6 +1052,17 @@ public partial class MainWindowViewModel : ObservableObject
     internal void Detach()
     {
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
+        try
+        {
+            StopMcpService();
+        }
+        catch (Exception exception)
+        {
+            // 关闭流程已无法再向 UI 回滚；记录后继续释放代理和热键，
+            // 不能因一个 listener 的 Dispose 异常漏掉其余进程内资源。
+            AppLog.Error("关闭窗口时停止 MCP 监听器失败。", exception);
+        }
+
         _globalHotkey?.Dispose();
         _globalHotkey = null;
         _sessionAgent.SwitchRequested -= OnSessionAgentSwitchRequested;
@@ -887,8 +1233,13 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        _globalHotkey?.Unregister();
-        _sessionAgent.Uninstall();
+        // 关闭热键不只是注销主窗口的 RegisterHotKey，还必须把禁用状态同步到
+        // 分身端代理。否则已经运行在子会话里的代理仍会接住 UU 热键并请求切换，
+        // 表现为“菜单明明显示已关闭，热键却还能用”。
+        if (!ApplyUuHotkey(notifySuccess: false))
+        {
+            AppLog.Warn("UU 视角切换已关闭，但分身端热键代理未能同步禁用；将忽略迟到的代理切换请求。");
+        }
         ShowNotification(
                 Locale.Get("Notify.UuDisabled.Title"),
                 Locale.Get("Notify.UuDisabled.Message"),
@@ -1246,11 +1597,14 @@ public partial class MainWindowViewModel : ObservableObject
     /// 注册或注销 UU 切换热键。
     /// </summary>
     /// <param name="notifySuccess">注册成功时是否提示用户。</param>
-    private void ApplyUuHotkey(bool notifySuccess)
+    /// <param name="syncSessionAgent">
+    /// 是否立即安装并同步分身端。窗口初始化只注册主窗口热键，重安装延后到后台启动准备阶段。
+    /// </param>
+    private bool ApplyUuHotkey(bool notifySuccess, bool syncSessionAgent = true)
     {
         if (_hotkeyWindow is null)
         {
-            return;
+            return false;
         }
 
         // 打开软件、切换开关都会走到这里，正好是刷新锁定基线（记录串流端位置）的时机。
@@ -1263,48 +1617,344 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (!UuViewSwitchEnabled)
         {
-            _sessionAgent.Uninstall();
-            return;
+            return !syncSessionAgent || SyncSessionAgent();
+        }
+
+        if (_hotkeyWindow is null)
+        {
+            return false;
         }
 
         var combination = _settings.Current.Automation.UuViewSwitchHotkey;
         if (_globalHotkey.TryRegister(_hotkeyWindow, combination, out var error))
         {
             // 分身端：Console 侧热键在焦点进分身画面后会失效，必须由分身会话里的代理接住。
-            var agentReady = _sessionAgent.EnsureInstalled(combination, out var agentError);
-            if (!agentReady)
-            {
-                AppLog.Warn($"分身端安装失败，热键在分身画面内可能不生效：{agentError}");
-            }
-            else
-            {
-                // 自启项只在下次登录时生效，用户当前就开着分身，所以立刻拉一份。
-                _ = _sessionAgent.TryStartInChildSession();
-            }
-
+            var agentReady = !syncSessionAgent || SyncSessionAgent();
             if (notifySuccess)
             {
                 ShowNotification(
-                Locale.Get("Notify.UuEnabled.Title"),
-                Locale.Format(
-                    agentReady ? "Notify.UuEnabled.Message.Agent" : "Notify.UuEnabled.Message",
-                    GlobalHotkeyService.Format(combination)),
+                    Locale.Get("Notify.UuEnabled.Title"),
+                    Locale.Format(
+                        agentReady ? "Notify.UuEnabled.Message.Agent" : "Notify.UuEnabled.Message",
+                        GlobalHotkeyService.Format(combination)),
                     InfoBarSeverity.Success,
                     TimeSpan.FromSeconds(7));
             }
 
-            return;
+            return agentReady;
         }
 
         // 注册失败不退开关：退掉之后「快捷键设置」会跟着从菜单里消失（它只在
         // 视角切换开启时显示），用户连改键的入口都没有了。保持开关、只提示按键没生效。
         AppLog.Warn($"UU 视角切换热键注册失败：{error}");
-        _sessionAgent.Uninstall();
         ShowNotification(
             Locale.Get("Hotkey.Registered.Failed.Title"),
             Locale.Format("Notify.Hotkey.Failed.Message", error),
             InfoBarSeverity.Warning,
             TimeSpan.FromSeconds(10));
+        // 热键没注册成功不等于分身端安装失败：MCP 仍可能依赖同一个代理，
+        // 继续按当前开关同步，返回值只反映分身端是否可用。
+        return !syncSessionAgent || SyncSessionAgent();
+    }
+
+    /// <summary>
+    /// 按当前功能开关同步分身端参数：UU 热键与 MCP 控制管道可以独立启用。
+    /// </summary>
+    /// <returns>分身端是否已按所需设置安装并可用。</returns>
+    private bool SyncSessionAgent(bool startInChildSession = true)
+    {
+        // UI 命令、后台启动预检和延迟补同步都可能同时进入这里。必须在读配置之前
+        // 串行化整段安装，否则较旧的一次调用可能在较新调用之后才完成文件替换。
+        lock (_sessionAgentSyncGate)
+        {
+            return SyncSessionAgentCore(startInChildSession);
+        }
+    }
+
+    private bool SyncSessionAgentCore(bool startInChildSession)
+    {
+        if (_hotkeyWindow is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            // 后台调用不读取 ObservableProperty 的 UI 字段，而是在安装锁内读取
+            // 设置对象的当前开关；同一把锁保证较旧调用不会覆盖较新的安装结果。
+            var hotkey = _settings.Current.Automation.UuViewSwitchEnabled
+                ? _settings.Current.Automation.UuViewSwitchHotkey
+                : null;
+            var controlPipe = _settings.Current.Mcp.Enabled
+                ? _settings.Current.Mcp.PipeName
+                : null;
+
+            // 子会话开着或关停日志尚未恢复时，HKCU Run 可能正被隔离。
+            // 这时只更新内存参数；若 Run 仍精确指向旧版 AppData 代理，可安全
+            // 原地改成新路径，但绝不新建 Run 值或重新启用被隔离的启动项。
+            var deferStartupMutation = _childSessionService.ShouldDeferSessionAgentStartupMutation();
+            if (deferStartupMutation)
+            {
+                // 子会话结束或隔离日志恢复后必须再同步一次。Uninstall(false)
+                // 会刻意保留登录任务和代理文件，否则隔离恢复会失去原启动项。
+                _sessionAgentStartupNeedsReconcile = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(hotkey) && string.IsNullOrWhiteSpace(controlPipe))
+            {
+                if (!_sessionAgent.Uninstall(removeStartupEntry: !deferStartupMutation))
+                {
+                    AppLog.Warn("分身端卸载未完成，登录任务或旧版自启项仍然存在。");
+                    return false;
+                }
+
+                if (!deferStartupMutation)
+                {
+                    _sessionAgentStartupNeedsReconcile = false;
+                }
+
+                return true;
+            }
+
+            if (!_sessionAgent.EnsureInstalled(
+                    hotkey,
+                    controlPipe,
+                    out var error,
+                    updateStartupEntry: !deferStartupMutation))
+            {
+                AppLog.Warn($"分身端安装失败：{error}");
+                return false;
+            }
+
+            if (!deferStartupMutation)
+            {
+                _sessionAgentStartupNeedsReconcile = false;
+            }
+
+            // 自启项只在下次登录时生效；当前分身已经在运行时立刻补拉一份。
+            if (startInChildSession)
+            {
+                QueueSessionAgentStart();
+            }
+
+            return true;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("同步分身端参数失败。", exception);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 启动或停止 MCP 环回监听。
+    /// </summary>
+    /// <param name="rollbackOnFailure">
+    /// 为 false 时失败只记录并返回 false，停止、回滚和通知全部由
+    /// <see cref="McpEnablementCoordinator"/> 统一执行，避免递归和重复提示。
+    /// 默认保留内部回滚语义。
+    /// </param>
+    private bool ApplyMcpService(bool notifyUser, bool notifySuccess = true, bool rollbackOnFailure = true)
+    {
+        if (!McpEnabled)
+        {
+            StopMcpService();
+            UpdateMcpStatus();
+
+            if (notifyUser)
+            {
+                ShowNotification(
+                    Locale.Get("Notify.McpDisabled.Title"),
+                    Locale.Get("Notify.McpDisabled.Message"),
+                    InfoBarSeverity.Informational);
+            }
+
+            return true;
+        }
+
+        try
+        {
+            EnsureMcpWatchMode();
+
+            var settings = _settings.Current.Mcp;
+            if (McpSecretStore.Ensure(settings))
+            {
+                _settings.SaveSoon();
+            }
+
+            // 上次停止失败会留下一个已经取消接收循环的实例：复用它只会让界面
+            // 显示已启用，但实际没有新的监听。先彻底停掉旧实例，再重新创建。
+            if (_mcpServer is { IsListening: false } stale)
+            {
+                stale.Dispose();
+                if (ReferenceEquals(_mcpServer, stale))
+                {
+                    _mcpServer = null;
+                }
+            }
+
+            if (_mcpServer is null)
+            {
+                _mcpServer = new McpLoopbackServer(
+                    settings.AccessToken,
+                    settings.Port,
+                    () => _settings.Current.Mcp.PipeName);
+                _mcpServer.Start();
+            }
+
+            // 首选端口被占用时服务会退回系统端口；必须记住实际值，
+            // 否则用户复制出去的端点在下次启动时会失效。
+            if (settings.Port != _mcpServer.Port)
+            {
+                settings.Port = _mcpServer.Port;
+                _settings.SaveSoon();
+            }
+
+            UpdateMcpStatus();
+            if (notifyUser && notifySuccess)
+            {
+                ShowNotification(
+                    Locale.Get("Notify.McpEnabled.Title"),
+                    Locale.Format("Notify.McpEnabled.Message", _mcpServer.Port),
+                    InfoBarSeverity.Success,
+                    TimeSpan.FromSeconds(7));
+            }
+
+            return true;
+        }
+        catch (Exception exception)
+        {
+            if (rollbackOnFailure)
+            {
+                RollbackMcpEnablement(
+                    Locale.Get("Notify.McpFailed.Title"),
+                    exception.GetBaseException().Message,
+                    notifyUser: true,
+                    failureException: exception);
+                return false;
+            }
+
+            // 协调器路径：停止、状态回滚、同步和唯一通知全部由协调器统一执行。
+            // 这里不得再次回滚或通知，否则会递归并产生双通知。
+            // 把具体异常抛给协调器，让它把真实失败原因写进唯一通知。
+            AppLog.Error("MCP 控制服务启动失败，将由协调器回滚。", exception);
+            throw;
+        }
+    }
+
+    private void RollbackMcpEnablement(
+        string title,
+        string message,
+        bool notifyUser,
+        Exception? failureException = null)
+    {
+        _mcpEnablementCoordinator.RollbackAfterFailure(
+            title,
+            message,
+            notifyUser,
+            failureException);
+    }
+
+    /// <summary>
+    /// MCP 启动时先切到观看模式，避免启动瞬间本机键鼠与 MCP 抢输入；
+    /// 启动完成后允许在观看/控制模式之间运行时切换，MCP 服务不重启。
+    /// 失败时由 MCP 启动流程关闭服务。
+    /// </summary>
+    private void EnsureMcpWatchMode()
+    {
+        // MCP 承诺剪贴板只留在分身内。已连接的会话如果建立时没有关闭
+        // RDP 剪贴板重定向，直接结束会话内的 rdpclip 即可生效，不需要重连。
+        if (_childSessionService.ConnectedState == 1
+            && !_childSessionService.IsClipboardIsolationActive)
+        {
+            if (!_childSessionService.TryStopRdpClipForClipboardIsolation(out var clipboardError))
+            {
+                // 优先保证 MCP 可用：隔离失败只记录，用户仍可选择关闭 MCP 恢复剪贴板。
+                AppLog.Warn("MCP 剪贴板隔离未完成，继续启用：" + clipboardError);
+            }
+        }
+
+        if (!_childSessionService.WatchModeEnabled)
+        {
+            _childSessionService.SetWatchModeEnabled(true);
+        }
+
+        IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
+        if (!IsWatchModeEnabled)
+        {
+            throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
+        }
+
+        // 设置里的布尔值可能是上次留下的，必须对当前 RDP 输入窗口重新读回。
+        _childSessionService.VerifyWatchModeIsolation();
+        AppLog.Info("MCP 已开启，观看模式已自动启用并验证主桌面输入隔离。");
+    }
+
+    private void StopMcpService()
+    {
+        var server = _mcpServer;
+        if (server is null)
+        {
+            IsMcpListening = false;
+            return;
+        }
+
+        try
+        {
+            server.Dispose();
+
+            // 只有底层停止成功后才摘掉引用；第一次 Dispose 失败时保留同一个服务，
+            // 协调器的第二次 stop 才能继续尝试停止同一个 TcpListener。
+            if (ReferenceEquals(_mcpServer, server))
+            {
+                _mcpServer = null;
+            }
+
+            IsMcpListening = false;
+        }
+        catch
+        {
+            IsMcpListening = server.IsListening;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 更新 MCP 状态文字。只显示端口，不在界面常驻展示访问令牌。
+    /// </summary>
+    private void UpdateMcpStatus()
+    {
+        IsMcpListening = _mcpServer?.IsListening == true;
+
+        if (!McpEnabled)
+        {
+            McpStatusText = Locale.Get("Mcp.Status.Disabled");
+            return;
+        }
+
+        if (!IsMcpListening || _mcpServer is null)
+        {
+            McpStatusText = Locale.Get("Mcp.Status.Failed");
+            return;
+        }
+
+        if (_childSessionService.ConnectedState != 1)
+        {
+            Volatile.Write(ref _sessionAgentOnlineSnapshot, 0);
+            Volatile.Write(ref _sessionAgentOnlineSessionId, -1);
+            McpStatusText = Locale.Format("Mcp.Status.WaitingForSession", _mcpServer.Port);
+            return;
+        }
+
+        // 只读后台健康探针发布的快照；状态文本每 500ms 刷新一次，
+        // 不能在 UI 线程同步做 WTS 查询、进程枚举和心跳读取。
+        var currentSessionId = _childSessionService.ChildSessionId;
+        var agentOnline = Volatile.Read(ref _sessionAgentOnlineSnapshot) != 0
+                          && currentSessionId is { } sessionId
+                          && Volatile.Read(ref _sessionAgentOnlineSessionId) == (int)sessionId;
+        McpStatusText = agentOnline
+            ? Locale.Format("Mcp.Status.Ready", _mcpServer.Port)
+            : Locale.Format("Mcp.Status.WaitingForAgent", _mcpServer.Port);
     }
 
     /// <summary>
@@ -1312,11 +1962,21 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     private void OnSessionAgentSwitchRequested(object? sender, EventArgs e)
     {
+        if (!ShouldAcceptUuSwitchInput(UuViewSwitchEnabled))
+        {
+            return;
+        }
+
         _ = TriggerUuViewSwitchAsync();
     }
 
     private void OnUuHotkeyPressed(object? sender, EventArgs e)
     {
+        if (!ShouldAcceptUuSwitchInput(UuViewSwitchEnabled))
+        {
+            return;
+        }
+
         _ = TriggerUuViewSwitchAsync();
     }
 
@@ -1460,10 +2120,16 @@ public partial class MainWindowViewModel : ObservableObject
 
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         ShowNotification(
-            enabled ? Locale.Get("Notify.WatchMode.On") : Locale.Get("Notify.WatchMode.Off"),
+            enabled
+                ? Locale.Get("Notify.WatchMode.On")
+                : McpEnabled
+                    ? Locale.Get("Notify.WatchMode.Off.WithMcp.Title")
+                    : Locale.Get("Notify.WatchMode.Off"),
             enabled
                 ? Locale.Get("Notify.WatchMode.On.Message")
-                : Locale.Get("Notify.WatchMode.Off.Message"),
+                : McpEnabled
+                    ? Locale.Get("Notify.WatchMode.Off.WithMcp.Message")
+                    : Locale.Get("Notify.WatchMode.Off.Message"),
             enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
     }
 
@@ -1504,16 +2170,34 @@ public partial class MainWindowViewModel : ObservableObject
         return !IsAudioReconnectPending;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseSessionNavigation))]
     private void ShowDesktop()
     {
+        if (!RejectSessionNavigationWhileWatchMode())
+        {
+            return;
+        }
+
         Execute(_childSessionService.ShowChildSessionDesktop);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseSessionNavigation))]
     private void ShowTaskView()
     {
+        if (!RejectSessionNavigationWhileWatchMode())
+        {
+            return;
+        }
+
         Execute(_childSessionService.ShowChildSessionTaskView);
+    }
+
+    [RelayCommand]
+    private void ToggleStartupApps()
+    {
+        // 只改设置，真正的关停/恢复发生在下一次连接和断开时：
+        // 会话正开着的时候改这个开关，不能悄悄把用户已经在用的启动项砍掉。
+        StartupAppsEnabled = !StartupAppsEnabled;
     }
 
     [RelayCommand]
@@ -1660,6 +2344,7 @@ public partial class MainWindowViewModel : ObservableObject
         if (Application.Current.Dispatcher.CheckAccess())
         {
             UpdateConnectionStatus();
+            ReconcileDeferredSessionAgentStartup();
             EnsureSessionAgentRunning();
             return;
         }
@@ -1667,8 +2352,96 @@ public partial class MainWindowViewModel : ObservableObject
         _ = Application.Current.Dispatcher.BeginInvoke(() =>
         {
             UpdateConnectionStatus();
+            ReconcileDeferredSessionAgentStartup();
             EnsureSessionAgentRunning();
         });
+    }
+
+    /// <summary>
+    /// 子会话结束后补做隔离期间推迟的登录任务或 Run 自启项同步。
+    ///
+    /// 子会话存在或启动项隔离日志尚未恢复时，<see cref="SyncSessionAgent"/> 只更新
+    /// 当前代理，不会新建、改写或删除登录任务和 Run 值。状态轮询会持续触发本方法，
+    /// 但只有 WTS 明确确认没有子会话且日志已清空后才重试，并限制失败重试频率。
+    /// </summary>
+    private void ReconcileDeferredSessionAgentStartup()
+    {
+        if (_hotkeyWindow is null
+            || Interlocked.CompareExchange(
+                ref _sessionAgentStartupReconcileInProgress,
+                1,
+                0) != 0)
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        if (!ShouldAttemptDeferredSessionAgentStartupReconcile(
+                _sessionAgentStartupNeedsReconcile,
+                deferStartupMutation: false,
+                now,
+                Interlocked.Read(ref _lastSessionAgentStartupReconcileTicks),
+                SessionAgentStartupReconcileIntervalMs))
+        {
+            Volatile.Write(ref _sessionAgentStartupReconcileInProgress, 0);
+            return;
+        }
+
+        Interlocked.Exchange(ref _lastSessionAgentStartupReconcileTicks, now);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                // WTS 查询、文件替换、ACL 和登录任务注册都可能被安全软件扫描数秒。
+                // 状态轮询只负责排队；这些工作不能占着 UI 线程。
+                var deferStartupMutation =
+                    _childSessionService.ShouldDeferSessionAgentStartupMutation();
+                if (deferStartupMutation || !_sessionAgentStartupNeedsReconcile)
+                {
+                    return;
+                }
+
+                if (SyncSessionAgent(startInChildSession: false))
+                {
+                    AppLog.Info("分身会话已结束，已补做登录自启项同步。");
+                }
+                else
+                {
+                    AppLog.Warn("分身会话已结束，但补做登录自启项同步失败；稍后重试。");
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                AppLog.Warn("后台补做登录自启项同步失败；稍后重试。", exception);
+            }
+            finally
+            {
+                Volatile.Write(ref _sessionAgentStartupReconcileInProgress, 0);
+            }
+        });
+    }
+
+    /// <summary>
+    /// 外部热键输入（主窗口和分身端代理）只有在功能开启时才允许发起切换。
+    /// 关闭动作与代理同步之间可能存在短暂竞态，迟到的消息必须直接丢弃。
+    /// </summary>
+    internal static bool ShouldAcceptUuSwitchInput(bool enabled) => enabled;
+
+    internal static bool ShouldAttemptDeferredSessionAgentStartupReconcile(
+        bool needsReconcile,
+        bool deferStartupMutation,
+        long nowTicks,
+        long lastAttemptTicks,
+        long retryIntervalMs)
+    {
+        if (!needsReconcile || deferStartupMutation)
+        {
+            return false;
+        }
+
+        return lastAttemptTicks == 0
+               || nowTicks - lastAttemptTicks >= retryIntervalMs;
     }
 
     /// <summary>
@@ -1681,36 +2454,122 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     private void EnsureSessionAgentRunning()
     {
-        if (!UuViewSwitchEnabled || _childSessionService.ConnectedState != 1)
+        if ((!UuViewSwitchEnabled && !McpEnabled)
+            || _childSessionService.ConnectedState != 1
+            || Interlocked.CompareExchange(ref _sessionAgentHealthProbeInProgress, 1, 0) != 0)
         {
             return;
         }
 
-        if (!_sessionAgent.NeedsRestart && _sessionAgent.IsAgentOnline())
+        // WTS 身份查询、进程枚举和心跳文件读取都放到后台。状态事件来自 500ms
+        // 轮询，之前这些同步探针会周期性占住 UI 线程，正好打在新会话的首帧输入上。
+        _ = Task.Run(() =>
         {
-            return;
-        }
+            try
+            {
+                // 先记录本次探测所属会话，再检查在线状态；检查期间切换会话时，
+                // 快照不会把 A 的结果标到 B 上。
+                var probedSessionId = _childSessionService.ChildSessionId;
+                if (!_sessionAgent.NeedsRestart && _sessionAgent.IsAgentOnline())
+                {
+                    Volatile.Write(
+                        ref _sessionAgentOnlineSessionId,
+                        probedSessionId is { } sessionId ? (int)sessionId : -1);
+                    Volatile.Write(ref _sessionAgentOnlineSnapshot, 1);
+                    return;
+                }
 
-        // 状态事件来自 500ms 轮询，不加节流会反复下发启动任务。
-        var now = Environment.TickCount64;
-        if (now - _lastAgentStartTicks < 10_000)
+                Volatile.Write(ref _sessionAgentOnlineSnapshot, 0);
+                Volatile.Write(ref _sessionAgentOnlineSessionId, -1);
+
+                // 状态事件来自 500ms 轮询，不加节流会反复下发启动任务。
+                var now = Environment.TickCount64;
+                if (now - Interlocked.Read(ref _lastAgentStartTicks) < 10_000)
+                {
+                    return;
+                }
+
+                Interlocked.Exchange(ref _lastAgentStartTicks, now);
+
+                // 进程还在就别再拉一个：新代理抢不到互斥体会立刻退出，除了多一条日志什么也做不到。
+                if (!_sessionAgent.NeedsRestart && _sessionAgent.HasLiveAgentProcess())
+                {
+                    AppLog.Info("分身端进程仍在（心跳停滞），跳过重启以免多开。");
+                    return;
+                }
+
+                AppLog.Info(_sessionAgent.NeedsRestart
+                    ? "分身端脚本已更新，拉起新代理替换旧的。"
+                    : "分身端未在运行，重新拉起。");
+                QueueSessionAgentStart();
+            }
+            catch (ObjectDisposedException)
+            {
+                // 窗口关闭、服务释放时探针自然结束。
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                AppLog.Warn("后台检查分身端运行状态失败；下轮继续。", exception);
+            }
+            finally
+            {
+                Volatile.Write(ref _sessionAgentHealthProbeInProgress, 0);
+            }
+        });
+    }
+
+    /// <summary>
+    /// 代理拉起会枚举子会话、等待旧进程退出，必要时还要等任务计划程序完成；
+    /// 这些都不是 UI 工作。放到线程池后，连接状态回调仍会立即返回，键盘鼠标不再
+    /// 为一次进程替换停顿数秒。服务内部的安装锁会串行保护每次实际检查，避免并发安装冲突。
+    /// </summary>
+    private void QueueSessionAgentStart()
+    {
+        _ = Task.Run(() =>
         {
-            return;
-        }
+            try
+            {
+                _sessionAgent.TryStartInChildSession();
+            }
+            catch (ObjectDisposedException)
+            {
+                // 窗口正在关闭，代理生命周期已结束。
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                AppLog.Warn("在后台拉起分身端失败。", exception);
+            }
+        });
+    }
 
-        _lastAgentStartTicks = now;
+    private void OnChildSessionIsolationFailed(
+        object? sender,
+        ChildSessionConnectionFailedEventArgs e)
+    {
+        _ = Application.Current.Dispatcher.BeginInvoke(
+            DispatcherPriority.Normal,
+            new Action(() =>
+            {
+                IsSystemShortcutsReconnectPending = false;
+                IsAudioReconnectPending = false;
+                IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
+                UpdateConnectionStatus();
 
-        // 进程还在就别再拉一个：新代理抢不到互斥体会立刻退出，除了多一条日志什么也做不到。
-        if (!_sessionAgent.NeedsRestart && _sessionAgent.HasLiveAgentProcess())
-        {
-            AppLog.Info("分身端进程仍在（心跳停滞），跳过重启以免多开。");
-            return;
-        }
+                var isolationMessage = string.IsNullOrWhiteSpace(e.Message)
+                    ? "输入或启动项隔离失败。"
+                    : e.Message;
+                AppLog.Error("输入或启动项隔离失败，开始关闭 MCP 并注销子会话：" + isolationMessage);
 
-        AppLog.Info(_sessionAgent.NeedsRestart
-            ? "分身端脚本已更新，拉起新代理替换旧的。"
-            : "分身端未在运行，重新拉起。");
-        _ = _sessionAgent.TryStartInChildSession();
+                // 不按 McpEnabled 门控：开关可能已被写成 false，但 listener 引用或监听
+                // 仍因上一次 stop 失败而残留。统一路径会尽力 stop 两次，并无条件
+                // 持久化 false、关闭 UI、刷新状态，且只发一条含端口残留告警的通知。
+                _mcpEnablementCoordinator.DisableForIsolationFailure(
+                    Locale.Get("Notify.IsolationFailed.Title"),
+                    isolationMessage,
+                    notifyUser: true);
+            }));
     }
 
     private void OnChildSessionConnectionFailed(
@@ -1779,33 +2638,17 @@ public partial class MainWindowViewModel : ObservableObject
             }));
     }
 
-    private void OnAutoLaunchSkipped(object? sender, EventArgs e)
+    private void OnAutoLaunchSkipped(object? sender, string message)
     {
         _ = Application.Current.Dispatcher.BeginInvoke(
             DispatcherPriority.Normal,
             new Action(() =>
             {
-                var launch = _settings.Current.Launch;
-
-                // 用户其实早就把两个开关都勾上了（比如从旧版本带过来的设置），
-                // 但「确认一次」这个动作没发生过——这里当场问，别让它一直跳过。
-                if (launch.RunAsAdministrator
-                    && launch.AutoLaunchOnConnect
-                    && !string.IsNullOrWhiteSpace(launch.TargetPath)
-                    && !ElevatedLaunchConsent.IsValid(
-                        launch.ElevatedAutoLaunchConsent,
-                        launch.TargetPath,
-                        launch.TargetArguments))
-                {
-                    _ = EnsureElevatedAutoLaunchConsentAsync(
-                        revertAutoLaunch: false,
-                        launchImmediately: true);
-                    return;
-                }
-
                 ShowNotification(
-                Locale.Get("Startup.AutoLaunchSkipped.Title"),
-                Locale.Get("Startup.AutoLaunchSkipped.Message"),
+                    Locale.Get("Startup.AutoLaunchSkipped.Title"),
+                    string.IsNullOrWhiteSpace(message)
+                        ? Locale.Get("Startup.AutoLaunchSkipped.Message")
+                        : message,
                     InfoBarSeverity.Warning,
                     TimeSpan.FromSeconds(12));
             }));
@@ -1869,6 +2712,7 @@ public partial class MainWindowViewModel : ObservableObject
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         IsAudioMuted = _childSessionService.AudioMuted;
         IsRdpConnected = connectedState == 1;
+        UpdateMcpStatus();
         IsConnectionPromptVisible = IsSessionClosing || (connectedState == 0 && !_startRequested);
 
         // 连上了说明凭据是对的：这次失败的推断作废，面板上那条提示跟着撤掉。
@@ -1929,13 +2773,6 @@ public partial class MainWindowViewModel : ObservableObject
                 ? Locale.Get("Main.Session.None")
                 : Locale.Format("Main.Session.Number", childSessionId.Value);
         ConnectionStatusToolTip = _childSessionService.StatusText;
-    }
-
-    private static string BuildTargetProgramText(string? path)
-    {
-        return string.IsNullOrWhiteSpace(path)
-            ? Locale.Get("Menu.TargetProgram.None")
-            : Path.GetFileName(path);
     }
 
     private static void ShowError(Exception exception)

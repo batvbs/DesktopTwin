@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -35,7 +35,9 @@ namespace DesktopTwinSessionAgent
     internal static class Program
     {
         private const string MutexName = @"Local\DesktopTwin.SessionAgent";
-        private const string DefaultHotkey = "Ctrl+Alt+U";
+        private const string ShellGateMutexName = @"Local\DesktopTwin.SessionShellGate";
+        internal const string ShellGateArgument = "--shell-gate";
+        internal const string ShellGateFileName = "DesktopTwin.ShellGate.exe";
         private const int HotkeyId = 1;
         private const int WmHotkey = 0x0312;
         private const uint ModNoRepeat = 0x4000;
@@ -48,15 +50,263 @@ namespace DesktopTwinSessionAgent
 
         private static Mutex _mutex;
         private static HotkeyWindow _hotkeyWindow;
+        private static SessionAgentControlServer _controlServer;
         private static readonly object LogLock = new object();
         private static int _logLines;
         private static Form _hud;
         private static System.Windows.Forms.Timer _hudTimer;
         private static bool _registered;
 
+        /// <summary>
+        /// 代理端会话身份的唯一匹配规则：会话号必须相等，登录时间必须成功
+        /// 读取且 FILETIME 精确相等。任何未知状态都返回 false。
+        /// </summary>
+        internal static bool IsExpectedSessionIdentity(
+            int expectedSessionId,
+            long expectedLogonTimeFileTimeUtc,
+            int actualSessionId,
+            bool hasActualLogonTime,
+            long actualLogonTimeFileTimeUtc)
+        {
+            return expectedSessionId > 0
+                && expectedLogonTimeFileTimeUtc > 0
+                && actualSessionId == expectedSessionId
+                && hasActualLogonTime
+                && actualLogonTimeFileTimeUtc == expectedLogonTimeFileTimeUtc;
+        }
+
+        /// <summary>
+        /// 会话外壳门卫。
+        ///
+        /// 子会话中绝不依赖 RDP 的 StartProgram：该设置在
+        /// ConnectToChildSession 路径会被忽略，Explorer 仍可能先启动并把
+        /// Run/RunOnce/启动文件夹/UWP 等用户启动项拉起来。门卫在确认当前
+        /// 会话身份后，只终止“当前会话 + 完整路径精确等于 %WINDIR%\explorer.exe”
+        /// 的进程，然后以隐藏窗口维持会话。
+        ///
+        /// 父会话中不要留下无外壳的桌面：若 HKCU Shell 因崩溃恢复而暂时
+        /// 指向门卫，门卫只启动同一个精确的 Explorer，随后仍保持隐藏。
+        /// 这里不注册热键、不写心跳、不启动控制管道，也不接触主会话输入。
+        /// </summary>
+        private static int RunShellGate()
+        {
+            string sessionName = Native.CurrentSessionName();
+            bool isChildSession = IsChildSessionName(sessionName);
+            LogShellGate("启动；会话=" + (sessionName ?? string.Empty)
+                + "；模式=" + (isChildSession ? "子会话隔离" : "父会话恢复")
+                + "；映像=" + Application.ExecutablePath);
+
+            bool createdNew;
+            using (Mutex mutex = new Mutex(false, ShellGateMutexName, out createdNew))
+            {
+                bool owned = false;
+                try
+                {
+                    owned = mutex.WaitOne(0);
+                }
+                catch (AbandonedMutexException)
+                {
+                    owned = true;
+                    LogShellGate("接管已放弃的旧门卫互斥体。");
+                }
+
+                if (!owned)
+                {
+                    LogShellGate("退出：此会话已有门卫实例。");
+                    return 0;
+                }
+
+                try
+                {
+                    if (isChildSession)
+                    {
+                        int terminated;
+                        string explorerError;
+                        if (!Native.TryTerminateExplorerInCurrentSession(
+                                out terminated,
+                                out explorerError))
+                        {
+                            LogShellGate("拒绝创建门卫：" + explorerError);
+                            return 1;
+                        }
+
+                        LogShellGate("已确认并终止当前子会话中的资源管理器进程数="
+                            + terminated.ToString(CultureInfo.InvariantCulture) + "。");
+                    }
+                    else
+                    {
+                        bool launched;
+                        string explorerError;
+                        if (!Native.EnsureExplorerInCurrentSession(
+                                out launched,
+                                out explorerError))
+                        {
+                            LogShellGate("拒绝创建门卫：" + explorerError);
+                            return 1;
+                        }
+
+                        LogShellGate(launched
+                            ? "父会话没有资源管理器，已启动系统 Explorer。"
+                            : "父会话已有系统 Explorer，未重复启动。");
+                    }
+
+                    using (ShellGateWindow window = new ShellGateWindow())
+                    {
+                        LogShellGate("隐藏门卫窗口已创建，进入消息循环。");
+                        Application.Run(new AgentContext());
+                        LogShellGate("消息循环已退出。");
+                    }
+                }
+                finally
+                {
+                    mutex.ReleaseMutex();
+                }
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// 门卫诊断日志独立于普通代理，且任何日志失败都不能影响隔离。
+        /// </summary>
+        private static void LogShellGate(string message)
+        {
+            try
+            {
+                string directory = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "DesktopTwin",
+                    "logs");
+                Directory.CreateDirectory(directory);
+                string path = Path.Combine(directory, "session-gate.log");
+                File.AppendAllText(
+                    path,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)
+                    + " [" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)
+                    + "] " + message + Environment.NewLine,
+                    Encoding.UTF8);
+            }
+            catch
+            {
+                // 诊断失败不得把门卫变成启动失败。
+            }
+        }
+
+        internal static bool IsChildSessionName(string sessionName)
+        {
+            return Regex.IsMatch(
+                sessionName ?? string.Empty,
+                "^[0-9a-fA-F]{16,}#[0-9]+$");
+        }
+
+        /// <summary>
+        /// 资源管理器的唯一允许命中条件：会话号必须等于当前进程所在会话，
+        /// 且映像完整路径必须等于当前 Windows 目录下的 explorer.exe。
+        /// 路径不合法、无法规范化、仅同名或位于其它目录时一律拒绝。
+        /// </summary>
+        internal static bool IsExactExplorerProcessIdentity(
+            int currentSessionId,
+            int candidateSessionId,
+            string candidateImagePath,
+            string windowsDirectory)
+        {
+            if (currentSessionId <= 0
+                || candidateSessionId != currentSessionId
+                || string.IsNullOrWhiteSpace(candidateImagePath)
+                || string.IsNullOrWhiteSpace(windowsDirectory))
+            {
+                return false;
+            }
+
+            try
+            {
+                string expected = Path.GetFullPath(
+                    Path.Combine(windowsDirectory, "explorer.exe"));
+
+                // 不把候选路径“规范化后”再比较：查询 API 本来就返回规范路径，
+                // 出现 ..\、/、短文件名或其它别名时必须视作身份不可确认。
+                return string.Equals(
+                    candidateImagePath,
+                    expected,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch (NotSupportedException)
+            {
+                return false;
+            }
+            catch (PathTooLongException)
+            {
+                return false;
+            }
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
+            // 门卫模式必须在解析普通代理参数、创建数据目录之前分流。
+            // HKCU Winlogon Shell 只能保存一个不带参数的映像路径，因此固定
+            // 文件名就是正常登录时的身份标识；显式参数仅用于本地验证，
+            // 且只允许单独出现。任何夹带参数的调用都拒绝进入普通代理。
+            bool isGateImage = string.Equals(
+                Path.GetFileName(Application.ExecutablePath),
+                ShellGateFileName,
+                StringComparison.OrdinalIgnoreCase);
+            bool containsGateArgument = false;
+            if (args != null)
+            {
+                foreach (string argument in args)
+                {
+                    if (string.Equals(
+                            argument,
+                            ShellGateArgument,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        containsGateArgument = true;
+                        break;
+                    }
+                }
+            }
+
+            if (isGateImage || containsGateArgument)
+            {
+                bool validGateInvocation = isGateImage
+                    ? args == null
+                      || args.Length == 0
+                      || (args.Length == 1
+                          && string.Equals(
+                              args[0],
+                              ShellGateArgument,
+                              StringComparison.OrdinalIgnoreCase))
+                    : args != null
+                      && args.Length == 1
+                      && string.Equals(
+                          args[0],
+                          ShellGateArgument,
+                          StringComparison.OrdinalIgnoreCase);
+                if (validGateInvocation)
+                {
+                    try
+                    {
+                        return RunShellGate();
+                    }
+                    catch (Exception exception)
+                    {
+                        LogShellGate("异常退出：" + exception.GetType().FullName
+                            + "；" + exception.Message);
+                        return 1;
+                    }
+                }
+
+                // 门卫镜像或带门卫参数的调用绝不能退化成普通代理。否则攻击者
+                // 可以借固定门卫路径夹带控制管道、热键等参数，绕过模式边界。
+                LogShellGate("拒绝运行：门卫调用参数无效。");
+                return 2;
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Native.SetProcessDPIAware();
@@ -68,16 +318,58 @@ namespace DesktopTwinSessionAgent
             _heartbeatPath = Path.Combine(_dataDirectory, "session-agent-heartbeat.txt");
             _logPath = Path.Combine(_dataDirectory, "session-agent.log");
 
-            string hotkey = ReadHotkeyArgument(args);
-            bool testMode = HasFlag(args, "--test");
+            SessionAgentArguments parsed = SessionAgentArguments.Parse(args);
+            if (!parsed.IsValid)
+            {
+                Log(parsed.ErrorMessage + "，拒绝启动。");
+                return 2;
+            }
+
+            bool noHotkey = parsed.NoHotkey;
+            string hotkey = noHotkey ? null : parsed.Hotkey;
+            string controlPipe = parsed.ControlPipe;
+            int hostSessionId = parsed.HostSessionId;
+            bool testMode = parsed.TestMode;
 
             Log("代理启动 pid=" + Process.GetCurrentProcess().Id + " 版本=" + typeof(Program).Assembly.GetName().Version);
+
+            // 宿主主动拉起代理时会携带预期的会话身份。计划任务只负责把进程
+            // 放进会话，无法原子地把「会话号 + 登录时间」绑定到 RunEx；如果目标
+            // 会话恰在检查后被系统复用，进程可能落进新会话。这里在代理初始化前
+            // 自校验，身份不符立即退出，绝不写心跳、不启动控制服务或热键。
+            if (parsed.HasExpectedSessionIdentity)
+            {
+                int actualSessionId = Process.GetCurrentProcess().SessionId;
+                long actualLogonTime = 0;
+                bool hasActualLogonTime = actualSessionId == parsed.ExpectedSessionId
+                    && Native.TryGetCurrentSessionLogonTime(out actualLogonTime);
+                if (!IsExpectedSessionIdentity(
+                        parsed.ExpectedSessionId,
+                        parsed.ExpectedLogonTimeFileTimeUtc,
+                        actualSessionId,
+                        hasActualLogonTime,
+                        actualLogonTime))
+                {
+                    Log(
+                        "代理所在会话与宿主预期身份不符，拒绝启动。预期会话="
+                        + parsed.ExpectedSessionId
+                        + "，预期登录时间="
+                        + parsed.ExpectedLogonTimeFileTimeUtc.ToString(CultureInfo.InvariantCulture)
+                        + "，实际会话="
+                        + Process.GetCurrentProcess().SessionId
+                        + "，实际登录时间="
+                        + (actualLogonTime > 0
+                            ? actualLogonTime.ToString(CultureInfo.InvariantCulture)
+                            : "未知"));
+                    return 3;
+                }
+            }
 
             // 只在分身会话里工作。自启项是 HKCU 的，Console 登录时也会执行本程序。
             // 子会话的 WinStation 名固定形如 7a78855482a04fa781dc#0；
             // Console 是 console，远程桌面是 rdp-tcp#N，都不会误匹配。
             string sessionName = Native.CurrentSessionName();
-            if (!Regex.IsMatch(sessionName, "^[0-9a-fA-F]{16,}#[0-9]+$"))
+            if (!IsChildSessionName(sessionName))
             {
                 Log("会话名 '" + sessionName + "' 不是分身会话，退出（Console 登录时自启项也会执行本程序，属正常）");
                 return 0;
@@ -120,14 +412,21 @@ namespace DesktopTwinSessionAgent
                 return 0;
             }
 
-            uint mods;
-            uint vk;
-            ParseHotkey(hotkey, out mods, out vk);
+            uint mods = 0;
+            uint vk = 0;
+            if (!noHotkey)
+            {
+                ParseHotkey(hotkey, out mods, out vk);
 
-            _hotkeyWindow = new HotkeyWindow();
-            _hotkeyWindow.Pressed += OnHotkeyPressed;
-            _registered = Native.RegisterHotKey(_hotkeyWindow.Handle, HotkeyId, mods | ModNoRepeat, vk);
-            Log("热键注册 " + hotkey + ": " + (_registered ? "成功" : "失败"));
+                _hotkeyWindow = new HotkeyWindow();
+                _hotkeyWindow.Pressed += OnHotkeyPressed;
+                _registered = Native.RegisterHotKey(_hotkeyWindow.Handle, HotkeyId, mods | ModNoRepeat, vk);
+                Log("热键注册 " + hotkey + ": " + (_registered ? "成功" : "失败"));
+            }
+            else
+            {
+                Log("热键已禁用，代理仅提供 MCP 控制通道");
+            }
 
             if (testMode)
             {
@@ -141,6 +440,24 @@ namespace DesktopTwinSessionAgent
                 return 0;
             }
 
+            if (!string.IsNullOrEmpty(controlPipe))
+            {
+                try
+                {
+                    _controlServer = new SessionAgentControlServer(
+                        controlPipe,
+                        hostSessionId,
+                        Log);
+                    _controlServer.Start();
+                    Log("MCP 控制管道已启动。");
+                }
+                catch (Exception ex)
+                {
+                    _controlServer = null;
+                    Log("MCP 控制管道启动失败: " + ex.Message);
+                }
+            }
+
             var beat = new System.Windows.Forms.Timer();
             beat.Interval = 2000;
             beat.Tick += delegate { WriteHeartbeat(); };
@@ -148,22 +465,25 @@ namespace DesktopTwinSessionAgent
 
             // 守夜：热键被别的进程占用时每 3 秒重试一次，对方让出后自动接管。
             // 只在状态变化时写日志，避免每 3 秒刷一行。
-            var guard = new System.Windows.Forms.Timer();
-            guard.Interval = 3000;
-            guard.Tick += delegate
+            if (!noHotkey)
             {
-                if (_registered)
+                var guard = new System.Windows.Forms.Timer();
+                guard.Interval = 3000;
+                guard.Tick += delegate
                 {
-                    return;
-                }
+                    if (_registered)
+                    {
+                        return;
+                    }
 
-                _registered = Native.RegisterHotKey(_hotkeyWindow.Handle, HotkeyId, mods | ModNoRepeat, vk);
-                if (_registered)
-                {
-                    Log("热键补注册成功");
-                }
-            };
-            guard.Start();
+                    _registered = Native.RegisterHotKey(_hotkeyWindow.Handle, HotkeyId, mods | ModNoRepeat, vk);
+                    if (_registered)
+                    {
+                        Log("热键补注册成功");
+                    }
+                };
+                guard.Start();
+            }
 
             Log("进入消息循环");
             Application.Run(new AgentContext());
@@ -432,32 +752,6 @@ namespace DesktopTwinSessionAgent
             }
         }
 
-        private static string ReadHotkeyArgument(string[] args)
-        {
-            for (int i = 0; i < args.Length - 1; i++)
-            {
-                if (string.Equals(args[i], "--hotkey", StringComparison.OrdinalIgnoreCase))
-                {
-                    return args[i + 1];
-                }
-            }
-
-            return DefaultHotkey;
-        }
-
-        private static bool HasFlag(string[] args, string name)
-        {
-            foreach (string arg in args)
-            {
-                if (string.Equals(arg, name, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         /// <summary>
         /// 命名键表。必须与主程序 Services/GlobalHotkeyService.cs 里的 NamedKeys 一致：
         /// 两边对同一个组合串算出不同虚拟键时，界面上设的是 Ctrl+F5，分身里注册的却是 U。
@@ -599,6 +893,30 @@ namespace DesktopTwinSessionAgent
         }
 
         /// <summary>
+        /// 替代资源管理器时使用的隐藏顶层窗口。没有 WS_VISIBLE，也没有
+        /// WS_EX_APPWINDOW，因此不会出现在任务栏或 Alt+Tab 中。
+        /// </summary>
+        private sealed class ShellGateWindow : NativeWindow, IDisposable
+        {
+            public ShellGateWindow()
+            {
+                CreateParams cp = new CreateParams();
+                cp.Caption = "DesktopTwinSessionShellGate";
+                cp.Style = 0;
+                cp.ExStyle = 0x00000080 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                CreateHandle(cp);
+            }
+
+            public void Dispose()
+            {
+                if (Handle != IntPtr.Zero)
+                {
+                    DestroyHandle();
+                }
+            }
+        }
+
+        /// <summary>
         /// 无窗体的应用上下文：只维持消息循环。
         /// </summary>
         private sealed class AgentContext : ApplicationContext
@@ -607,10 +925,343 @@ namespace DesktopTwinSessionAgent
     }
 
     /// <summary>
+    /// 纯函数式的命令行解析：不触任何系统资源，只做词法与契约校验。
+    /// SessionAgent 由框架 csc 以 C# 5 编译，这里只能用 C# 5 语法与 System 类型。
+    /// </summary>
+    internal sealed class SessionAgentArguments
+    {
+        internal const string ControlPipeFlag = "--control-pipe";
+        internal const string HostSessionFlag = "--host-session";
+        internal const string ExpectedSessionFlag = "--expected-session";
+        internal const string ExpectedLogonTimeFlag = "--expected-logon-time";
+        internal const string DefaultHotkey = "Ctrl+Alt+U";
+
+        private static readonly string[] KnownFlags = new string[]
+        {
+            "--no-hotkey",
+            "--test"
+        };
+
+        private static readonly string[] KnownValueOptions = new string[]
+        {
+            "--hotkey",
+            ControlPipeFlag,
+            HostSessionFlag,
+            ExpectedSessionFlag,
+            ExpectedLogonTimeFlag
+        };
+
+        internal bool IsValid;
+        internal string ErrorMessage;
+        internal bool NoHotkey;
+        internal string Hotkey;
+        internal string ControlPipe;
+        internal int HostSessionId;
+        internal int ExpectedSessionId;
+        internal long ExpectedLogonTimeFileTimeUtc;
+        internal bool HasExpectedSessionIdentity;
+        internal bool TestMode;
+
+        public static SessionAgentArguments Parse(string[] args)
+        {
+            SessionAgentArguments result = new SessionAgentArguments();
+
+            // 词法预检：未知选项、重复选项、值选项缺值或吞掉下一个选项，一律拒绝。
+            string lexicalError;
+            if (!ValidateLexical(args, out lexicalError))
+            {
+                result.IsValid = false;
+                result.ErrorMessage = lexicalError;
+                return result;
+            }
+
+            result.NoHotkey = ContainsFlag(args, "--no-hotkey");
+            result.TestMode = ContainsFlag(args, "--test");
+            if (result.NoHotkey && ContainsFlag(args, "--hotkey"))
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "--no-hotkey 与 --hotkey 不能同时提供";
+                return result;
+            }
+
+            if (result.TestMode && result.NoHotkey)
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "--test 必须启用热键，不能与 --no-hotkey 同时使用";
+                return result;
+            }
+
+            if (!result.NoHotkey)
+            {
+                string hotkeyText;
+                TryReadOptionValue(args, "--hotkey", out hotkeyText);
+                result.Hotkey = hotkeyText;
+                if (result.Hotkey == null)
+                {
+                    result.Hotkey = DefaultHotkey;
+                }
+            }
+
+            string controlPipeText;
+            bool hasControlPipe = TryReadOptionValue(args, ControlPipeFlag, out controlPipeText);
+            result.ControlPipe = controlPipeText;
+
+            string hostSessionText;
+            bool hasHostSession = TryReadOptionValue(args, HostSessionFlag, out hostSessionText);
+            int hostSessionId = 0;
+            bool parsedHostSession = hasHostSession && hostSessionText != null && Int32.TryParse(
+                hostSessionText,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out hostSessionId);
+
+            // 契约一：--control-pipe 给了就必须带一个真实的值。
+            // 缺值（含末尾悬空）、空串、或把下一个 -- 选项当成值，都算坏参数。
+            if (hasControlPipe
+                && (controlPipeText == null
+                    || controlPipeText.Length == 0
+                    || IsOptionLike(controlPipeText)))
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "控制通道 --control-pipe 缺少有效管道名";
+                return result;
+            }
+
+            // 契约二：显式给出 --host-session 时，必须是正整数。
+            // 即使没有 --control-pipe 也一样拒绝，防止解析器把别的选项吞成会话号。
+            if (hasHostSession && (!parsedHostSession || hostSessionId <= 0))
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "控制通道必须提供显式正整数 --host-session";
+                return result;
+            }
+
+            // 契约三：非空管道名必须搭配正整数会话号。
+            if (hasControlPipe && (!parsedHostSession || hostSessionId <= 0))
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "控制通道必须提供显式正整数 --host-session";
+                return result;
+            }
+
+            string expectedSessionText;
+            bool hasExpectedSession = TryReadOptionValue(
+                args,
+                ExpectedSessionFlag,
+                out expectedSessionText);
+            int expectedSessionId = 0;
+            bool parsedExpectedSession = hasExpectedSession
+                && expectedSessionText != null
+                && Int32.TryParse(
+                    expectedSessionText,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out expectedSessionId);
+
+            string expectedLogonTimeText;
+            bool hasExpectedLogonTime = TryReadOptionValue(
+                args,
+                ExpectedLogonTimeFlag,
+                out expectedLogonTimeText);
+            long expectedLogonTimeFileTimeUtc = 0;
+            bool parsedExpectedLogonTime = hasExpectedLogonTime
+                && expectedLogonTimeText != null
+                && Int64.TryParse(
+                    expectedLogonTimeText,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out expectedLogonTimeFileTimeUtc);
+
+            // 契约四：预期会话身份必须成对出现。
+            // 两个值都必须是正数；任一缺失或无法解析都拒绝启动，避免把一次
+            // 身份校验误降级成「未提供校验」。热键-only 的显式托管启动同样
+            // 需要这组身份；HKCU 自启项不会携带它。
+            if (hasExpectedSession != hasExpectedLogonTime)
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "预期会话身份必须同时提供会话号和登录时间";
+                return result;
+            }
+
+            if (hasExpectedSession
+                && (!parsedExpectedSession
+                    || expectedSessionId <= 0
+                    || !parsedExpectedLogonTime
+                    || expectedLogonTimeFileTimeUtc <= 0))
+            {
+                result.IsValid = false;
+                result.ErrorMessage = "预期会话身份必须是正整数会话号和有效登录时间";
+                return result;
+            }
+
+            result.HostSessionId = parsedHostSession ? hostSessionId : 0;
+            result.ExpectedSessionId = parsedExpectedSession ? expectedSessionId : 0;
+            result.ExpectedLogonTimeFileTimeUtc = parsedExpectedLogonTime
+                ? expectedLogonTimeFileTimeUtc
+                : 0;
+            result.HasExpectedSessionIdentity = hasExpectedSession;
+            result.IsValid = true;
+            result.ErrorMessage = null;
+            return result;
+        }
+
+        // 词法校验：只接受完整、非重复、带有效值的已知选项。
+        // 命令行是宿主与提权服务之间的安全边界，不能静默跳过任何裸参数：
+        // 支持的位置参数会让拼错、注入或旧版参数悄悄改变进程行为。
+        private static bool ValidateLexical(string[] args, out string error)
+        {
+            error = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string token = args[i];
+                bool knownFlag = ContainsName(KnownFlags, token);
+                bool knownValueOption = ContainsName(KnownValueOptions, token);
+
+                if (!knownFlag && !knownValueOption)
+                {
+                    if (IsOptionLike(token))
+                    {
+                        error = "未知参数 " + token;
+                    }
+                    else
+                    {
+                        error = "不支持位置参数 " + (token ?? "<null>");
+                    }
+
+                    return false;
+                }
+
+                if (CountOccurrences(args, token) > 1)
+                {
+                    error = "重复参数 " + token;
+                    return false;
+                }
+
+                if (knownFlag)
+                {
+                    continue;
+                }
+
+                // 带值选项必须紧跟一个非空、非选项的值；先推进索引，
+                // 确保该值不会被下一轮再次当成裸参数或选项解析。
+                i++;
+                if (i >= args.Length)
+                {
+                    error = token + " 缺少参数值";
+                    return false;
+                }
+
+                string value = args[i];
+                if (String.IsNullOrWhiteSpace(value) || IsOptionLike(value))
+                {
+                    error = token + " 缺少有效参数值";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool ContainsName(string[] names, string token)
+        {
+            foreach (string name in names)
+            {
+                if (string.Equals(name, token, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int CountOccurrences(string[] args, string token)
+        {
+            int count = 0;
+            foreach (string arg in args)
+            {
+                if (string.Equals(arg, token, StringComparison.OrdinalIgnoreCase))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        // 找到 name 时返回 true；若 name 是最后一个 token（悬空缺值），value 为 null。
+        private static bool TryReadOptionValue(string[] args, string name, out string value)
+        {
+            value = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 < args.Length)
+                    {
+                        value = args[i + 1];
+                    }
+
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ContainsFlag(string[] args, string name)
+        {
+            foreach (string arg in args)
+            {
+                if (string.Equals(arg, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsOptionLike(string text)
+        {
+            if (text == null || text.Length == 0)
+            {
+                return true;
+            }
+
+            foreach (string flag in KnownFlags)
+            {
+                if (string.Equals(text, flag, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            foreach (string option in KnownValueOptions)
+            {
+                if (string.Equals(text, option, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return text.Length > 1 && text[0] == '-';
+        }
+
+    }
+
+    /// <summary>
     /// 需要的 Win32 调用。
     /// </summary>
     internal static class Native
     {
+        private const uint ProcessQueryLimitedInformation = 0x1000;
+        private const uint ProcessTerminate = 0x0001;
+        private const uint Synchronize = 0x00100000;
+        private const uint WaitObject0 = 0;
+        private const uint WaitTimeout = 0x00000102;
+        private const int MaxProcessImagePath = 32768;
+
         [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool WTSQuerySessionInformationW(
             IntPtr hServer,
@@ -618,6 +1269,33 @@ namespace DesktopTwinSessionAgent
             int infoClass,
             out IntPtr ppBuffer,
             out int pBytesReturned);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(
+            uint desiredAccess,
+            bool inheritHandle,
+            int processId);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageNameW(
+            IntPtr process,
+            uint flags,
+            StringBuilder imagePath,
+            ref uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ProcessIdToSessionId(
+            int processId,
+            out uint sessionId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
 
         [DllImport("wtsapi32.dll")]
         private static extern void WTSFreeMemory(IntPtr p);
@@ -630,6 +1308,55 @@ namespace DesktopTwinSessionAgent
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
+
+        /// <summary>
+        /// 读取当前会话的 WTSINFOEX 登录时间（FILETIME）。取不到或结构层级
+        /// 不是 1 时返回 false；调用方必须在身份校验上失败关闭。
+        /// </summary>
+        public static bool TryGetCurrentSessionLogonTime(out long fileTimeUtc)
+        {
+            const int sessionInfoExClass = 25;
+            const int logonTimeOffset = 168;
+            const int logonTimeEndOffset = 176;
+
+            fileTimeUtc = 0;
+            IntPtr buffer;
+            int bytes;
+            if (!WTSQuerySessionInformationW(
+                    IntPtr.Zero,
+                    -1,
+                    sessionInfoExClass,
+                    out buffer,
+                    out bytes)
+                || buffer == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (bytes < logonTimeEndOffset)
+                {
+                    return false;
+                }
+
+                byte[] data = new byte[logonTimeEndOffset];
+                Marshal.Copy(buffer, data, 0, data.Length);
+                uint level = BitConverter.ToUInt32(data, 0);
+                long value = BitConverter.ToInt64(data, logonTimeOffset);
+                if (level != 1 || value <= 0)
+                {
+                    return false;
+                }
+
+                fileTimeUtc = value;
+                return true;
+            }
+            finally
+            {
+                WTSFreeMemory(buffer);
+            }
+        }
 
         public static string CurrentSessionName()
         {
@@ -650,6 +1377,479 @@ namespace DesktopTwinSessionAgent
             finally
             {
                 WTSFreeMemory(buffer);
+            }
+        }
+
+        /// <summary>
+        /// 在当前子会话里循环清理完整路径精确等于系统 Explorer 的进程。
+        /// 仅凭进程名、窗口类名或会话名绝不终止；无法读取映像路径时跳过，
+        /// 但若进程名明确是 explorer 且身份读不全，则失败关闭，不能带着
+        /// 可能已启动的外壳继续创建门卫。要求连续两轮无命中后才成功，
+        /// 防止 Explorer 在检查与建窗之间重新拉起用户启动项。
+        /// </summary>
+        public static bool TryTerminateExplorerInCurrentSession(
+            out int terminated,
+            out string error)
+        {
+            terminated = 0;
+            error = null;
+
+            int currentProcessId;
+            int currentSessionId;
+            using (Process currentProcess = Process.GetCurrentProcess())
+            {
+                currentProcessId = currentProcess.Id;
+                currentSessionId = currentProcess.SessionId;
+            }
+
+            if (currentSessionId <= 0)
+            {
+                error = "无法确认当前子会话号，拒绝清理资源管理器。";
+                return false;
+            }
+
+            string windowsDirectory = Environment.GetFolderPath(
+                Environment.SpecialFolder.Windows);
+            if (string.IsNullOrWhiteSpace(windowsDirectory))
+            {
+                error = "无法读取 Windows 目录，拒绝清理资源管理器。";
+                return false;
+            }
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            int emptyPasses = 0;
+            while (DateTime.UtcNow < deadline)
+            {
+                bool found;
+                int passTerminated;
+                string passError;
+                if (!TryTerminateExplorerPass(
+                        currentProcessId,
+                        currentSessionId,
+                        windowsDirectory,
+                        out found,
+                        out passTerminated,
+                        out passError))
+                {
+                    error = passError;
+                    return false;
+                }
+
+                terminated += passTerminated;
+                if (found)
+                {
+                    emptyPasses = 0;
+                }
+                else
+                {
+                    emptyPasses++;
+                    if (emptyPasses >= 2)
+                    {
+                        error = null;
+                        return true;
+                    }
+                }
+
+                Thread.Sleep(150);
+            }
+
+            error = "资源管理器在清理后仍持续出现，拒绝创建会话门卫。";
+            return false;
+        }
+
+        private static bool TryTerminateExplorerPass(
+            int currentProcessId,
+            int currentSessionId,
+            string windowsDirectory,
+            out bool found,
+            out int terminated,
+            out string error)
+        {
+            found = false;
+            terminated = 0;
+            error = null;
+
+            Process[] processes;
+            try
+            {
+                processes = Process.GetProcesses();
+            }
+            catch (Exception exception)
+            {
+                error = "无法枚举当前会话进程：" + exception.Message;
+                return false;
+            }
+
+            try
+            {
+                foreach (Process process in processes)
+                {
+                    int processId;
+                    try
+                    {
+                        processId = process.Id;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        continue;
+                    }
+
+                    if (processId <= 0 || processId == currentProcessId)
+                    {
+                        continue;
+                    }
+
+                    IntPtr handle = OpenProcess(
+                        ProcessQueryLimitedInformation | ProcessTerminate | Synchronize,
+                        false,
+                        processId);
+                    if (handle == IntPtr.Zero)
+                    {
+                        // 先保存失败原因；下面的会话查询/进程名检查也会设置 LastError。
+                        var openError = Marshal.GetLastWin32Error();
+                        uint failedSessionId;
+                        if (ProcessIdToSessionId(processId, out failedSessionId)
+                            && failedSessionId == (uint)currentSessionId
+                            && IsNamedExplorer(process))
+                        {
+                            error = "无法打开当前会话中的 explorer 进程 PID="
+                                + processId.ToString(CultureInfo.InvariantCulture)
+                                + "，错误码="
+                                + openError.ToString(CultureInfo.InvariantCulture)
+                                + "；拒绝在身份未确认时继续。";
+                            return false;
+                        }
+
+                        continue;
+                    }
+
+                    try
+                    {
+                        uint processSessionId;
+                        if (!ProcessIdToSessionId(processId, out processSessionId)
+                            || processSessionId != (uint)currentSessionId)
+                        {
+                            continue;
+                        }
+
+                        string imagePath;
+                        if (!TryQueryProcessImagePath(handle, out imagePath))
+                        {
+                            if (IsNamedExplorer(process))
+                            {
+                                error = "无法读取当前会话 explorer 进程 PID="
+                                    + processId.ToString(CultureInfo.InvariantCulture)
+                                    + " 的完整映像路径，拒绝终止或继续。";
+                                return false;
+                            }
+
+                            continue;
+                        }
+
+                        if (!Program.IsExactExplorerProcessIdentity(
+                                currentSessionId,
+                                (int)processSessionId,
+                                imagePath,
+                                windowsDirectory))
+                        {
+                            continue;
+                        }
+
+                        found = true;
+                        if (!TerminateProcess(handle, 1))
+                        {
+                            // 先保存终止失败原因；WaitForSingleObject 也会改写 LastError。
+                            var terminateError = Marshal.GetLastWin32Error();
+                            if (WaitForSingleObject(handle, 0) == WaitObject0)
+                            {
+                                continue;
+                            }
+
+                            error = "无法终止当前子会话的系统 Explorer PID="
+                                + processId.ToString(CultureInfo.InvariantCulture)
+                                + "，错误码="
+                                + terminateError.ToString(CultureInfo.InvariantCulture)
+                                + "。";
+                            return false;
+                        }
+
+                        uint waitResult = WaitForSingleObject(handle, 5000);
+                        if (waitResult != WaitObject0)
+                        {
+                            error = "系统 Explorer 已发出终止请求但未退出，PID="
+                                + processId.ToString(CultureInfo.InvariantCulture)
+                                + "，等待结果="
+                                + waitResult.ToString(CultureInfo.InvariantCulture)
+                                + (waitResult == WaitTimeout ? "（超时）。" : "。");
+                            return false;
+                        }
+
+                        terminated++;
+                    }
+                    finally
+                    {
+                        CloseHandle(handle);
+                    }
+                }
+            }
+            finally
+            {
+                foreach (Process process in processes)
+                {
+                    process.Dispose();
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 父会话兜底：当前会话已有系统 Explorer 时不重复启动；没有时只
+        /// 启动 %WINDIR%\explorer.exe。其它同名文件、其它会话和无法验证
+        /// 的 explorer 进程都不作为“已有外壳”处理。
+        /// </summary>
+        public static bool EnsureExplorerInCurrentSession(
+            out bool launched,
+            out string error)
+        {
+            launched = false;
+            error = null;
+
+            int currentProcessId;
+            int currentSessionId;
+            using (Process currentProcess = Process.GetCurrentProcess())
+            {
+                currentProcessId = currentProcess.Id;
+                currentSessionId = currentProcess.SessionId;
+            }
+
+            if (currentSessionId <= 0)
+            {
+                error = "无法确认当前会话号，拒绝启动资源管理器。";
+                return false;
+            }
+
+            string windowsDirectory = Environment.GetFolderPath(
+                Environment.SpecialFolder.Windows);
+            if (string.IsNullOrWhiteSpace(windowsDirectory))
+            {
+                error = "无法读取 Windows 目录，拒绝启动资源管理器。";
+                return false;
+            }
+
+            string explorerPath;
+            try
+            {
+                explorerPath = Path.GetFullPath(
+                    Path.Combine(windowsDirectory, "explorer.exe"));
+            }
+            catch (Exception exception)
+            {
+                error = "无法构造系统 Explorer 路径：" + exception.Message;
+                return false;
+            }
+
+            bool exists;
+            string probeError;
+            if (!TryFindExplorerInCurrentSession(
+                    currentProcessId,
+                    currentSessionId,
+                    windowsDirectory,
+                    out exists,
+                    out probeError))
+            {
+                error = probeError;
+                return false;
+            }
+
+            if (exists)
+            {
+                return true;
+            }
+
+            if (!File.Exists(explorerPath))
+            {
+                error = "系统 Explorer 不存在：" + explorerPath;
+                return false;
+            }
+
+            try
+            {
+                ProcessStartInfo startInfo = new ProcessStartInfo();
+                startInfo.FileName = explorerPath;
+                startInfo.WorkingDirectory = Path.GetDirectoryName(explorerPath);
+                startInfo.UseShellExecute = false;
+                startInfo.CreateNoWindow = false;
+                using (Process started = Process.Start(startInfo))
+                {
+                    if (started == null)
+                    {
+                        error = "系统 Explorer 启动失败：没有返回进程。";
+                        return false;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                error = "系统 Explorer 启动失败：" + exception.Message;
+                return false;
+            }
+
+            launched = true;
+            return true;
+        }
+
+        private static bool TryFindExplorerInCurrentSession(
+            int currentProcessId,
+            int currentSessionId,
+            string windowsDirectory,
+            out bool exists,
+            out string error)
+        {
+            exists = false;
+            error = null;
+
+            Process[] processes;
+            try
+            {
+                processes = Process.GetProcesses();
+            }
+            catch (Exception exception)
+            {
+                error = "无法枚举当前会话进程：" + exception.Message;
+                return false;
+            }
+
+            try
+            {
+                foreach (Process process in processes)
+                {
+                    int processId;
+                    try
+                    {
+                        processId = process.Id;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        continue;
+                    }
+
+                    if (processId <= 0 || processId == currentProcessId)
+                    {
+                        continue;
+                    }
+
+                    IntPtr handle = OpenProcess(
+                        ProcessQueryLimitedInformation,
+                        false,
+                        processId);
+                    if (handle == IntPtr.Zero)
+                    {
+                        // 先保存失败原因；下面的会话查询/进程名检查也会设置 LastError。
+                        var openError = Marshal.GetLastWin32Error();
+                        uint failedSessionId;
+                        if (ProcessIdToSessionId(processId, out failedSessionId)
+                            && failedSessionId == (uint)currentSessionId
+                            && IsNamedExplorer(process))
+                        {
+                            error = "无法打开当前会话中的 explorer 进程 PID="
+                                + processId.ToString(CultureInfo.InvariantCulture)
+                                + "，错误码="
+                                + openError.ToString(CultureInfo.InvariantCulture)
+                                + "；拒绝重复启动外壳。";
+                            return false;
+                        }
+
+                        continue;
+                    }
+
+                    try
+                    {
+                        uint processSessionId;
+                        if (!ProcessIdToSessionId(processId, out processSessionId)
+                            || processSessionId != (uint)currentSessionId)
+                        {
+                            continue;
+                        }
+
+                        string imagePath;
+                        if (!TryQueryProcessImagePath(handle, out imagePath))
+                        {
+                            if (IsNamedExplorer(process))
+                            {
+                                error = "无法读取当前会话 explorer 进程 PID="
+                                    + processId.ToString(CultureInfo.InvariantCulture)
+                                    + " 的完整映像路径，拒绝重复启动外壳。";
+                                return false;
+                            }
+
+                            continue;
+                        }
+
+                        if (Program.IsExactExplorerProcessIdentity(
+                                currentSessionId,
+                                (int)processSessionId,
+                                imagePath,
+                                windowsDirectory))
+                        {
+                            exists = true;
+                            return true;
+                        }
+                    }
+                    finally
+                    {
+                        CloseHandle(handle);
+                    }
+                }
+            }
+            finally
+            {
+                foreach (Process process in processes)
+                {
+                    process.Dispose();
+                }
+            }
+
+            return true;
+        }
+
+        private static bool TryQueryProcessImagePath(
+            IntPtr process,
+            out string imagePath)
+        {
+            imagePath = null;
+            StringBuilder buffer = new StringBuilder(MaxProcessImagePath);
+            uint size = (uint)buffer.Capacity;
+            if (!QueryFullProcessImageNameW(process, 0, buffer, ref size))
+            {
+                return false;
+            }
+
+            if (size == 0 || size >= (uint)buffer.Capacity)
+            {
+                return false;
+            }
+
+            imagePath = buffer.ToString(0, (int)size);
+            return imagePath.Length > 0;
+        }
+
+        private static bool IsNamedExplorer(Process process)
+        {
+            try
+            {
+                return string.Equals(
+                    process.ProcessName,
+                    "explorer",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return false;
             }
         }
     }
