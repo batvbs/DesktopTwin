@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DesktopTwin.Interop;
+using Microsoft.Win32.SafeHandles;
 
 namespace DesktopTwin.Services;
 
@@ -33,6 +34,13 @@ internal static class ChildSessionTerminalRunner
     private const int LaunchTimeoutMilliseconds = 20_000;
     private const int CleanupDiscoveryTimeoutMilliseconds = 3_000;
     private const int CleanupTerminationTimeoutMilliseconds = 8_000;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(
+        uint desiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+        int processId);
 
     private const uint CpOem = 1;
     private const uint MbPrecomposed = 0;
@@ -380,26 +388,21 @@ internal static class ChildSessionTerminalRunner
                 return;
             }
 
-            Process target;
-            try
+            // 显式持有原生进程句柄：只要句柄不关闭，系统就不会复用该 PID。
+            // Process 包装类不保证一直持有句柄，不能只靠 HasExited。
+            using var processHandle = OpenProcess(
+                ProcessQueryLimitedInformation,
+                false,
+                processId);
+            if (processHandle.IsInvalid)
             {
-                target = Process.GetProcessById(processId);
-            }
-            catch (ArgumentException)
-            {
-                // 进程已经退出。
+                // 进程已经退出或无法打开。
                 return;
             }
 
             // 持有目标进程句柄期间 PID 不会被系统复用；此时再按 PID
             // 核对命令行，避免发现结果过期后误杀复用 PID 的无关进程。
-            using (target)
             {
-                if (target.HasExited)
-                {
-                    return;
-                }
-
                 if (!await IsProcessUsingScriptAsync(
                         processId,
                         scriptPath,
