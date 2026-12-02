@@ -110,68 +110,6 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
-    public async Task 显式rdp传输由主进程处理()
-    {
-        var bridge = new RecordingBridge();
-        var host = new RecordingHostController();
-        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
-
-        var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_mouse_click","arguments":{"x":10,"y":20,"transport":"rdp"}}}
-            """), CancellationToken.None);
-
-        Assert.Equal("desktop_mouse_click", host.LastToolName);
-        Assert.Equal("rdp", host.LastArguments["transport"]!.GetValue<string>());
-        Assert.Null(bridge.LastOperation);
-        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
-    }
-
-    [Fact]
-    public async Task 默认传输仍走分身代理()
-    {
-        var bridge = new RecordingBridge();
-        var host = new RecordingHostController();
-        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
-
-        await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_mouse_click","arguments":{"x":10,"y":20}}}
-            """), CancellationToken.None);
-
-        Assert.Equal("desktop_mouse_click", bridge.LastOperation);
-        Assert.Null(host.LastToolName);
-    }
-
-    [Fact]
-    public async Task auto传输在代理失败后回退rdp()
-    {
-        var bridge = new RecordingBridge { FailureCode = "uipi_blocked" };
-        var host = new RecordingHostController();
-        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
-
-        var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_mouse_click","arguments":{"x":10,"y":20,"transport":"auto"}}}
-            """), CancellationToken.None);
-
-        Assert.Equal("desktop_mouse_click", bridge.LastOperation);
-        Assert.Equal("desktop_mouse_click", host.LastToolName);
-        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
-    }
-
-    [Fact]
-    public async Task rdp传输在代理不在线时仍可执行()
-    {
-        var host = new RecordingHostController();
-        var handler = new McpProtocolHandler(new RecordingBridge(), () => null, host);
-
-        var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_keyboard_key","arguments":{"key":"Enter","transport":"rdp"}}}
-            """), CancellationToken.None);
-
-        Assert.Equal("desktop_keyboard_key", host.LastToolName);
-        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
-    }
-
-    [Fact]
     public async Task rdp截图由主进程处理并返回图片内容()
     {
         var bridge = new RecordingBridge();
@@ -663,7 +601,6 @@ public sealed class McpProtocolHandlerTests
 
         public bool Handles(string toolName) =>
             toolName.StartsWith("desktop_session_", StringComparison.Ordinal)
-            || McpHostController.RdpInputTools.Contains(toolName)
             || McpHostController.ScreenshotTools.Contains(toolName)
             || McpHostController.ElevatableTools.Contains(toolName);
 
@@ -711,35 +648,8 @@ public sealed class McpProtocolHandlerTests
     }
 }
 
-public sealed class RdpInputMappingTests
+public sealed class RdpKeyDataTests
 {
-    [Fact]
-    public void 文本映射支持ASCII并对非ASCII失败关闭()
-    {
-        Assert.True(
-            RdpInputKeyMap.TryBuildTextStrokes("Ab1!\n", out var strokes, out var error),
-            error);
-        Assert.Contains(strokes, stroke => stroke.ScanCode == 0x2A && !stroke.IsKeyUp);
-        Assert.Contains(strokes, stroke => stroke.ScanCode == 0x1C && !stroke.IsKeyUp);
-
-        Assert.False(RdpInputKeyMap.TryBuildTextStrokes("中文", out _, out var unicodeError));
-        Assert.Contains("transport=agent", unicodeError);
-    }
-
-    [Fact]
-    public void 坐标按RDP客户区缩放并拒绝桌面外坐标()
-    {
-        Assert.True(RdpInputCoordinates.TryMap(
-            960, 540, 1920, 1080, 960, 540, out var x, out var y));
-        Assert.Equal(480, x);
-        Assert.Equal(270, y);
-
-        Assert.False(RdpInputCoordinates.TryMap(
-            1920, 0, 1920, 1080, 960, 540, out _, out _));
-        Assert.False(RdpInputCoordinates.TryMap(
-            0, 0, 1920, 1080, 0, 540, out _, out _));
-    }
-
     [Fact]
     public void RDP按键数据按WM键消息布局()
     {
@@ -753,16 +663,35 @@ public sealed class RdpInputMappingTests
             0x014B0001,
             RdpActiveXHost.CreateRdpKeyData(0x4B, extended: true, isKeyUp: false));
     }
+}
+
+public sealed class McpTokenStoreTests
+{
+    [Fact]
+    public void 旧设置中的令牌可被读取用于迁移()
+    {
+        var token = McpSecretStore.CreateBase64Url(32);
+        var path = Path.Combine(Path.GetTempPath(), "desktop-twin-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(
+            path,
+            "{\"Mcp\":{\"Enabled\":true,\"AccessToken\":\"" + token + "\"}}");
+        try
+        {
+            Assert.Equal(token, McpTokenStore.TryReadLegacyToken(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 
     [Fact]
-    public void 键名忽略大小写和分隔符()
+    public void 设置序列化不再包含访问令牌()
     {
-        Assert.True(RdpInputKeyMap.TryGetNamedKey("Page_Down", out var scanCode, out var extended));
-        Assert.Equal(0x51, scanCode);
-        Assert.True(extended);
-
-        Assert.True(RdpInputKeyMap.TryGetNamedKey("F12", out scanCode, out _));
-        Assert.Equal(0x58, scanCode);
+        var settings = new AppSettings();
+        settings.Mcp.AccessToken = McpSecretStore.CreateBase64Url(32);
+        var json = JsonSerializer.Serialize(settings);
+        Assert.DoesNotContain("AccessToken", json);
     }
 }
 

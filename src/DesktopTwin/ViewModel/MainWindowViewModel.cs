@@ -49,6 +49,7 @@ public partial class MainWindowViewModel : ObservableObject
     private int _sessionAgentOnlineSessionId = -1;
     private GlobalHotkeyService? _globalHotkey;
     private McpLoopbackServer? _mcpServer;
+    private string _mcpAccessToken = string.Empty;
     private Window? _hotkeyWindow;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
@@ -206,10 +207,26 @@ public partial class MainWindowViewModel : ObservableObject
         _hasAutoLoginPassword = childSessionService.AutoLogin?.HasStoredPassword == true;
         _mcpEnabled = settings.Current.Mcp.Enabled;
 
-        // 只在用户主动开启时新生成机密；关闭状态下保留已有配置，供下次开启继续使用。
-        if (_mcpEnabled && McpSecretStore.Ensure(settings.Current.Mcp))
+        // 管道名/端口仍保存在设置里；访问令牌改放管理员 ACL 保护的独立文件。
+        if (McpSecretStore.Ensure(settings.Current.Mcp))
         {
             settings.SaveSoon();
+        }
+
+        try
+        {
+            _mcpAccessToken = McpTokenStore.Ensure(
+                settings.SettingsPath,
+                createIfMissing: _mcpEnabled);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("加载 MCP 令牌失败，MCP 将无法启动。", exception);
+        }
+
+        if (!string.IsNullOrEmpty(_mcpAccessToken))
+        {
+            settings.Current.Mcp.AccessToken = _mcpAccessToken;
         }
 
         // 分身内的热键代理：Console 侧的热键在焦点进分身画面后会失效，
@@ -1046,7 +1063,7 @@ public partial class MainWindowViewModel : ObservableObject
                         ["url"] = _mcpServer.Endpoint,
                         ["headers"] = new Dictionary<string, string>
                         {
-                            ["Authorization"] = "Bearer " + _settings.Current.Mcp.AccessToken
+                            ["Authorization"] = "Bearer " + _mcpAccessToken
                         }
                     }
                 }
@@ -1855,6 +1872,11 @@ public partial class MainWindowViewModel : ObservableObject
                 _settings.SaveSoon();
             }
 
+            _mcpAccessToken = McpTokenStore.Ensure(
+                _settings.SettingsPath,
+                createIfMissing: true);
+            settings.AccessToken = _mcpAccessToken;
+
             // 上次停止失败会留下一个已经取消接收循环的实例：复用它只会让界面
             // 显示已启用，但实际没有新的监听。先彻底停掉旧实例，再重新创建。
             if (_mcpServer is { IsListening: false } stale)
@@ -1876,7 +1898,7 @@ public partial class MainWindowViewModel : ObservableObject
                     LogoffFromMcpAsync,
                     Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
                 _mcpServer = new McpLoopbackServer(
-                    settings.AccessToken,
+                    _mcpAccessToken,
                     settings.Port,
                     () => _settings.Current.Mcp.PipeName,
                     hostController: hostController);

@@ -72,21 +72,6 @@ internal sealed class McpHostController : IMcpHostController
         "desktop_terminal_exec"
     };
 
-    /// <summary>
-    /// 支持 <c>transport=rdp</c> 的输入工具。默认仍走分身代理；
-    /// 只有调用方显式选择 RDP 时才由主进程注入。
-    /// </summary>
-    public static readonly HashSet<string> RdpInputTools = new(StringComparer.Ordinal)
-    {
-        "desktop_mouse_move",
-        "desktop_mouse_click",
-        "desktop_mouse_drag",
-        "desktop_mouse_scroll",
-        "desktop_keyboard_text",
-        "desktop_keyboard_key",
-        "desktop_keyboard_hotkey"
-    };
-
     /// <summary>支持 <c>transport=rdp</c> 的截图工具。</summary>
     public static readonly HashSet<string> ScreenshotTools = new(StringComparer.Ordinal)
     {
@@ -119,7 +104,6 @@ internal sealed class McpHostController : IMcpHostController
 
     public bool Handles(string toolName) =>
         SessionTools.Contains(toolName)
-        || RdpInputTools.Contains(toolName)
         || ScreenshotTools.Contains(toolName)
         || ElevatableTools.Contains(toolName);
 
@@ -144,13 +128,6 @@ internal sealed class McpHostController : IMcpHostController
                 "desktop_screenshot" => await RdpScreenshotAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_launch_process" => await ElevatedLaunchAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_kill_process" => await ElevatedKillAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_mouse_move" => await RdpMouseMoveAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_mouse_click" => await RdpMouseClickAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_mouse_drag" => await RdpMouseDragAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_mouse_scroll" => await RdpMouseScrollAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_keyboard_text" => await RdpKeyboardTextAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_keyboard_key" => await RdpKeyboardKeyAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_keyboard_hotkey" => await RdpKeyboardHotkeyAsync(arguments, cancellationToken).ConfigureAwait(false),
                 _ => McpHostResult.Failure("unknown_operation", "未知的主进程工具：" + toolName)
             };
         }
@@ -555,177 +532,6 @@ internal sealed class McpHostController : IMcpHostController
             AppLog.Warn("MCP 终端命令执行失败。", exception);
             return McpHostResult.Failure("terminal_failed", exception.Message);
         }
-    }
-
-    private async Task<McpHostResult> RdpMouseMoveAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
-    {
-        if (!TryReadInt(arguments, "x", out var x) || !TryReadInt(arguments, "y", out var y))
-        {
-            return McpHostResult.Failure("invalid_arguments", "参数 x 与 y 必须是整数。");
-        }
-
-        var outcome = await _session.SendRdpMouseMoveAsync(x, y, cancellationToken).ConfigureAwait(false);
-        return FromRdpOutcome(outcome, new JsonObject { ["x"] = x, ["y"] = y });
-    }
-
-    private async Task<McpHostResult> RdpMouseClickAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
-    {
-        if (!TryReadInt(arguments, "x", out var x) || !TryReadInt(arguments, "y", out var y))
-        {
-            return McpHostResult.Failure("invalid_arguments", "参数 x 与 y 必须是整数。");
-        }
-
-        var button = ReadString(arguments, "button") ?? "left";
-        var clicks = TryReadInt(arguments, "clicks", out var parsedClicks) ? parsedClicks : 1;
-        var outcome = await _session
-            .SendRdpMouseClickAsync(x, y, button, clicks, cancellationToken)
-            .ConfigureAwait(false);
-        return FromRdpOutcome(outcome, new JsonObject
-        {
-            ["x"] = x,
-            ["y"] = y,
-            ["button"] = button,
-            ["clicks"] = clicks
-        });
-    }
-
-    private async Task<McpHostResult> RdpMouseDragAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
-    {
-        if (!TryReadInt(arguments, "fromX", out var fromX)
-            || !TryReadInt(arguments, "fromY", out var fromY)
-            || !TryReadInt(arguments, "toX", out var toX)
-            || !TryReadInt(arguments, "toY", out var toY))
-        {
-            return McpHostResult.Failure(
-                "invalid_arguments",
-                "参数 fromX、fromY、toX、toY 必须是整数。");
-        }
-
-        var button = ReadString(arguments, "button") ?? "left";
-        var duration = TryReadInt(arguments, "durationMs", out var parsedDuration)
-            ? parsedDuration
-            : 400;
-        var outcome = await _session
-            .SendRdpMouseDragAsync(fromX, fromY, toX, toY, button, duration, cancellationToken)
-            .ConfigureAwait(false);
-        return FromRdpOutcome(outcome, new JsonObject
-        {
-            ["fromX"] = fromX,
-            ["fromY"] = fromY,
-            ["toX"] = toX,
-            ["toY"] = toY,
-            ["button"] = button,
-            ["durationMs"] = duration
-        });
-    }
-
-    private async Task<McpHostResult> RdpMouseScrollAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
-    {
-        if (!TryReadInt(arguments, "x", out var x)
-            || !TryReadInt(arguments, "y", out var y)
-            || !TryReadInt(arguments, "delta", out var delta))
-        {
-            return McpHostResult.Failure(
-                "invalid_arguments",
-                "参数 x、y、delta 必须是整数。");
-        }
-
-        var horizontal = TryReadBool(arguments, "horizontal", out var parsed) && parsed;
-        var outcome = await _session
-            .SendRdpMouseScrollAsync(x, y, delta, horizontal, cancellationToken)
-            .ConfigureAwait(false);
-        return FromRdpOutcome(outcome, new JsonObject
-        {
-            ["x"] = x,
-            ["y"] = y,
-            ["delta"] = delta,
-            ["horizontal"] = horizontal
-        });
-    }
-
-    private async Task<McpHostResult> RdpKeyboardTextAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
-    {
-        var text = ReadString(arguments, "text");
-        if (text is null)
-        {
-            return McpHostResult.Failure("invalid_arguments", "缺少参数 text。");
-        }
-
-        var outcome = await _session.SendRdpKeyboardTextAsync(text, cancellationToken).ConfigureAwait(false);
-        return FromRdpOutcome(outcome, new JsonObject { ["characters"] = text.Length });
-    }
-
-    private async Task<McpHostResult> RdpKeyboardKeyAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
-    {
-        var key = ReadString(arguments, "key");
-        if (string.IsNullOrWhiteSpace(key))
-        {
-            return McpHostResult.Failure("invalid_arguments", "缺少参数 key。");
-        }
-
-        var action = ReadString(arguments, "action") ?? "press";
-        var repeat = TryReadInt(arguments, "repeat", out var parsed) ? parsed : 1;
-        var outcome = await _session
-            .SendRdpKeyboardKeyAsync(key, action, repeat, cancellationToken)
-            .ConfigureAwait(false);
-        return FromRdpOutcome(outcome, new JsonObject
-        {
-            ["key"] = key,
-            ["action"] = action,
-            ["repeat"] = repeat
-        });
-    }
-
-    private async Task<McpHostResult> RdpKeyboardHotkeyAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
-    {
-        if (arguments["keys"] is not JsonArray array)
-        {
-            return McpHostResult.Failure("invalid_arguments", "参数 keys 必须是字符串数组。");
-        }
-
-        var keys = new List<string>(array.Count);
-        foreach (var item in array)
-        {
-            if (item is not JsonValue value || !value.TryGetValue<string>(out var key))
-            {
-                return McpHostResult.Failure("invalid_arguments", "参数 keys 必须是字符串数组。");
-            }
-
-            keys.Add(key);
-        }
-
-        var outcome = await _session
-            .SendRdpKeyboardHotkeyAsync(keys, cancellationToken)
-            .ConfigureAwait(false);
-        return FromRdpOutcome(outcome, new JsonObject { ["keys"] = array.DeepClone() });
-    }
-
-    private static McpHostResult FromRdpOutcome(RdpInputOutcome outcome, JsonObject payload)
-    {
-        if (!outcome.Success)
-        {
-            return McpHostResult.Failure(
-                "rdp_input_failed",
-                outcome.Error ?? "RDP 输入注入失败。");
-        }
-
-        payload["ok"] = true;
-        payload["transport"] = "rdp";
-        return McpHostResult.Success(payload);
     }
 
     private JsonObject BuildStatus()

@@ -39,6 +39,23 @@ public sealed class SettingsService : IDisposable
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "DesktopTwin");
         SettingsPath = Path.Combine(SettingsDirectory, "settings.json");
+
+        // AccessToken 已不再序列化到 settings.json。必须在 Load/迁移写回之前
+        // 把旧文件里的令牌迁移到管理员 ACL 保护的独立文件，否则一次版本迁移
+        // 就可能先把旧令牌从设置里抹掉。
+        try
+        {
+            if (McpSecretStore.IsSafeToken(McpTokenStore.TryReadLegacyToken(SettingsPath)))
+            {
+                _ = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn("迁移旧 MCP 令牌失败。", exception);
+        }
+
         _saveTimer = new Timer(OnSaveTimerElapsed, state: null, Timeout.Infinite, Timeout.Infinite);
         Current = Load();
 

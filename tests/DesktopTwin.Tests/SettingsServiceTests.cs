@@ -161,7 +161,8 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.True(reader.Current.ChildSessionNoticeAccepted);
         Assert.True(reader.Current.Mcp.Enabled);
         Assert.Equal(41000, reader.Current.Mcp.Port);
-        Assert.Equal("mcp-token", reader.Current.Mcp.AccessToken);
+        // 访问令牌不再写入 settings.json，而是存到管理员 ACL 保护的独立文件。
+        Assert.Equal(string.Empty, reader.Current.Mcp.AccessToken);
         Assert.Equal("pipe-name", reader.Current.Mcp.PipeName);
 
         // 全屏顶栏的固定状态要能记住，否则每次进全屏都要重新点一次图钉。

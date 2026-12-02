@@ -23,6 +23,18 @@
 - `desktop_kill_process` 新增 `elevated`：`true` 由主进程管理员令牌结束；
   `false` 只走分身代理，不再自动回退主进程。
 
+### 移除
+
+- 移除键鼠 `transport=rdp` 通道。该通道必须把 RDP 窗口拉到前台才能收键盘，
+  与后台控制目标冲突；键鼠重新只走子会话内的 `SessionAgent`。
+
+### 安全
+
+- MCP 访问令牌不再写入用户可读的 `settings.json`，改为
+  `%ProgramData%\DesktopTwin\Secrets\mcp-token.json`，目录/文件 ACL 只授予
+  `Administrators` 与 `SYSTEM`，不按当前用户授权。
+- 旧 `settings.json` 中的令牌会在首次启动时迁移到独立文件，随后从设置中移除。
+
 ### 构建
 
 - 目标框架升级为 `net10.0-windows10.0.19041.0`，以使用 Windows.Graphics.Capture。

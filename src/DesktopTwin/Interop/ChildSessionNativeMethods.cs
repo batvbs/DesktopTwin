@@ -137,28 +137,6 @@ internal static class ChildSessionNativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ClientToScreenNative(IntPtr window, ref NativePoint point);
 
-    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetForegroundWindowNative(IntPtr window);
-
-    [DllImport("user32.dll", EntryPoint = "GetAncestor")]
-    private static extern IntPtr GetAncestorNative(IntPtr window, uint flags);
-
-    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId", SetLastError = true)]
-    private static extern uint GetWindowThreadProcessIdNative(
-        IntPtr window,
-        out int processId);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AttachThreadInput(
-        uint attachThread,
-        uint attachToThread,
-        [MarshalAs(UnmanagedType.Bool)] bool attach);
-
     [DllImport("user32.dll", EntryPoint = "GetWindowRect", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRectNative(IntPtr window, out NativeRect rect);
@@ -773,55 +751,6 @@ internal static class ChildSessionNativeMethods
         return childSessionId;
     }
 
-    /// <summary>
-    /// 把宿主窗口（RDP 控件所在顶层窗口）带到前台，并把焦点交给 RDP 输入窗口。
-    ///
-    /// SendInput 只会进入当前活动窗口；WPF 进程通常不是前台进程，
-    /// 直接 SetForegroundWindow 会被系统拒绝。这里先附加到前台线程的输入队列，
-    /// 设置前台窗口和焦点后再解除附加。
-    /// </summary>
-    internal static bool TryActivateAndFocusRdpInputWindow(IntPtr rdpHostWindow)
-    {
-        if (rdpHostWindow == IntPtr.Zero)
-        {
-            return false;
-        }
-
-        var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
-        if (inputWindow == IntPtr.Zero)
-        {
-            return false;
-        }
-
-        var root = GetAncestorNative(rdpHostWindow, 2);
-        if (root == IntPtr.Zero)
-        {
-            root = rdpHostWindow;
-        }
-
-        var foreground = GetForegroundWindowNative();
-        var foregroundThread = foreground == IntPtr.Zero
-            ? 0u
-            : GetWindowThreadProcessIdNative(foreground, out _);
-        var currentThread = GetCurrentThreadId();
-        var attached = foregroundThread != 0
-                       && foregroundThread != currentThread
-                       && AttachThreadInput(currentThread, foregroundThread, true);
-        try
-        {
-            _ = SetForegroundWindowNative(root);
-            _ = SetFocus(inputWindow);
-            return GetFocus() == inputWindow;
-        }
-        finally
-        {
-            if (attached)
-            {
-                _ = AttachThreadInput(currentThread, foregroundThread, false);
-            }
-        }
-    }
-
     internal static bool IsMinimized(IntPtr window) =>
         window != IntPtr.Zero && IsIconicNative(window);
 
@@ -1015,40 +944,6 @@ internal static class ChildSessionNativeMethods
     internal static void ClearRdpInputWindowCache(IntPtr rdpHostWindow)
     {
         RdpInputWindows.TryRemove(rdpHostWindow, out _);
-    }
-
-    /// <summary>
-    /// 读取 RDP 输入窗口在宿主桌面上的客户区矩形（屏幕坐标）。
-    /// </summary>
-    internal static bool TryGetRdpInputWindowClientRect(
-        IntPtr rdpHostWindow,
-        out int left,
-        out int top,
-        out int width,
-        out int height)
-    {
-        left = 0;
-        top = 0;
-        width = 0;
-        height = 0;
-        var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
-        if (inputWindow == IntPtr.Zero
-            || !GetClientRectNative(inputWindow, out var rect))
-        {
-            return false;
-        }
-
-        var origin = new NativePoint { X = 0, Y = 0 };
-        if (!ClientToScreenNative(inputWindow, ref origin))
-        {
-            return false;
-        }
-
-        left = origin.X;
-        top = origin.Y;
-        width = rect.Right - rect.Left;
-        height = rect.Bottom - rect.Top;
-        return width > 0 && height > 0;
     }
 
     private static IntPtr FindRdpInputWindow(IntPtr rdpHostWindow, out bool fromCache)

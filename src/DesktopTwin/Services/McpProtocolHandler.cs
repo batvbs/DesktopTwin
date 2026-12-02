@@ -169,7 +169,7 @@ internal sealed class McpProtocolHandler
                 + "Start with desktop_get_info and desktop_screenshot. Use desktop_list_windows before focusing or closing a window. "
                 + "Use desktop_session_* to start, log off, disconnect, reconnect, mute, resize or switch input mode. "
                 + "Use desktop_uia_* for accessibility automation and desktop_terminal_exec for shell commands (elevated=true for administrator). "
-                + "Mouse and keyboard tools accept transport=agent|rdp|auto; transport=rdp goes through the RDP client and works on elevated windows. "
+                + "Mouse and keyboard tools inject inside the child session only. "
                 + "Coordinates are child-desktop screen coordinates; mouse and keyboard input never target the host desktop."
         };
     }
@@ -207,7 +207,6 @@ internal sealed class McpProtocolHandler
         var transport = ReadString(arguments["transport"]);
         var rdpTransport = string.Equals(transport, "rdp", StringComparison.OrdinalIgnoreCase);
         var autoTransport = string.Equals(transport, "auto", StringComparison.OrdinalIgnoreCase);
-        var transportTool = McpHostController.RdpInputTools.Contains(toolName);
         var screenshotTool = McpHostController.ScreenshotTools.Contains(toolName);
         var screenshotNative = screenshotTool
                                && string.Equals(
@@ -218,11 +217,9 @@ internal sealed class McpProtocolHandler
         var elevated = ReadBoolean(arguments["elevated"]);
 
         // 会话管理工具由主进程直接执行，不依赖分身端代理是否在线。
-        // 输入工具只有显式 transport=rdp 时才走主进程的 RDP 注入；
         // 截图只有 transport=rdp 时走 WGC；进程工具只有 elevated=true 时走主进程。
         if (_hostController is not null
             && _hostController.Handles(toolName)
-            && (!transportTool || rdpTransport)
             && (!screenshotTool || rdpTransport)
             && (!elevatableTool || elevated))
         {
@@ -234,8 +231,9 @@ internal sealed class McpProtocolHandler
         if (string.IsNullOrWhiteSpace(pipeName))
         {
             // 分身代理不在线时，auto/rdp 仍可改走主进程的 RDP 输入通道。
-            if (((transportTool && (autoTransport || rdpTransport))
-                 || (screenshotTool && autoTransport && screenshotNative))
+            if (screenshotTool
+                && autoTransport
+                && screenshotNative
                 && _hostController is not null)
             {
                 return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
@@ -271,8 +269,9 @@ internal sealed class McpProtocolHandler
             // auto 模式：代理路径失败时尝试 RDP 注入/捕获。高权限窗口的 UIPI
             // 失败通常表现为代理返回错误，这里给调用方一次透明的回退机会。
             if (_hostController is not null
-                && ((transportTool && autoTransport)
-                    || (screenshotTool && autoTransport && screenshotNative)))
+                && screenshotTool
+                && autoTransport
+                && screenshotNative)
             {
                 var fallback = await _hostController
                     .ExecuteAsync(toolName, arguments, cancellationToken)

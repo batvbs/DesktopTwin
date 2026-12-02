@@ -2,7 +2,7 @@
 
 DesktopTwin 可以把「分身桌面」包装成一个本机 MCP 服务，让支持 Streamable HTTP 的 MCP 客户端截图并操作 RDP 子会话。
 
-核心保证：默认的 `transport=agent` 不向主桌面发送任何鼠标或键盘输入，移动、点击、拖拽、滚轮、文本、按键和热键全部由运行在 RDP 子会话里的 `SessionAgent` 执行。需要操作分身里以管理员身份运行的窗口时，可以显式使用 `transport=rdp`：主进程临时解除观看模式、聚焦 RDP 控件，把输入注入宿主输入队列，再由 RDP 协议送进子会话，因此不受子会话 UIPI 限制；调用结束后会立即恢复观看模式。MCP 启动时会先进入观看模式，避免内嵌 RDP 控件把分身里的远程指针位置联动回主会话光标；之后仍可手动切回控制模式，但控制模式下的指针联动由 RDP 控件本身带来。
+核心保证：MCP 不向主桌面发送任何鼠标或键盘输入。移动、点击、拖拽、滚轮、文本、按键和热键全部由运行在 RDP 子会话里的 `SessionAgent` 执行；键鼠 RDP 传输已移除，因为它必须把 RDP 窗口拉到前台，与后台控制目标冲突。MCP 启动时会先进入观看模式，避免内嵌 RDP 控件把分身里的远程指针位置联动回主会话光标；之后仍可手动切回控制模式，但控制模式下的指针联动由 RDP 控件本身带来。
 
 > 这里的「分身桌面」指 DesktopTwin 用 `WTSEnableChildSessions` 创建、再通过内置 RDP 控件连接的 Windows 子会话，不是同一个登录会话里的普通虚拟桌面。
 
@@ -131,15 +131,11 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_text` 单次最多 100,000 个字符。
 
-鼠标和键盘工具都接受可选的 `transport`：
+鼠标和键盘工具只走子会话内的 `SessionAgent`，不支持 RDP 传输：
 
-| 取值 | 行为 |
-| --- | --- |
-| `agent`（默认） | 由子会话里的 `SessionAgent` 调用 `SendInput`；支持完整 Unicode，但不能操作更高完整性级别的窗口 |
-| `rdp` | 主进程临时切到控制模式，通过宿主输入队列 + RDP 协议注入；可以操作管理员窗口，键盘文本仅支持当前键盘布局下的 ASCII |
-| `auto` | 先走代理，代理返回错误时再回退到 RDP |
-
-`transport=rdp` 需要宿主桌面会话处于活动状态；宿主会话被断开时输入无法进入 RDP 控件，工具会返回明确错误，而不会假装成功。使用 `rdp` 期间观看模式会被短暂解除，调用结束后立即恢复。
+- 支持完整 Unicode；
+- 不受宿主窗口缩放、滚动条、遮挡、最小化或隐藏影响；
+- 不能操作更高完整性级别的窗口；需要管理员窗口输入时，后续应通过子会话内的提权输入助手解决。
 
 ### UI Automation
 
@@ -152,7 +148,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
 | `desktop_uia_get_text` | 通过 TextPattern/ValuePattern/名称读取文本 | `elementId`；可选 `maxLength` |
 
-`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_tree` 和 `desktop_uia_find` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。UIA 对管理员窗口仍会被 UIPI 拦截并返回 `access_denied`，此时改用 `transport=rdp` 的坐标输入。
+`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_tree` 和 `desktop_uia_find` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。UIA 对管理员窗口仍会被 UIPI 拦截并返回 `access_denied`；当前键鼠工具同样只走中等完整性代理，管理员窗口输入需要后续的提权输入助手。
 
 ### 终端
 
@@ -198,7 +194,7 @@ MCP 客户端
   ▼
 DesktopTwin 主进程
   │  环回、Host/Origin、路径令牌、可选 Bearer 校验
-  ├─ 会话工具 / RDP 输入 / RDP 截图 / 管理员终端：直接在主进程执行
+  ├─ 会话工具 / RDP 截图 / 管理员终端：直接在主进程执行
   ▼
 当前用户专属命名管道
   │  4 字节长度 + JSON 请求帧
@@ -209,13 +205,14 @@ RDP 子会话中的 SessionAgent
 分身桌面
 ```
 
-`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举、UIA 和进程操作都在子会话的进程与桌面环境中完成。会话工具、`transport=rdp` 输入和 `desktop_terminal_exec` 由主进程直接执行，因此分身代理未就绪时也能启动/管理会话或执行终端命令。
+`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举、UIA 和进程操作都在子会话的进程与桌面环境中完成。会话工具、`transport=rdp` 截图和 `desktop_terminal_exec` 由主进程直接执行，因此分身代理未就绪时也能启动/管理会话或执行终端命令。
 
 ## 安全模型
 
 - **默认关闭**，必须由用户在 DesktopTwin 菜单中显式启用。
 - **仅 IPv4 环回**：监听地址是 `127.0.0.1`，不监听 `0.0.0.0`、IPv6 或局域网地址。
 - **随机路径令牌**：每次需要生成时使用 256 位随机令牌；不知道 URL 就不能进入 MCP 处理流程。
+- **令牌独立存储**：令牌不在 `settings.json` 里，而是保存到 `%ProgramData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 只授予 `Administrators` 与 `SYSTEM`，不按当前用户授权，也不继承父目录权限。中等完整性进程无法直接读取。
 - **精确 Bearer 校验**：配置会附带 `Authorization: Bearer <令牌>`。请求带了错误的认证头会被拒绝；不带认证头时仍由随机 URL 路径承担主要认证，便于只配置 URL 的客户端使用。
 - **Host / Origin 校验**：拒绝非环回主机名和外部网页来源，降低 DNS rebinding 与浏览器跨站调用风险。
 - **命名管道认证**：ACL 只允许当前 Windows 用户访问；每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。
@@ -226,10 +223,10 @@ RDP 子会话中的 SessionAgent
 
 ## 隔离边界
 
-- **键鼠隔离**：默认 `transport=agent` 的注入发生在子会话的 `SessionAgent` 进程中，不会调用主会话的输入 API。`transport=rdp` 是显式选择的高权限通道：主进程会临时解除观看模式，通过宿主输入队列把输入交给 RDP 控件，调用结束后立即恢复观看模式。MCP 启动时会先进入观看模式；之后可以手动切回控制模式，但 RDP ActiveX 在控制模式下可能把远程指针位置联动到本机光标，需要完全隔离时请保持观看模式。
+- **键鼠隔离**：键鼠注入只发生在子会话的 `SessionAgent` 进程中，不会调用主会话的输入 API，也不要求 RDP 窗口在前台。MCP 启动时会先进入观看模式；之后可以手动切回控制模式，但 RDP ActiveX 在控制模式下可能把远程指针位置联动到本机光标，需要完全隔离时请保持观看模式。
 - **远程指针联动**：RDP ActiveX 在控制模式下可能把远程指针移动映射到本机光标，即使输入源来自子会话。观看模式会禁用 RDP 输入窗口；这是 MCP 键鼠隔离的推荐状态。
 - **窗口和进程隔离**：列表、启动、聚焦、关闭与结束操作以子会话为运行上下文；进程操作额外按 `SessionId` 校验。
-- **RDP 画面**：`transport=agent` 在子会话内截图；`transport=rdp` 用 Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口并裁剪控件区域，不包含宿主桌面其他窗口。`scale=native` 会临时调整窗口尺寸，隐藏/最小化时会临时无激活显示，结束后恢复原状态。
+- **RDP 画面**：`transport=agent` 在子会话内截图；`transport=rdp` 用 Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口并裁剪控件区域，不包含宿主桌面其他窗口。`viewport` 会复用常驻 WGC 会话，遮挡/最小化/隐藏时不改变窗口状态；`scale=native` 需要调整窗口尺寸，窗口不可见时会临时无激活显示，结束后恢复可见性状态。
 - **剪贴板**：读写目标为子会话剪贴板。启用 MCP 时，DesktopTwin 会在建立 RDP 连接时强制关闭剪贴板重定向并读回确认；如果 MCP 是在已连接会话上启用，程序会尝试结束子会话里的 `rdpclip.exe`。这一步是**尽力而为**：结束失败只记录日志，MCP 仍会运行，主/子剪贴板同步也可能保留；此时剪贴板工具、甚至控制模式下的 `Ctrl+V` 仍可能间接访问主桌面剪贴板。需要严格隔离时，请在启用 MCP 后重新连接一次，让连接阶段关闭重定向。关闭 MCP 后剪贴板同步要等下次连接/登录才会恢复。
 - **可操作范围**：分身锁屏、安全桌面、UAC 安全提示或受保护窗口可能拒绝输入或无法截图，这是 Windows 的桌面安全机制。
 
@@ -248,9 +245,9 @@ RDP 子会话中的 SessionAgent
 | `scale:"native"` 返回 `nativeApplied=false` | 窗口无法调整到分身分辨率；结果仍是当前视口，检查日志或改用 `viewport` |
 | 遮挡/最小化/隐藏时不想窗口跳到前台 | 使用 `transport:"rdp", scale:"viewport"`；会复用常驻 WGC 会话，不改变窗口层级和可见性 |
 | 结束管理员进程返回 `access_denied` | `elevated=false` 只走代理；改用 `elevated=true` 由主进程结束 |
-| UIA 返回 `access_denied` | 目标是管理员/更高完整性窗口；改用 `transport=rdp` 的坐标点击或键盘输入 |
+| UIA 或键鼠返回 `access_denied` | 目标是管理员/更高完整性窗口；当前键鼠只走中等完整性代理，管理员窗口输入需要提权输入助手 |
 | 提权启动没有返回 PID | 计划任务只负责拉起进程；用 `desktop_list_processes` 查找目标进程 |
-| `transport=rdp` 返回输入失败 | 宿主桌面会话必须处于活动状态（不能被断开或锁屏）；也可以改用 `transport=agent` |
+| 无法读取 `mcp-token.json` | 令牌文件只允许 Administrators/SYSTEM 读写；以管理员身份启动 DesktopTwin，或检查文件 ACL |
 | 终端返回 `timedOut=true` | 命令超过 `timeoutMs`，进程树已被强制结束；可提高超时或缩短命令 |
 | 客户端连不上但地址正确 | 检查客户端是否支持 `type: "http"`；确认没有代理拦截 `127.0.0.1`；确认地址中的令牌没有被截断 |
 | 修改启用状态后工具失效 | DesktopTwin 会同步并可能重启 `SessionAgent`；等待状态恢复为「MCP 已就绪」后重试 |
@@ -262,8 +259,8 @@ RDP 子会话中的 SessionAgent
 - `src/DesktopTwin/Services/McpProtocolHandler.cs`
 - `src/DesktopTwin/Services/McpToolCatalog.cs`
 - `src/DesktopTwin/Services/McpHostController.cs`
+- `src/DesktopTwin/Services/McpTokenStore.cs`
 - `src/DesktopTwin/Services/ChildSessionTerminalRunner.cs`
-- `src/DesktopTwin/Interop/RdpHostInput.cs`
 - `src/DesktopTwin/Interop/RdpWgcCapture.cs`
 - `src/SessionAgent/SessionAgentControlServer.cs`
 - `src/SessionAgent/SessionAgentUia.cs`
