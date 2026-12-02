@@ -209,6 +209,11 @@ internal sealed class McpProtocolHandler
         var autoTransport = string.Equals(transport, "auto", StringComparison.OrdinalIgnoreCase);
         var transportTool = McpHostController.RdpInputTools.Contains(toolName);
         var screenshotTool = McpHostController.ScreenshotTools.Contains(toolName);
+        var screenshotNative = screenshotTool
+                               && string.Equals(
+                                   ReadString(arguments["scale"]),
+                                   "native",
+                                   StringComparison.OrdinalIgnoreCase);
         var elevatableTool = McpHostController.ElevatableTools.Contains(toolName);
         var elevated = ReadBoolean(arguments["elevated"]);
 
@@ -229,8 +234,8 @@ internal sealed class McpProtocolHandler
         if (string.IsNullOrWhiteSpace(pipeName))
         {
             // 分身代理不在线时，auto/rdp 仍可改走主进程的 RDP 输入通道。
-            if (transportTool
-                && (autoTransport || rdpTransport)
+            if (((transportTool && (autoTransport || rdpTransport))
+                 || (screenshotTool && autoTransport && screenshotNative))
                 && _hostController is not null)
             {
                 return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
@@ -267,7 +272,7 @@ internal sealed class McpProtocolHandler
             // 失败通常表现为代理返回错误，这里给调用方一次透明的回退机会。
             if (_hostController is not null
                 && ((transportTool && autoTransport)
-                    || (screenshotTool && autoTransport)))
+                    || (screenshotTool && autoTransport && screenshotNative)))
             {
                 var fallback = await _hostController
                     .ExecuteAsync(toolName, arguments, cancellationToken)
@@ -286,21 +291,6 @@ internal sealed class McpProtocolHandler
                     + (fallback.ErrorMessage ?? "未知原因"));
             }
 
-            // 结束进程时代理可能因完整性级别不足而拒绝；普通模式也允许
-            // 主进程用管理员令牌兜底一次。
-            if (toolName == "desktop_kill_process"
-                && !elevated
-                && _hostController is not null)
-            {
-                var fallback = await _hostController
-                    .ExecuteAsync(toolName, arguments, cancellationToken)
-                    .ConfigureAwait(false);
-                if (fallback.Ok)
-                {
-                    return Result(id, BuildJsonResult(fallback.Payload));
-                }
-            }
-
             return Result(id, ToolError(
                 agentResult.ErrorCode ?? "agent_error",
                 agentResult.ErrorMessage ?? "分身代理执行失败。"));
@@ -314,6 +304,7 @@ internal sealed class McpProtocolHandler
         // 有些程序会让 GDI 截图返回纯黑；auto 模式再试一次 RDP 画面。
         if (screenshotTool
             && autoTransport
+            && screenshotNative
             && _hostController is not null
             && IsLikelyBlankScreenshot(agentResult.Result))
         {

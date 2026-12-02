@@ -9,16 +9,19 @@
 - `desktop_screenshot` 新增 `transport=agent|rdp|auto` 和 `scale=viewport|native`。
 - `rdp` 使用 Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口并裁剪控件区域，
   不截宿主桌面其他窗口。
-- `scale=native` 临时关闭窗口尺寸约束、把控件调整到分身分辨率，捕获后恢复；
-  实测窗口大于屏幕、部分在屏幕外时仍能拿到完整 1:1 画面。
-- 窗口最小化或隐藏时，会临时无激活显示/还原后捕获，结束后恢复原状态。
-- `auto` 在代理截图失败或整图纯黑时回退 RDP 画面。
+- `scale=native` 临时关闭窗口尺寸约束、把控件调整到分身分辨率；实测窗口
+  大于屏幕、部分在屏幕外时仍能拿到完整 1:1 画面。成功后不再主动回滚窗口尺寸。
+- 可见时预热常驻 WGC 会话；窗口被其他窗口遮挡、最小化或隐藏时，`viewport`
+  截图直接复用该会话，不会把窗口拉到前台，也不会改变最小化/隐藏状态。
+- 只有首次截图时窗口已经不可见，或 `scale=native` 必须改尺寸时，才临时
+  无激活显示/还原，结束后恢复可见性状态。
+- `auto` 只有在 `scale=native` 时才会在代理截图失败或整图纯黑时回退 RDP。
 
 ### 新增：管理员进程启动/结束
 
 - `desktop_launch_process` 新增 `elevated`：通过临时计划任务以最高令牌启动。
-- `desktop_kill_process` 新增 `elevated`：可由主进程管理员令牌结束；
-  `elevated=false` 时在代理被拒绝后也会兜底。
+- `desktop_kill_process` 新增 `elevated`：`true` 由主进程管理员令牌结束；
+  `false` 只走分身代理，不再自动回退主进程。
 
 ### 构建
 

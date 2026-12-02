@@ -358,6 +358,7 @@ internal sealed class McpHostController : IMcpHostController
             ["scale"] = native ? "native" : "viewport",
             ["temporarilyShown"] = result.TemporarilyShown,
             ["nativeApplied"] = result.NativeApplied,
+            ["usedCachedFrame"] = result.UsedCachedFrame,
             ["warning"] = result.TemporarilyShown
                 ? string.IsNullOrWhiteSpace(result.Warning)
                     ? "窗口已临时显示后恢复。"

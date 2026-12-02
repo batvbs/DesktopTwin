@@ -10,5 +10,6 @@ internal sealed record RdpScreenshotOutcome(
     int Height,
     bool TemporarilyShown,
     bool NativeApplied,
+    bool UsedCachedFrame,
     string? Warning,
     string? Error);

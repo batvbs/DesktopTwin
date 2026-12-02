@@ -225,12 +225,54 @@ public sealed class McpProtocolHandlerTests
         var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
 
         var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"auto"}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"auto","scale":"native"}}}
             """), CancellationToken.None);
 
         Assert.Equal("desktop_screenshot", bridge.LastOperation);
         Assert.Equal("desktop_screenshot", host.LastToolName);
         Assert.Equal("image", response!["result"]!["content"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task auto视口截图纯黑时不回退rdp()
+    {
+        var black = CreateSolidPng(System.Drawing.Color.Black);
+        var bridge = new RecordingBridge
+        {
+            ResultOverride = JsonSerializer.SerializeToElement(new
+            {
+                data = black,
+                mimeType = "image/png",
+                width = 4,
+                height = 4
+            })
+        };
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"auto","scale":"viewport"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_screenshot", bridge.LastOperation);
+        Assert.Null(host.LastToolName);
+        Assert.Equal("image", response!["result"]!["content"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task 普通结束进程失败时不回退主进程()
+    {
+        var bridge = new RecordingBridge { FailureCode = "access_denied" };
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_kill_process","arguments":{"processId":1234}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_kill_process", bridge.LastOperation);
+        Assert.Null(host.LastToolName);
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
     }
 
     private static string CreateSolidPng(System.Drawing.Color color)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -19,11 +20,12 @@ namespace DesktopTwin.Interop;
 /// 用 Windows.Graphics.Capture 捕获一个顶层窗口的完整 DWM 合成画面。
 ///
 /// 实测行为（Windows 11）：
-/// - 只能捕获顶层窗口，子窗口的 CreateForWindow 返回 E_INVALIDARG；
-/// - 窗口大于屏幕、部分在屏幕外时，仍能拿到完整物理像素表面；
-/// - 最小化时 capture item 会退化成最小化尺寸，且没有帧；
-/// - 隐藏时 CreateForWindow 直接失败。
-/// 因此隐藏/最小化必须由调用方先临时显示/还原。
+/// - 只能直接捕获顶层窗口，子窗口的 CreateForWindow 返回 E_INVALIDARG；
+/// - 窗口大于屏幕、部分在屏幕外、被其他窗口遮挡时，仍能拿到完整物理像素表面；
+/// - 窗口最小化/隐藏后，新建 capture item 不可用；但如果在可见时已经建立
+///   capture session，仍能继续取到帧；
+/// - 因此这里缓存常驻 session：可见时预热，最小化/隐藏时优先复用，避免
+///   为了截图把窗口拉到前台。
 /// </summary>
 internal static class RdpWgcCapture
 {
@@ -33,6 +35,8 @@ internal static class RdpWgcCapture
     private const int DriverTypeWarp = 5;
     private static readonly Guid CaptureItemIid = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     private static readonly object DeviceSync = new();
+    private static readonly object SessionSync = new();
+    private static readonly Dictionary<IntPtr, CaptureSession> Sessions = new();
     private static IDirect3DDevice? _device;
 
     [DllImport("d3d11.dll")]
@@ -70,7 +74,100 @@ internal static class RdpWgcCapture
         byte[]? PngBytes,
         int Width,
         int Height,
+        bool UsedCachedFrame,
         string? Error);
+
+    private sealed class CaptureSession : IDisposable
+    {
+        public Direct3D11CaptureFramePool Pool = null!;
+        public GraphicsCaptureSession Session = null!;
+        public GraphicsCaptureItem Item = null!;
+        public byte[]? LastPng;
+        public int LastWidth;
+        public int LastHeight;
+        public Rectangle? ControlCrop;
+
+        public void Dispose()
+        {
+            Session.Dispose();
+            Pool.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 在窗口可见时预热 capture session。失败只记录，不影响启动。
+    /// </summary>
+    public static void WarmUp(IntPtr topLevelWindow)
+    {
+        if (topLevelWindow == IntPtr.Zero
+            || ChildSessionNativeMethods.IsMinimized(topLevelWindow)
+            || !ChildSessionNativeMethods.IsVisibleWindow(topLevelWindow))
+        {
+            return;
+        }
+
+        try
+        {
+            _ = GetOrCreateSession(topLevelWindow);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("预热 Windows.Graphics.Capture 会话失败。", exception);
+        }
+    }
+
+    public static bool HasSession(IntPtr topLevelWindow)
+    {
+        lock (SessionSync)
+        {
+            return Sessions.ContainsKey(topLevelWindow);
+        }
+    }
+
+    public static void SetControlCrop(IntPtr topLevelWindow, Rectangle crop)
+    {
+        lock (SessionSync)
+        {
+            if (Sessions.TryGetValue(topLevelWindow, out var session))
+            {
+                session.ControlCrop = crop;
+            }
+        }
+    }
+
+    public static Rectangle? GetControlCrop(IntPtr topLevelWindow)
+    {
+        lock (SessionSync)
+        {
+            return Sessions.TryGetValue(topLevelWindow, out var session)
+                ? session.ControlCrop
+                : null;
+        }
+    }
+
+    public static void Reset(IntPtr topLevelWindow)
+    {
+        lock (SessionSync)
+        {
+            if (Sessions.Remove(topLevelWindow, out var session))
+            {
+                session.Dispose();
+            }
+        }
+    }
+
+    public static void ResetAll()
+    {
+        lock (SessionSync)
+        {
+            foreach (var session in Sessions.Values)
+            {
+                session.Dispose();
+            }
+
+            Sessions.Clear();
+        }
+    }
 
     public static async Task<CaptureResult> CaptureAsync(
         IntPtr topLevelWindow,
@@ -79,90 +176,81 @@ internal static class RdpWgcCapture
     {
         if (topLevelWindow == IntPtr.Zero)
         {
-            return new CaptureResult(false, null, 0, 0, "窗口句柄不可用。");
+            return new CaptureResult(false, null, 0, 0, false, "窗口句柄不可用。");
         }
 
         try
         {
-            var device = GetDevice();
-            var item = CreateItem(topLevelWindow);
-            if (item.Size.Width <= 0 || item.Size.Height <= 0)
+            var session = GetOrCreateSession(topLevelWindow);
+            var frame = await WaitForFrameAsync(session, cancellationToken).ConfigureAwait(false);
+            if (frame is null
+                && !ChildSessionNativeMethods.IsMinimized(topLevelWindow)
+                && ChildSessionNativeMethods.IsVisibleWindow(topLevelWindow))
             {
-                return new CaptureResult(
-                    false,
-                    null,
-                    0,
-                    0,
-                    "窗口处于隐藏或最小化状态，没有可捕获的尺寸。");
+                // 预热过早或窗口重建后旧会话可能不再产帧；可见时重建一次。
+                Reset(topLevelWindow);
+                session = GetOrCreateSession(topLevelWindow);
+                frame = await WaitForFrameAsync(session, cancellationToken).ConfigureAwait(false);
             }
 
-            using var framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
-                device,
-                DirectXPixelFormat.B8G8R8A8UIntNormalized,
-                2,
-                item.Size);
-            using var session = framePool.CreateCaptureSession(item);
-            var completion = new TaskCompletionSource<Direct3D11CaptureFrame>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            framePool.FrameArrived += (sender, _) =>
+            byte[] fullPng;
+            int fullWidth;
+            int fullHeight;
+            var usedCached = false;
+            if (frame is not null)
             {
-                var next = sender.TryGetNextFrame();
-                if (next is not null)
+                using (frame)
+                using (var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface))
+                using (var stream = new InMemoryRandomAccessStream())
                 {
-                    completion.TrySetResult(next);
-                }
-            };
-            session.StartCapture();
+                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+                    encoder.SetSoftwareBitmap(bitmap);
+                    await encoder.FlushAsync();
+                    stream.Seek(0);
 
-            Direct3D11CaptureFrame? frame = null;
-            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                timeout.CancelAfter(TimeSpan.FromSeconds(3));
-                var completed = await Task.WhenAny(
-                    completion.Task,
-                    Task.Delay(Timeout.InfiniteTimeSpan, timeout.Token)).ConfigureAwait(false);
-                if (completed == completion.Task)
-                {
-                    frame = await completion.Task.ConfigureAwait(false);
+                    fullPng = new byte[stream.Size];
+                    using (var reader = new DataReader(stream.GetInputStreamAt(0)))
+                    {
+                        await reader.LoadAsync((uint)stream.Size);
+                        reader.ReadBytes(fullPng);
+                    }
+
+                    fullWidth = bitmap.PixelWidth;
+                    fullHeight = bitmap.PixelHeight;
                 }
+
+                session.LastPng = fullPng;
+                session.LastWidth = fullWidth;
+                session.LastHeight = fullHeight;
+            }
+            else
+            {
+                if (session.LastPng is null)
+                {
+                    return new CaptureResult(
+                        false,
+                        null,
+                        0,
+                        0,
+                        false,
+                        "窗口没有产生可捕获的帧；窗口可能已最小化、隐藏或没有渲染。");
+                }
+
+                fullPng = session.LastPng;
+                fullWidth = session.LastWidth;
+                fullHeight = session.LastHeight;
+                usedCached = true;
             }
 
-            if (frame is null)
+            if (crop is not { } region)
             {
-                return new CaptureResult(
-                    false,
-                    null,
-                    0,
-                    0,
-                    "窗口没有产生可捕获的帧；窗口可能已最小化、隐藏或没有渲染。");
+                return new CaptureResult(true, fullPng, fullWidth, fullHeight, usedCached, null);
             }
 
-            using (frame)
-            using (var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface))
-            using (var stream = new InMemoryRandomAccessStream())
-            {
-                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
-                encoder.SetSoftwareBitmap(bitmap);
-                await encoder.FlushAsync();
-                stream.Seek(0);
-
-                var bytes = new byte[stream.Size];
-                using (var reader = new DataReader(stream.GetInputStreamAt(0)))
-                {
-                    await reader.LoadAsync((uint)stream.Size);
-                    reader.ReadBytes(bytes);
-                }
-
-                if (crop is not { } region)
-                {
-                    return new CaptureResult(true, bytes, bitmap.PixelWidth, bitmap.PixelHeight, null);
-                }
-
-                var cropped = CropPng(bytes, region);
-                return cropped is null
-                    ? new CaptureResult(false, null, 0, 0, "裁剪区域超出窗口画面。")
-                    : new CaptureResult(true, cropped, region.Width, region.Height, null);
-            }
+            var cropped = CropPng(fullPng, region);
+            return cropped is null
+                ? new CaptureResult(false, null, 0, 0, usedCached, "裁剪区域超出窗口画面。")
+                : new CaptureResult(true, cropped, region.Width, region.Height, usedCached, null);
         }
         catch (OperationCanceledException)
         {
@@ -171,7 +259,98 @@ internal static class RdpWgcCapture
         catch (Exception exception)
         {
             AppLog.Warn("Windows.Graphics.Capture 截图失败。", exception);
-            return new CaptureResult(false, null, 0, 0, exception.Message);
+            return new CaptureResult(false, null, 0, 0, false, exception.Message);
+        }
+    }
+
+    private static async Task<Direct3D11CaptureFrame?> WaitForFrameAsync(
+        CaptureSession session,
+        CancellationToken cancellationToken)
+    {
+        var immediate = session.Pool.TryGetNextFrame();
+        if (immediate is not null)
+        {
+            return immediate;
+        }
+
+        var completion = new TaskCompletionSource<Direct3D11CaptureFrame>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnFrame(Direct3D11CaptureFramePool sender, object args)
+        {
+            var next = sender.TryGetNextFrame();
+            if (next is not null)
+            {
+                completion.TrySetResult(next);
+            }
+        }
+
+        session.Pool.FrameArrived += OnFrame;
+        try
+        {
+            var completed = await Task.WhenAny(
+                completion.Task,
+                Task.Delay(3000, cancellationToken)).ConfigureAwait(false);
+            return completed == completion.Task
+                ? await completion.Task.ConfigureAwait(false)
+                : null;
+        }
+        finally
+        {
+            session.Pool.FrameArrived -= OnFrame;
+        }
+    }
+
+    private static CaptureSession GetOrCreateSession(IntPtr topLevelWindow)
+    {
+        lock (SessionSync)
+        {
+            if (Sessions.TryGetValue(topLevelWindow, out var existing))
+            {
+                // 窗口尺寸变化后旧 frame pool 的尺寸不再匹配；只在窗口
+                // 可见时重建，最小化/隐藏时继续复用已有会话。
+                if (!ChildSessionNativeMethods.IsMinimized(topLevelWindow)
+                    && ChildSessionNativeMethods.IsVisibleWindow(topLevelWindow)
+                    && ChildSessionNativeMethods.TryGetWindowRect(
+                        topLevelWindow,
+                        out _,
+                        out _,
+                        out var width,
+                        out var height)
+                    && (Math.Abs(existing.Item.Size.Width - width) > 2
+                        || Math.Abs(existing.Item.Size.Height - height) > 2))
+                {
+                    existing.Dispose();
+                    Sessions.Remove(topLevelWindow);
+                }
+                else
+                {
+                    return existing;
+                }
+            }
+
+            var device = GetDevice();
+            var item = CreateItem(topLevelWindow);
+            if (item.Size.Width <= 0 || item.Size.Height <= 0)
+            {
+                throw new InvalidOperationException(
+                    "窗口处于隐藏或最小化状态，没有可捕获的尺寸。");
+            }
+
+            var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(
+                device,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                2,
+                item.Size);
+            var capture = pool.CreateCaptureSession(item);
+            capture.StartCapture();
+            var session = new CaptureSession
+            {
+                Pool = pool,
+                Session = capture,
+                Item = item
+            };
+            Sessions[topLevelWindow] = session;
+            return session;
         }
     }
 

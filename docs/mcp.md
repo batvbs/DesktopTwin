@@ -92,19 +92,21 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | --- | --- |
 | `agent`（默认） | 分身端 GDI 截图，速度最快 |
 | `rdp` | Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口，再裁剪控件区域 |
-| `auto` | 先代理；失败或整图纯黑时回退 RDP |
+| `auto` | 先代理；只有 `scale=native` 时，失败或整图纯黑才回退 RDP |
 
 `scale`（仅 `rdp` 有效）：
 
 | 值 | 行为 |
 | --- | --- |
 | `viewport`（默认） | 截当前可见画面，不改变窗口 |
-| `native` | 临时把控件调整到分身分辨率，返回 1:1 画面，捕获后恢复窗口 |
+| `native` | 临时把控件调整到分身分辨率，返回 1:1 画面；成功后不主动回滚窗口尺寸 |
 
 `rdp` 截图只截 RDP 控件区域，不包含宿主桌面其他窗口。实测：
 
 - 窗口大于屏幕、部分在屏幕外时，WGC 仍能拿到完整顶层窗口表面，`native` 可以得到完整 1:1 画面；
-- 窗口最小化或隐藏时，会临时无激活显示/还原，捕获完成后恢复原状态；
+- 登录成功后会预热一个常驻 WGC 会话；窗口被其他窗口遮挡、最小化或隐藏时，`viewport` 截图复用该会话，**不会把窗口拉到前台**，也不会改变最小化/隐藏状态；
+- `native` 需要重新建立 1:1 尺寸，窗口最小化/隐藏时会临时无激活显示/还原，结束后恢复可见性状态；可见但被遮挡时不需要拉到前台；
+- 如果第一次截图时窗口已经不可见且没有预热会话，仍需要临时显示一次；
 - Windows.Graphics.Capture 不能直接捕获子窗口，所以实现捕获的是主窗口再裁剪；
 - 受 `WDA_EXCLUDEFROMCAPTURE`/DRM 保护的表面仍可能黑屏，这是系统级限制，不是截图通道能绕过的。
 
@@ -176,7 +178,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 `elevated=true`：
 
 - 启动：主进程通过临时计划任务在分身会话里以最高令牌运行目标程序；提权启动不返回 PID，随后用 `desktop_list_processes` 查找。
-- 结束：直接由主进程管理员令牌结束；`elevated=false` 时如果代理因权限被拒绝，也会自动用主进程兜底。
+- 结束：`elevated=true` 直接由主进程管理员令牌结束；`elevated=false` 只走分身代理，代理被拒绝时不会自动回退主进程。
 - 仍然拒绝结束 `DesktopTwin.Agent.exe` 自身和宿主进程。
 
 ### 剪贴板
@@ -244,7 +246,8 @@ RDP 子会话中的 SessionAgent
 | 工具返回截图或输入失败 | 确认分身没有锁屏、不是 UAC 安全桌面，且目标窗口没有以更高完整性级别阻止注入 |
 | 代理截图是黑屏/空白 | 使用 `desktop_screenshot` 的 `transport:"rdp"`；需要原始像素时加 `scale:"native"` |
 | `scale:"native"` 返回 `nativeApplied=false` | 窗口无法调整到分身分辨率；结果仍是当前视口，检查日志或改用 `viewport` |
-| 截图时窗口被隐藏/最小化 | `transport:rdp` 会临时恢复窗口；如果系统不允许显示，会返回明确错误 |
+| 遮挡/最小化/隐藏时不想窗口跳到前台 | 使用 `transport:"rdp", scale:"viewport"`；会复用常驻 WGC 会话，不改变窗口层级和可见性 |
+| 结束管理员进程返回 `access_denied` | `elevated=false` 只走代理；改用 `elevated=true` 由主进程结束 |
 | UIA 返回 `access_denied` | 目标是管理员/更高完整性窗口；改用 `transport=rdp` 的坐标点击或键盘输入 |
 | 提权启动没有返回 PID | 计划任务只负责拉起进程；用 `desktop_list_processes` 查找目标进程 |
 | `transport=rdp` 返回输入失败 | 宿主桌面会话必须处于活动状态（不能被断开或锁屏）；也可以改用 `transport=agent` |

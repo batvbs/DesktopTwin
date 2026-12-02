@@ -612,6 +612,7 @@ public sealed class ChildSessionService : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         _connectionAttemptGeneration++;
         _controlRecreatedForAttempt = false;
+        RdpWgcCapture.ResetAll();
         RefreshState();
         if (ConnectedState == 1)
         {
@@ -1800,7 +1801,6 @@ public sealed class ChildSessionService : IDisposable
         }
 
         var savedState = window.WindowState;
-        var savedVisible = window.IsVisible;
         var savedLeft = window.Left;
         var savedTop = window.Top;
         var savedWidth = window.Width;
@@ -1816,36 +1816,48 @@ public sealed class ChildSessionService : IDisposable
 
         var wasMinimized = savedState == WindowState.Minimized
                            || ChildSessionNativeMethods.IsMinimized(hwnd);
-        var wasHidden = !savedVisible
-                        || !ChildSessionNativeMethods.IsVisibleWindow(hwnd);
-        var temporarilyShown = wasMinimized || wasHidden;
+        // 以 Win32 可见性为准：WPF 的 IsVisible 在外部 ShowWindow 后
+        // 可能仍为 false，但 HWND 已经可见且可以被 WGC 捕获。
+        var wasHidden = !ChildSessionNativeMethods.IsVisibleWindow(hwnd);
+        var hasCaptureSession = RdpWgcCapture.HasSession(hwnd);
+        var cachedControlCrop = RdpWgcCapture.GetControlCrop(hwnd);
+        // 已建立的 WGC 会话在窗口最小化/隐藏后仍能继续取帧，viewport
+        // 捕获无需把窗口拉到前台；native 需要改尺寸，仍要临时显示。
+        var canCaptureWhileHidden = (wasMinimized || wasHidden)
+                                    && hasCaptureSession
+                                    && cachedControlCrop is not null
+                                    && !native;
+        var temporarilyShown = (wasMinimized || wasHidden) && !canCaptureWhileHidden;
         var nativeApplied = false;
         string? warning = null;
 
         try
         {
-            if (wasMinimized)
+            if (!canCaptureWhileHidden)
             {
-                window.WindowState = WindowState.Normal;
-            }
-
-            if (wasHidden)
-            {
-                // 窗口可能被 Win32 ShowWindow(SW_HIDE) 隐藏，而 WPF 仍认为
-                // IsVisible=true。先 Hide 再 Show，强制 WPF 重新显示。
-                window.Hide();
-                window.Show();
-                window.WindowState = WindowState.Normal;
-            }
-
-            if (temporarilyShown || wasMinimized)
-            {
-                _ = ChildSessionNativeMethods.ForceShowWindowForCapture(hwnd);
-                await Task.Delay(500, cancellationToken).ConfigureAwait(true);
-                if (!ChildSessionNativeMethods.IsVisibleWindow(hwnd)
-                    || ChildSessionNativeMethods.IsMinimized(hwnd))
+                if (wasMinimized)
                 {
-                    return ScreenshotFailure("窗口处于隐藏或最小化状态，且无法临时恢复。");
+                    window.WindowState = WindowState.Normal;
+                }
+
+                if (wasHidden)
+                {
+                    // 窗口可能被 Win32 ShowWindow(SW_HIDE) 隐藏，而 WPF 仍认为
+                    // IsVisible=true。先 Hide 再 Show，强制 WPF 重新显示。
+                    window.Hide();
+                    window.Show();
+                    window.WindowState = WindowState.Normal;
+                }
+
+                if (temporarilyShown || wasMinimized)
+                {
+                    _ = ChildSessionNativeMethods.ForceShowWindowForCapture(hwnd);
+                    await Task.Delay(500, cancellationToken).ConfigureAwait(true);
+                    if (!ChildSessionNativeMethods.IsVisibleWindow(hwnd)
+                        || ChildSessionNativeMethods.IsMinimized(hwnd))
+                    {
+                        return ScreenshotFailure("窗口处于隐藏或最小化状态，且无法临时恢复。");
+                    }
                 }
             }
 
@@ -1871,30 +1883,35 @@ public sealed class ChildSessionService : IDisposable
             window.UpdateLayout();
             await Dispatcher.Yield(DispatcherPriority.Render);
 
-            if (!ChildSessionNativeMethods.TryGetWindowRect(
-                    hwnd,
-                    out var windowLeft,
-                    out var windowTop,
-                    out _,
-                    out _)
-                || !ChildSessionNativeMethods.TryGetClientRect(hwnd, out var clientWidth, out var clientHeight)
-                || !ChildSessionNativeMethods.TryGetClientOrigin(hwnd, out var clientLeft, out var clientTop))
+            DrawingRectangle controlCrop;
+            if (canCaptureWhileHidden)
             {
-                return ScreenshotFailure("无法读取窗口或 RDP 控件的位置。");
+                if (cachedControlCrop is not { } hiddenCrop)
+                {
+                    return ScreenshotFailure("窗口最小化/隐藏，且没有缓存的 RDP 控件区域。");
+                }
+
+                controlCrop = hiddenCrop;
+            }
+            else
+            {
+                if (!TryGetRdpControlCrop(host, hwnd, out controlCrop))
+                {
+                    return ScreenshotFailure("无法读取窗口或 RDP 控件的位置。");
+                }
+
+                RdpWgcCapture.SetControlCrop(hwnd, controlCrop);
             }
 
-            var hostOrigin = host.PointToScreen(System.Drawing.Point.Empty);
-            var hostLeft = hostOrigin.X;
-            var hostTop = hostOrigin.Y;
-            var hostWidth = host.Width;
-            var hostHeight = host.Height;
+            var hostWidth = controlCrop.Width;
+            var hostHeight = controlCrop.Height;
             if (hostWidth <= 0 || hostHeight <= 0)
             {
                 return ScreenshotFailure("RDP 控件没有可捕获的尺寸。");
             }
 
-            var cropX = hostLeft - windowLeft;
-            var cropY = hostTop - windowTop;
+            var cropX = controlCrop.X;
+            var cropY = controlCrop.Y;
 
             // 区域坐标是分身桌面坐标；缩放到 RDP 控件当前的实际像素。
             var scaledLeft = (int)((long)regionLeft * hostWidth / desktopSize.Width);
@@ -1913,12 +1930,25 @@ public sealed class ChildSessionService : IDisposable
                 cropY + scaledTop,
                 scaledWidth,
                 scaledHeight);
+            if (native && nativeApplied)
+            {
+                // 窗口尺寸已变化，旧 frame pool 的尺寸不再匹配。
+                RdpWgcCapture.Reset(hwnd);
+            }
+
             var capture = await RdpWgcCapture
                 .CaptureAsync(hwnd, crop, cancellationToken)
                 .ConfigureAwait(true);
             if (!capture.Success)
             {
                 return ScreenshotFailure(capture.Error ?? "Windows.Graphics.Capture 没有返回画面。");
+            }
+
+            if (capture.UsedCachedFrame)
+            {
+                warning = string.IsNullOrWhiteSpace(warning)
+                    ? "窗口当前没有新帧，返回最后一帧画面。"
+                    : warning + " 窗口当前没有新帧，返回最后一帧画面。";
             }
 
             return new RdpScreenshotOutcome(
@@ -1928,14 +1958,17 @@ public sealed class ChildSessionService : IDisposable
                 capture.Height,
                 temporarilyShown,
                 nativeApplied,
+                capture.UsedCachedFrame,
                 warning,
                 null);
         }
         finally
         {
-            // 先恢复窗口尺寸，再恢复 MaxWidth/MaxHeight，否则有限的最大值
-            // 会在恢复尺寸前把大窗口夹回去。
-            if (native && savedWindowWidth > 0 && savedWindowHeight > 0)
+            // native 成功调整到 1:1 后保留新窗口尺寸，不回滚，避免用户看到
+            // 一次“放大再缩回”的闪烁。只有调整失败时才恢复原尺寸/位置。
+            if ((!native || !nativeApplied)
+                && savedWindowWidth > 0
+                && savedWindowHeight > 0)
             {
                 _ = ChildSessionNativeMethods.TrySetWindowRect(
                     hwnd,
@@ -1943,18 +1976,19 @@ public sealed class ChildSessionService : IDisposable
                     savedWindowTop,
                     savedWindowWidth,
                     savedWindowHeight);
+                if (!wasHidden)
+                {
+                    window.Left = savedLeft;
+                    window.Top = savedTop;
+                    window.Width = savedWidth;
+                    window.Height = savedHeight;
+                }
             }
 
             window.MaxWidth = savedMaxWidth;
             window.MaxHeight = savedMaxHeight;
-            if (!wasHidden)
-            {
-                window.Left = savedLeft;
-                window.Top = savedTop;
-                window.Width = savedWidth;
-                window.Height = savedHeight;
-            }
 
+            // 只恢复“可见性”，不恢复尺寸/位置；隐藏和最小化是用户预期状态。
             if (wasHidden)
             {
                 window.Hide();
@@ -1963,7 +1997,7 @@ public sealed class ChildSessionService : IDisposable
             {
                 window.WindowState = WindowState.Minimized;
             }
-            else if (savedState != WindowState.Normal)
+            else if (!nativeApplied && savedState != WindowState.Normal)
             {
                 window.WindowState = savedState;
             }
@@ -2035,8 +2069,35 @@ public sealed class ChildSessionService : IDisposable
                && Math.Abs(host.Height - desktopSize.Height) <= 2;
     }
 
+    private static bool TryGetRdpControlCrop(
+        RdpActiveXHost host,
+        IntPtr hwnd,
+        out DrawingRectangle crop)
+    {
+        crop = default;
+        if (!ChildSessionNativeMethods.TryGetWindowRect(
+                hwnd,
+                out var windowLeft,
+                out var windowTop,
+                out _,
+                out _)
+            || host.Width <= 0
+            || host.Height <= 0)
+        {
+            return false;
+        }
+
+        var hostOrigin = host.PointToScreen(System.Drawing.Point.Empty);
+        crop = new DrawingRectangle(
+            hostOrigin.X - windowLeft,
+            hostOrigin.Y - windowTop,
+            host.Width,
+            host.Height);
+        return true;
+    }
+
     private static RdpScreenshotOutcome ScreenshotFailure(string error) =>
-        new(false, null, 0, 0, false, false, null, error);
+        new(false, null, 0, 0, false, false, false, null, error);
 
     private async Task<RdpInputOutcome> RunRdpInputAsync(
         Func<RdpActiveXHost, bool> action,
@@ -2765,6 +2826,7 @@ public sealed class ChildSessionService : IDisposable
         _disposed = true;
         _startGeneration++;
         Volatile.Write(ref _sessionEstablished, 0);
+        RdpWgcCapture.ResetAll();
         _operations.Dispose();
         _statusTimer.Stop();
         _statusTimer.Tick -= OnStatusTimerTick;
@@ -3883,6 +3945,21 @@ public sealed class ChildSessionService : IDisposable
 
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
+
+        // 可见时预热 WGC，后续窗口被遮挡、最小化或隐藏时可以直接复用
+        // 常驻会话取帧，不必为了截图把窗口拉到前台。
+        if (_desktopWindow is { } captureWindow)
+        {
+            var captureHandle = new WindowInteropHelper(captureWindow).Handle;
+            if (captureHandle != IntPtr.Zero)
+            {
+                RdpWgcCapture.WarmUp(captureHandle);
+                if (TryGetRdpControlCrop(captureWindow.RdpHost, captureHandle, out var crop))
+                {
+                    RdpWgcCapture.SetControlCrop(captureHandle, crop);
+                }
+            }
+        }
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         if (completedSettingChanges != RdpSettingChange.None)
