@@ -159,6 +159,33 @@ internal static class ChildSessionNativeMethods
         uint attachToThread,
         [MarshalAs(UnmanagedType.Bool)] bool attach);
 
+    [DllImport("user32.dll", EntryPoint = "GetWindowRect", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRectNative(IntPtr window, out NativeRect rect);
+
+    [DllImport("user32.dll", EntryPoint = "IsIconic")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconicNative(IntPtr window);
+
+    [DllImport("user32.dll", EntryPoint = "IsWindowVisible")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisibleNative(IntPtr window);
+
+    [DllImport("user32.dll", EntryPoint = "ShowWindow")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindowNative(IntPtr window, int command);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowPos", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPosNative(
+        IntPtr window,
+        IntPtr insertAfter,
+        int x,
+        int y,
+        int width,
+        int height,
+        uint flags);
+
     internal static IntPtr GetForegroundWindow() => GetForegroundWindowNative();
 
     internal static void EnableChildSessions()
@@ -793,6 +820,141 @@ internal static class ChildSessionNativeMethods
                 _ = AttachThreadInput(currentThread, foregroundThread, false);
             }
         }
+    }
+
+    internal static bool IsMinimized(IntPtr window) =>
+        window != IntPtr.Zero && IsIconicNative(window);
+
+    internal static bool IsVisibleWindow(IntPtr window) =>
+        window != IntPtr.Zero && IsWindowVisibleNative(window);
+
+    internal static void ShowWindowForCapture(IntPtr window) =>
+        _ = ShowWindowNative(window, 4); // SW_SHOWNOACTIVATE
+
+    internal static bool ForceShowWindowForCapture(IntPtr window)
+    {
+        if (window == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        if (IsIconicNative(window))
+        {
+            // SW_RESTORE 会激活窗口；随后用 SetWindowPos 去掉激活意图。
+            _ = ShowWindowNative(window, 9);
+        }
+
+        if (IsWindowVisibleNative(window) && !IsIconicNative(window))
+        {
+            return true;
+        }
+
+        _ = ShowWindowNative(window, 4); // SW_SHOWNOACTIVATE
+        if (IsWindowVisibleNative(window))
+        {
+            return true;
+        }
+
+        if (!GetWindowRectNative(window, out var rect))
+        {
+            return false;
+        }
+
+        const uint swpNoZOrder = 0x0004;
+        const uint swpNoActivate = 0x0010;
+        const uint swpShowWindow = 0x0040;
+        return SetWindowPosNative(
+            window,
+            IntPtr.Zero,
+            rect.Left,
+            rect.Top,
+            rect.Right - rect.Left,
+            rect.Bottom - rect.Top,
+            swpNoZOrder | swpNoActivate | swpShowWindow)
+               && IsWindowVisibleNative(window);
+    }
+
+    internal static void HideWindowForCapture(IntPtr window) =>
+        _ = ShowWindowNative(window, 0); // SW_HIDE
+
+    internal static bool TryGetWindowRect(
+        IntPtr window,
+        out int left,
+        out int top,
+        out int width,
+        out int height)
+    {
+        left = 0;
+        top = 0;
+        width = 0;
+        height = 0;
+        if (window == IntPtr.Zero || !GetWindowRectNative(window, out var rect))
+        {
+            return false;
+        }
+
+        left = rect.Left;
+        top = rect.Top;
+        width = rect.Right - rect.Left;
+        height = rect.Bottom - rect.Top;
+        return width > 0 && height > 0;
+    }
+
+    internal static bool TryGetClientRect(
+        IntPtr window,
+        out int width,
+        out int height)
+    {
+        width = 0;
+        height = 0;
+        if (window == IntPtr.Zero || !GetClientRectNative(window, out var rect))
+        {
+            return false;
+        }
+
+        width = rect.Right - rect.Left;
+        height = rect.Bottom - rect.Top;
+        return width > 0 && height > 0;
+    }
+
+    internal static bool TryGetClientOrigin(IntPtr window, out int left, out int top)
+    {
+        left = 0;
+        top = 0;
+        if (window == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var point = new NativePoint { X = 0, Y = 0 };
+        if (!ClientToScreenNative(window, ref point))
+        {
+            return false;
+        }
+
+        left = point.X;
+        top = point.Y;
+        return true;
+    }
+
+    internal static bool TrySetWindowRect(
+        IntPtr window,
+        int x,
+        int y,
+        int width,
+        int height)
+    {
+        const uint swpNoZOrder = 0x0004;
+        const uint swpNoActivate = 0x0010;
+        return window != IntPtr.Zero
+               && SetWindowPosNative(
+                   window,
+                   IntPtr.Zero,
+                   x,
+                   y,
+                   width,
+                   height,
+                   swpNoZOrder | swpNoActivate);
     }
 
     internal static bool TryFocusRdpInputWindow(IntPtr rdpHostWindow)

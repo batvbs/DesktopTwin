@@ -172,6 +172,118 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task rdp截图由主进程处理并返回图片内容()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Success(new JsonObject
+            {
+                ["data"] = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                ["mimeType"] = "image/png",
+                ["width"] = 1,
+                ["height"] = 1
+            })
+        };
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"rdp","scale":"native"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_screenshot", host.LastToolName);
+        Assert.Null(bridge.LastOperation);
+        Assert.Equal("image", response!["result"]!["content"]![0]!["type"]!.GetValue<string>());
+        Assert.False(response["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task auto截图在代理返回纯黑时回退rdp()
+    {
+        var black = CreateSolidPng(System.Drawing.Color.Black);
+        var red = CreateSolidPng(System.Drawing.Color.Red);
+        var bridge = new RecordingBridge
+        {
+            ResultOverride = JsonSerializer.SerializeToElement(new
+            {
+                data = black,
+                mimeType = "image/png",
+                width = 4,
+                height = 4
+            })
+        };
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Success(new JsonObject
+            {
+                ["data"] = red,
+                ["mimeType"] = "image/png",
+                ["width"] = 4,
+                ["height"] = 4
+            })
+        };
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"auto"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_screenshot", bridge.LastOperation);
+        Assert.Equal("desktop_screenshot", host.LastToolName);
+        Assert.Equal("image", response!["result"]!["content"]![0]!["type"]!.GetValue<string>());
+    }
+
+    private static string CreateSolidPng(System.Drawing.Color color)
+    {
+        using var bitmap = new System.Drawing.Bitmap(4, 4);
+        using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+        {
+            graphics.Clear(color);
+        }
+
+        using var stream = new MemoryStream();
+        bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+        return Convert.ToBase64String(stream.ToArray());
+    }
+
+    [Fact]
+    public async Task 提权启动和结束时走主进程()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var launch = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_launch_process","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","elevated":true}}}
+            """), CancellationToken.None);
+        Assert.Equal("desktop_launch_process", host.LastToolName);
+        Assert.Null(bridge.LastOperation);
+
+        host.Result = McpHostResult.Success(new JsonObject { ["terminated"] = true });
+        var kill = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_kill_process","arguments":{"processId":1234,"elevated":true}}}
+            """), CancellationToken.None);
+        Assert.Equal("desktop_kill_process", host.LastToolName);
+        Assert.False(launch!["result"]!["isError"]!.GetValue<bool>());
+        Assert.False(kill!["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task 普通启动仍走分身代理()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_launch_process","arguments":{"target":"C:\\Windows\\System32\\notepad.exe"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_launch_process", bridge.LastOperation);
+        Assert.Null(host.LastToolName);
+    }
+
+    [Fact]
     public async Task 会话分辨率参数在分发前校验边界()
     {
         var host = new RecordingHostController();
@@ -509,7 +621,9 @@ public sealed class McpProtocolHandlerTests
 
         public bool Handles(string toolName) =>
             toolName.StartsWith("desktop_session_", StringComparison.Ordinal)
-            || McpHostController.RdpInputTools.Contains(toolName);
+            || McpHostController.RdpInputTools.Contains(toolName)
+            || McpHostController.ScreenshotTools.Contains(toolName)
+            || McpHostController.ElevatableTools.Contains(toolName);
 
         public Task<McpHostResult> ExecuteAsync(
             string toolName,
@@ -532,6 +646,8 @@ public sealed class McpProtocolHandlerTests
 
         public string? FailureCode { get; set; }
 
+        public JsonElement? ResultOverride { get; set; }
+
         public Task<McpAgentResult> ExecuteAsync(
             string pipeName,
             string operation,
@@ -541,6 +657,11 @@ public sealed class McpProtocolHandlerTests
             LastPipeName = pipeName;
             LastOperation = operation;
             LastArguments = arguments.Clone();
+            if (ResultOverride is { } result)
+            {
+                return Task.FromResult(McpAgentResult.Success(result));
+            }
+
             return Task.FromResult(FailureCode is { } code
                 ? McpAgentResult.Failure(code, "代理路径失败。")
                 : McpAgentResult.Success(JsonSerializer.SerializeToElement(new { ok = true })));

@@ -2,6 +2,28 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.1] - 2026-12-02
+
+### 新增：截图 RDP 通道
+
+- `desktop_screenshot` 新增 `transport=agent|rdp|auto` 和 `scale=viewport|native`。
+- `rdp` 使用 Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口并裁剪控件区域，
+  不截宿主桌面其他窗口。
+- `scale=native` 临时关闭窗口尺寸约束、把控件调整到分身分辨率，捕获后恢复；
+  实测窗口大于屏幕、部分在屏幕外时仍能拿到完整 1:1 画面。
+- 窗口最小化或隐藏时，会临时无激活显示/还原后捕获，结束后恢复原状态。
+- `auto` 在代理截图失败或整图纯黑时回退 RDP 画面。
+
+### 新增：管理员进程启动/结束
+
+- `desktop_launch_process` 新增 `elevated`：通过临时计划任务以最高令牌启动。
+- `desktop_kill_process` 新增 `elevated`：可由主进程管理员令牌结束；
+  `elevated=false` 时在代理被拒绝后也会兜底。
+
+### 构建
+
+- 目标框架升级为 `net10.0-windows10.0.19041.0`，以使用 Windows.Graphics.Capture。
+
 ## [0.4.0] - 2026-12-02
 
 本版集中在 MCP 分身控制能力，工具从 17 个扩展到 32 个。

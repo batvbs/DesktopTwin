@@ -94,9 +94,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_screenshot",
-                "Capture the child desktop as PNG. Optional coordinates capture a region. Coordinates are child-desktop screen coordinates.",
+                "Capture the child desktop as PNG. Optional coordinates capture a region. Coordinates are child-desktop screen coordinates. transport=rdp captures the RDP client window through Windows.Graphics.Capture, which can bypass in-session screen-capture blocking; scale=native temporarily resizes the window to the child resolution for a 1:1 image.",
                 """
-                {"type":"object","properties":{"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"additionalProperties":false}
+                {"type":"object","properties":{"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"},"scale":{"type":"string","enum":["viewport","native"],"default":"viewport"}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_move",
@@ -166,15 +166,15 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_launch_process",
-                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened.",
+                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task.",
                 """
-                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"}},"required":["target"],"additionalProperties":false}
+                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false}},"required":["target"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_kill_process",
-                "Terminate a process by process id. Only processes in the child session may be terminated.",
+                "Terminate a process by process id. Only processes in the child session may be terminated. elevated=true terminates it with the host administrator token; elevated=false falls back to that token when the agent is denied.",
                 """
-                {"type":"object","properties":{"processId":{"type":"integer","minimum":1}},"required":["processId"],"additionalProperties":false}
+                {"type":"object","properties":{"processId":{"type":"integer","minimum":1},"elevated":{"type":"boolean","default":false}},"required":["processId"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_uia_tree",

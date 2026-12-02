@@ -87,6 +87,19 @@ internal sealed class McpHostController : IMcpHostController
         "desktop_keyboard_hotkey"
     };
 
+    /// <summary>支持 <c>transport=rdp</c> 的截图工具。</summary>
+    public static readonly HashSet<string> ScreenshotTools = new(StringComparer.Ordinal)
+    {
+        "desktop_screenshot"
+    };
+
+    /// <summary>支持 <c>elevated=true</c> 的进程工具。</summary>
+    public static readonly HashSet<string> ElevatableTools = new(StringComparer.Ordinal)
+    {
+        "desktop_launch_process",
+        "desktop_kill_process"
+    };
+
     private readonly ChildSessionService _session;
     private readonly Func<CancellationToken, Task<bool>> _startSession;
     private readonly Func<CancellationToken, Task> _logoffSession;
@@ -105,7 +118,10 @@ internal sealed class McpHostController : IMcpHostController
     }
 
     public bool Handles(string toolName) =>
-        SessionTools.Contains(toolName) || RdpInputTools.Contains(toolName);
+        SessionTools.Contains(toolName)
+        || RdpInputTools.Contains(toolName)
+        || ScreenshotTools.Contains(toolName)
+        || ElevatableTools.Contains(toolName);
 
     public async Task<McpHostResult> ExecuteAsync(
         string toolName,
@@ -125,6 +141,9 @@ internal sealed class McpHostController : IMcpHostController
                 "desktop_session_set_resolution" => await SetResolutionAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_session_set_input_mode" => await SetInputModeAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_terminal_exec" => await TerminalExecAsync(arguments, cancellationToken).ConfigureAwait(false),
+                "desktop_screenshot" => await RdpScreenshotAsync(arguments, cancellationToken).ConfigureAwait(false),
+                "desktop_launch_process" => await ElevatedLaunchAsync(arguments, cancellationToken).ConfigureAwait(false),
+                "desktop_kill_process" => await ElevatedKillAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_mouse_move" => await RdpMouseMoveAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_mouse_click" => await RdpMouseClickAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_mouse_drag" => await RdpMouseDragAsync(arguments, cancellationToken).ConfigureAwait(false),
@@ -293,6 +312,205 @@ internal sealed class McpHostController : IMcpHostController
         var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
         return McpHostResult.Success(status);
     }
+
+    private async Task<McpHostResult> RdpScreenshotAsync(
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        var left = ReadOptionalInt(arguments, "left");
+        var top = ReadOptionalInt(arguments, "top");
+        var width = ReadOptionalInt(arguments, "width");
+        var height = ReadOptionalInt(arguments, "height");
+        var scale = ReadString(arguments, "scale") ?? "viewport";
+        bool native;
+        if (string.Equals(scale, "native", StringComparison.OrdinalIgnoreCase))
+        {
+            native = true;
+        }
+        else if (string.Equals(scale, "viewport", StringComparison.OrdinalIgnoreCase))
+        {
+            native = false;
+        }
+        else
+        {
+            return McpHostResult.Failure(
+                "invalid_arguments",
+                "参数 scale 必须是 viewport 或 native。");
+        }
+
+        var result = await _session
+            .CaptureRdpScreenshotAsync(left, top, width, height, native, cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Success || result.PngBytes is null)
+        {
+            return McpHostResult.Failure(
+                "screenshot_failed",
+                result.Error ?? "RDP 画面捕获失败。");
+        }
+
+        return McpHostResult.Success(new JsonObject
+        {
+            ["data"] = Convert.ToBase64String(result.PngBytes),
+            ["mimeType"] = "image/png",
+            ["width"] = result.Width,
+            ["height"] = result.Height,
+            ["transport"] = "rdp",
+            ["scale"] = native ? "native" : "viewport",
+            ["temporarilyShown"] = result.TemporarilyShown,
+            ["nativeApplied"] = result.NativeApplied,
+            ["warning"] = result.TemporarilyShown
+                ? string.IsNullOrWhiteSpace(result.Warning)
+                    ? "窗口已临时显示后恢复。"
+                    : result.Warning + " 窗口已临时显示后恢复。"
+                : result.Warning
+        });
+    }
+
+    private async Task<McpHostResult> ElevatedLaunchAsync(
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        var target = ReadString(arguments, "target");
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return McpHostResult.Failure("invalid_arguments", "缺少参数 target。");
+        }
+
+        var launchArguments = ReadString(arguments, "arguments") ?? string.Empty;
+        var workingDirectory = ReadString(arguments, "workingDirectory");
+        var childSessionId = await OnUiAsync(
+            () =>
+            {
+                _session.RefreshState();
+                return _session.ChildSessionId;
+            },
+            cancellationToken).ConfigureAwait(false);
+        if (childSessionId is null)
+        {
+            return McpHostResult.Failure(
+                "no_session",
+                "当前没有已登录的分身会话。请先调用 desktop_session_start。");
+        }
+
+        try
+        {
+            await ChildSessionProcessLauncher
+                .LaunchAsync(
+                    childSessionId.Value,
+                    target,
+                    launchArguments,
+                    runAsAdministrator: true,
+                    workingDirectory)
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("MCP 提权启动程序失败。", exception);
+            return McpHostResult.Failure("launch_failed", exception.Message);
+        }
+
+        return McpHostResult.Success(new JsonObject
+        {
+            ["started"] = true,
+            ["elevated"] = true,
+            ["target"] = target,
+            ["workingDirectory"] = workingDirectory
+        });
+    }
+
+    private async Task<McpHostResult> ElevatedKillAsync(
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        if (!TryReadInt(arguments, "processId", out var processId) || processId <= 0)
+        {
+            return McpHostResult.Failure("invalid_arguments", "参数 processId 必须是正整数。");
+        }
+
+        var childSessionId = await OnUiAsync(
+            () =>
+            {
+                _session.RefreshState();
+                return _session.ChildSessionId;
+            },
+            cancellationToken).ConfigureAwait(false);
+        if (childSessionId is null)
+        {
+            return McpHostResult.Failure(
+                "no_session",
+                "当前没有已登录的分身会话，无法确认目标进程属于分身。");
+        }
+
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(processId);
+            if (process.SessionId != childSessionId.Value)
+            {
+                return McpHostResult.Failure(
+                    "invalid_process",
+                    "目标进程不属于当前分身会话。");
+            }
+
+            if (process.Id == Environment.ProcessId
+                || string.Equals(
+                    process.ProcessName,
+                    "DesktopTwin.Agent",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return McpHostResult.Failure(
+                    "protected_process",
+                    "拒绝结束 DesktopTwin 自身或分身控制代理。");
+            }
+
+            process.Kill(entireProcessTree: false);
+            using var exitTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            exitTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                await process.WaitForExitAsync(exitTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // 已发出结束请求；进程可能正在退出。
+            }
+
+            return McpHostResult.Success(new JsonObject
+            {
+                ["processId"] = processId,
+                ["terminated"] = true,
+                ["elevated"] = true,
+                ["via"] = "host"
+            });
+        }
+        catch (ArgumentException)
+        {
+            return McpHostResult.Success(new JsonObject
+            {
+                ["processId"] = processId,
+                ["terminated"] = true,
+                ["elevated"] = true,
+                ["via"] = "host",
+                ["note"] = "进程已经退出。"
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("MCP 主进程结束进程失败。", exception);
+            return McpHostResult.Failure("kill_failed", exception.Message);
+        }
+    }
+
+    private static int? ReadOptionalInt(JsonObject arguments, string name) =>
+        TryReadInt(arguments, name, out var value) ? value : null;
 
     private async Task<McpHostResult> TerminalExecAsync(
         JsonObject arguments,

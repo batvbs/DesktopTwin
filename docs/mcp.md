@@ -82,9 +82,31 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_get_info` | 获取分身桌面尺寸、虚拟屏幕边界、光标位置、DPI 和会话 ID | 无 |
-| `desktop_screenshot` | 截取整个分身桌面或指定区域，返回 PNG | `left`、`top`、`width`、`height`，均为可选 |
+| `desktop_screenshot` | 截取整个分身桌面或指定区域，返回 PNG | `left`、`top`、`width`、`height`；可选 `transport`、`scale` |
 
-`desktop_screenshot` 的 MCP 结果是 `image` 内容（`image/png`），同时附带宽高文字说明。单次截图最多 4000 万像素，区域必须完整落在分身虚拟屏幕内。
+`desktop_screenshot` 的 MCP 结果是 `image` 内容（`image/png`），同时附带宽高文字说明。区域必须完整落在分身虚拟屏幕内。
+
+`transport`：
+
+| 值 | 行为 |
+| --- | --- |
+| `agent`（默认） | 分身端 GDI 截图，速度最快 |
+| `rdp` | Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口，再裁剪控件区域 |
+| `auto` | 先代理；失败或整图纯黑时回退 RDP |
+
+`scale`（仅 `rdp` 有效）：
+
+| 值 | 行为 |
+| --- | --- |
+| `viewport`（默认） | 截当前可见画面，不改变窗口 |
+| `native` | 临时把控件调整到分身分辨率，返回 1:1 画面，捕获后恢复窗口 |
+
+`rdp` 截图只截 RDP 控件区域，不包含宿主桌面其他窗口。实测：
+
+- 窗口大于屏幕、部分在屏幕外时，WGC 仍能拿到完整顶层窗口表面，`native` 可以得到完整 1:1 画面；
+- 窗口最小化或隐藏时，会临时无激活显示/还原，捕获完成后恢复原状态；
+- Windows.Graphics.Capture 不能直接捕获子窗口，所以实现捕获的是主窗口再裁剪；
+- 受 `WDA_EXCLUDEFROMCAPTURE`/DRM 保护的表面仍可能黑屏，这是系统级限制，不是截图通道能绕过的。
 
 ### 鼠标
 
@@ -146,10 +168,16 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_focus_window` | 还原并聚焦窗口 | `windowId` |
 | `desktop_close_window` | 向窗口发送 `WM_CLOSE` | `windowId` |
 | `desktop_list_processes` | 列出分身会话内的进程 | 可选 `includePath` |
-| `desktop_launch_process` | 在分身会话内直接启动可执行程序 | `target`（exe 路径）；可选 `arguments`、`workingDirectory` |
-| `desktop_kill_process` | 结束分身会话内的进程 | `processId` |
+| `desktop_launch_process` | 在分身会话内直接启动可执行程序 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated` |
+| `desktop_kill_process` | 结束分身会话内的进程 | `processId`；可选 `elevated` |
 
 窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
+
+`elevated=true`：
+
+- 启动：主进程通过临时计划任务在分身会话里以最高令牌运行目标程序；提权启动不返回 PID，随后用 `desktop_list_processes` 查找。
+- 结束：直接由主进程管理员令牌结束；`elevated=false` 时如果代理因权限被拒绝，也会自动用主进程兜底。
+- 仍然拒绝结束 `DesktopTwin.Agent.exe` 自身和宿主进程。
 
 ### 剪贴板
 
@@ -168,7 +196,7 @@ MCP 客户端
   ▼
 DesktopTwin 主进程
   │  环回、Host/Origin、路径令牌、可选 Bearer 校验
-  ├─ 会话工具 / RDP 输入 / 管理员终端：直接在主进程执行
+  ├─ 会话工具 / RDP 输入 / RDP 截图 / 管理员终端：直接在主进程执行
   ▼
 当前用户专属命名管道
   │  4 字节长度 + JSON 请求帧
@@ -199,7 +227,7 @@ RDP 子会话中的 SessionAgent
 - **键鼠隔离**：默认 `transport=agent` 的注入发生在子会话的 `SessionAgent` 进程中，不会调用主会话的输入 API。`transport=rdp` 是显式选择的高权限通道：主进程会临时解除观看模式，通过宿主输入队列把输入交给 RDP 控件，调用结束后立即恢复观看模式。MCP 启动时会先进入观看模式；之后可以手动切回控制模式，但 RDP ActiveX 在控制模式下可能把远程指针位置联动到本机光标，需要完全隔离时请保持观看模式。
 - **远程指针联动**：RDP ActiveX 在控制模式下可能把远程指针移动映射到本机光标，即使输入源来自子会话。观看模式会禁用 RDP 输入窗口；这是 MCP 键鼠隔离的推荐状态。
 - **窗口和进程隔离**：列表、启动、聚焦、关闭与结束操作以子会话为运行上下文；进程操作额外按 `SessionId` 校验。
-- **RDP 画面**：MCP 截图读取子会话桌面，不截取主桌面。
+- **RDP 画面**：`transport=agent` 在子会话内截图；`transport=rdp` 用 Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口并裁剪控件区域，不包含宿主桌面其他窗口。`scale=native` 会临时调整窗口尺寸，隐藏/最小化时会临时无激活显示，结束后恢复原状态。
 - **剪贴板**：读写目标为子会话剪贴板。启用 MCP 时，DesktopTwin 会在建立 RDP 连接时强制关闭剪贴板重定向并读回确认；如果 MCP 是在已连接会话上启用，程序会尝试结束子会话里的 `rdpclip.exe`。这一步是**尽力而为**：结束失败只记录日志，MCP 仍会运行，主/子剪贴板同步也可能保留；此时剪贴板工具、甚至控制模式下的 `Ctrl+V` 仍可能间接访问主桌面剪贴板。需要严格隔离时，请在启用 MCP 后重新连接一次，让连接阶段关闭重定向。关闭 MCP 后剪贴板同步要等下次连接/登录才会恢复。
 - **可操作范围**：分身锁屏、安全桌面、UAC 安全提示或受保护窗口可能拒绝输入或无法截图，这是 Windows 的桌面安全机制。
 
@@ -214,7 +242,11 @@ RDP 子会话中的 SessionAgent
 | 工具返回 `agent_unavailable` | 子会话或控制管道尚未就绪，确认分身已连接且状态变为「MCP 已就绪」 |
 | 工具返回 `invalid_coordinates` | 坐标超出分身桌面虚拟屏幕；先调用 `desktop_get_info` 获取边界 |
 | 工具返回截图或输入失败 | 确认分身没有锁屏、不是 UAC 安全桌面，且目标窗口没有以更高完整性级别阻止注入 |
+| 代理截图是黑屏/空白 | 使用 `desktop_screenshot` 的 `transport:"rdp"`；需要原始像素时加 `scale:"native"` |
+| `scale:"native"` 返回 `nativeApplied=false` | 窗口无法调整到分身分辨率；结果仍是当前视口，检查日志或改用 `viewport` |
+| 截图时窗口被隐藏/最小化 | `transport:rdp` 会临时恢复窗口；如果系统不允许显示，会返回明确错误 |
 | UIA 返回 `access_denied` | 目标是管理员/更高完整性窗口；改用 `transport=rdp` 的坐标点击或键盘输入 |
+| 提权启动没有返回 PID | 计划任务只负责拉起进程；用 `desktop_list_processes` 查找目标进程 |
 | `transport=rdp` 返回输入失败 | 宿主桌面会话必须处于活动状态（不能被断开或锁屏）；也可以改用 `transport=agent` |
 | 终端返回 `timedOut=true` | 命令超过 `timeoutMs`，进程树已被强制结束；可提高超时或缩短命令 |
 | 客户端连不上但地址正确 | 检查客户端是否支持 `type: "http"`；确认没有代理拦截 `127.0.0.1`；确认地址中的令牌没有被截断 |
@@ -229,6 +261,7 @@ RDP 子会话中的 SessionAgent
 - `src/DesktopTwin/Services/McpHostController.cs`
 - `src/DesktopTwin/Services/ChildSessionTerminalRunner.cs`
 - `src/DesktopTwin/Interop/RdpHostInput.cs`
+- `src/DesktopTwin/Interop/RdpWgcCapture.cs`
 - `src/SessionAgent/SessionAgentControlServer.cs`
 - `src/SessionAgent/SessionAgentUia.cs`
 - `src/SessionAgent/SessionAgentDesktopNative.cs`

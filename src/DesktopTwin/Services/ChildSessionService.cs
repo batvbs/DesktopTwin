@@ -10,6 +10,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using DesktopTwin.Interop;
 using DesktopTwin.Models;
@@ -1717,6 +1719,324 @@ public sealed class ChildSessionService : IDisposable
             cancellationToken).ConfigureAwait(false);
         return result;
     }
+
+    /// <summary>
+    /// 通过 Windows.Graphics.Capture 捕获 RDP 控件画面。
+    ///
+    /// WGC 只能捕获顶层窗口，因此这里捕获主窗口并裁剪 RDP 控件区域。
+    /// <paramref name="native"/> 为 true 时会临时把窗口调整到分身分辨率，
+    /// 让控件以 1:1 渲染；窗口大于屏幕时 WGC 仍能拿到完整表面。
+    /// </summary>
+    internal async Task<RdpScreenshotOutcome> CaptureRdpScreenshotAsync(
+        int? left,
+        int? top,
+        int? width,
+        int? height,
+        bool native,
+        CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (!_dispatcher.CheckAccess())
+        {
+            return await _dispatcher
+                .InvokeAsync(
+                    () => CaptureRdpScreenshotCoreAsync(
+                        left,
+                        top,
+                        width,
+                        height,
+                        native,
+                        cancellationToken),
+                    DispatcherPriority.Normal,
+                    cancellationToken)
+                .Task
+                .Unwrap()
+                .ConfigureAwait(false);
+        }
+
+        return await CaptureRdpScreenshotCoreAsync(
+            left,
+            top,
+            width,
+            height,
+            native,
+            cancellationToken).ConfigureAwait(true);
+    }
+
+    private async Task<RdpScreenshotOutcome> CaptureRdpScreenshotCoreAsync(
+        int? left,
+        int? top,
+        int? width,
+        int? height,
+        bool native,
+        CancellationToken cancellationToken)
+    {
+        var window = _desktopWindow;
+        if (window is null || window.RdpHost.ConnectedState != 1)
+        {
+            return ScreenshotFailure("分身桌面尚未连接。");
+        }
+
+        var host = window.RdpHost;
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero)
+        {
+            return ScreenshotFailure("主窗口句柄不可用。");
+        }
+
+        var desktopSize = DesktopSize;
+        var regionLeft = left ?? 0;
+        var regionTop = top ?? 0;
+        var regionWidth = width ?? desktopSize.Width;
+        var regionHeight = height ?? desktopSize.Height;
+        if (regionLeft < 0
+            || regionTop < 0
+            || regionWidth <= 0
+            || regionHeight <= 0
+            || (long)regionLeft + regionWidth > desktopSize.Width
+            || (long)regionTop + regionHeight > desktopSize.Height)
+        {
+            return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
+        }
+
+        var savedState = window.WindowState;
+        var savedVisible = window.IsVisible;
+        var savedLeft = window.Left;
+        var savedTop = window.Top;
+        var savedWidth = window.Width;
+        var savedHeight = window.Height;
+        var savedMaxWidth = window.MaxWidth;
+        var savedMaxHeight = window.MaxHeight;
+        ChildSessionNativeMethods.TryGetWindowRect(
+            hwnd,
+            out var savedWindowLeft,
+            out var savedWindowTop,
+            out var savedWindowWidth,
+            out var savedWindowHeight);
+
+        var wasMinimized = savedState == WindowState.Minimized
+                           || ChildSessionNativeMethods.IsMinimized(hwnd);
+        var wasHidden = !savedVisible
+                        || !ChildSessionNativeMethods.IsVisibleWindow(hwnd);
+        var temporarilyShown = wasMinimized || wasHidden;
+        var nativeApplied = false;
+        string? warning = null;
+
+        try
+        {
+            if (wasMinimized)
+            {
+                window.WindowState = WindowState.Normal;
+            }
+
+            if (wasHidden)
+            {
+                // 窗口可能被 Win32 ShowWindow(SW_HIDE) 隐藏，而 WPF 仍认为
+                // IsVisible=true。先 Hide 再 Show，强制 WPF 重新显示。
+                window.Hide();
+                window.Show();
+                window.WindowState = WindowState.Normal;
+            }
+
+            if (temporarilyShown || wasMinimized)
+            {
+                _ = ChildSessionNativeMethods.ForceShowWindowForCapture(hwnd);
+                await Task.Delay(500, cancellationToken).ConfigureAwait(true);
+                if (!ChildSessionNativeMethods.IsVisibleWindow(hwnd)
+                    || ChildSessionNativeMethods.IsMinimized(hwnd))
+                {
+                    return ScreenshotFailure("窗口处于隐藏或最小化状态，且无法临时恢复。");
+                }
+            }
+
+            window.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.Render);
+
+            if (native)
+            {
+                window.MaxWidth = double.PositiveInfinity;
+                window.MaxHeight = double.PositiveInfinity;
+                nativeApplied = await TryResizeForNativeCaptureAsync(
+                    window,
+                    host,
+                    hwnd,
+                    desktopSize,
+                    cancellationToken).ConfigureAwait(true);
+                if (!nativeApplied)
+                {
+                    warning = "无法把窗口调整到分身分辨率，已返回当前视口画面。";
+                }
+            }
+
+            window.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.Render);
+
+            if (!ChildSessionNativeMethods.TryGetWindowRect(
+                    hwnd,
+                    out var windowLeft,
+                    out var windowTop,
+                    out _,
+                    out _)
+                || !ChildSessionNativeMethods.TryGetClientRect(hwnd, out var clientWidth, out var clientHeight)
+                || !ChildSessionNativeMethods.TryGetClientOrigin(hwnd, out var clientLeft, out var clientTop))
+            {
+                return ScreenshotFailure("无法读取窗口或 RDP 控件的位置。");
+            }
+
+            var hostOrigin = host.PointToScreen(System.Drawing.Point.Empty);
+            var hostLeft = hostOrigin.X;
+            var hostTop = hostOrigin.Y;
+            var hostWidth = host.Width;
+            var hostHeight = host.Height;
+            if (hostWidth <= 0 || hostHeight <= 0)
+            {
+                return ScreenshotFailure("RDP 控件没有可捕获的尺寸。");
+            }
+
+            var cropX = hostLeft - windowLeft;
+            var cropY = hostTop - windowTop;
+
+            // 区域坐标是分身桌面坐标；缩放到 RDP 控件当前的实际像素。
+            var scaledLeft = (int)((long)regionLeft * hostWidth / desktopSize.Width);
+            var scaledTop = (int)((long)regionTop * hostHeight / desktopSize.Height);
+            var scaledWidth = Math.Max(
+                1,
+                (int)((long)regionWidth * hostWidth / desktopSize.Width));
+            var scaledHeight = Math.Max(
+                1,
+                (int)((long)regionHeight * hostHeight / desktopSize.Height));
+            scaledWidth = Math.Min(scaledWidth, hostWidth - scaledLeft);
+            scaledHeight = Math.Min(scaledHeight, hostHeight - scaledTop);
+
+            var crop = new DrawingRectangle(
+                cropX + scaledLeft,
+                cropY + scaledTop,
+                scaledWidth,
+                scaledHeight);
+            var capture = await RdpWgcCapture
+                .CaptureAsync(hwnd, crop, cancellationToken)
+                .ConfigureAwait(true);
+            if (!capture.Success)
+            {
+                return ScreenshotFailure(capture.Error ?? "Windows.Graphics.Capture 没有返回画面。");
+            }
+
+            return new RdpScreenshotOutcome(
+                true,
+                capture.PngBytes,
+                capture.Width,
+                capture.Height,
+                temporarilyShown,
+                nativeApplied,
+                warning,
+                null);
+        }
+        finally
+        {
+            // 先恢复窗口尺寸，再恢复 MaxWidth/MaxHeight，否则有限的最大值
+            // 会在恢复尺寸前把大窗口夹回去。
+            if (native && savedWindowWidth > 0 && savedWindowHeight > 0)
+            {
+                _ = ChildSessionNativeMethods.TrySetWindowRect(
+                    hwnd,
+                    savedWindowLeft,
+                    savedWindowTop,
+                    savedWindowWidth,
+                    savedWindowHeight);
+            }
+
+            window.MaxWidth = savedMaxWidth;
+            window.MaxHeight = savedMaxHeight;
+            if (!wasHidden)
+            {
+                window.Left = savedLeft;
+                window.Top = savedTop;
+                window.Width = savedWidth;
+                window.Height = savedHeight;
+            }
+
+            if (wasHidden)
+            {
+                window.Hide();
+            }
+            else if (wasMinimized)
+            {
+                window.WindowState = WindowState.Minimized;
+            }
+            else if (savedState != WindowState.Normal)
+            {
+                window.WindowState = savedState;
+            }
+        }
+    }
+
+    private async Task<bool> TryResizeForNativeCaptureAsync(
+        Window window,
+        RdpActiveXHost host,
+        IntPtr hwnd,
+        DrawingSize desktopSize,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            window.UpdateLayout();
+            var physicalWidth = host.Width;
+            var physicalHeight = host.Height;
+            if (Math.Abs(physicalWidth - desktopSize.Width) <= 1
+                && Math.Abs(physicalHeight - desktopSize.Height) <= 1)
+            {
+                return true;
+            }
+
+            if (!ChildSessionNativeMethods.TryGetWindowRect(
+                    hwnd,
+                    out var windowLeft,
+                    out var windowTop,
+                    out var windowWidth,
+                    out var windowHeight)
+                || !ChildSessionNativeMethods.TryGetClientRect(hwnd, out var clientWidth, out var clientHeight)
+                || !ChildSessionNativeMethods.TryGetClientOrigin(hwnd, out var clientLeft, out var clientTop))
+            {
+                return false;
+            }
+
+            var hostScreen = host.PointToScreen(System.Drawing.Point.Empty);
+            var hostLeft = hostScreen.X - clientLeft;
+            var hostTop = hostScreen.Y - clientTop;
+            var hostRight = clientWidth - hostLeft - physicalWidth;
+            var hostBottom = clientHeight - hostTop - physicalHeight;
+            var desiredClientWidth = desktopSize.Width + Math.Max(0, hostLeft) + Math.Max(0, hostRight);
+            var desiredClientHeight = desktopSize.Height + Math.Max(0, hostTop) + Math.Max(0, hostBottom);
+            var desiredWindowWidth = desiredClientWidth + (windowWidth - clientWidth);
+            var desiredWindowHeight = desiredClientHeight + (windowHeight - clientHeight);
+            if (desiredWindowWidth <= 0
+                || desiredWindowHeight <= 0
+                || desiredWindowWidth > 16384
+                || desiredWindowHeight > 16384)
+            {
+                return false;
+            }
+
+            if (!ChildSessionNativeMethods.TrySetWindowRect(
+                    hwnd,
+                    windowLeft,
+                    windowTop,
+                    desiredWindowWidth,
+                    desiredWindowHeight))
+            {
+                return false;
+            }
+
+            await Task.Delay(200, cancellationToken).ConfigureAwait(true);
+        }
+
+        window.UpdateLayout();
+        return Math.Abs(host.Width - desktopSize.Width) <= 2
+               && Math.Abs(host.Height - desktopSize.Height) <= 2;
+    }
+
+    private static RdpScreenshotOutcome ScreenshotFailure(string error) =>
+        new(false, null, 0, 0, false, false, null, error);
 
     private async Task<RdpInputOutcome> RunRdpInputAsync(
         Func<RdpActiveXHost, bool> action,

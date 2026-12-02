@@ -115,16 +115,34 @@ public static class ChildSessionProcessLauncher
         uint childSessionId,
         string executablePath,
         string arguments,
-        bool runAsAdministrator)
+        bool runAsAdministrator,
+        string? workingDirectory = null)
     {
         var fullPath = ValidateExecutablePath(executablePath);
-        var workingDirectory = Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory;
+        var effectiveWorkingDirectory = string.IsNullOrWhiteSpace(workingDirectory)
+            ? Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory
+            : ValidateWorkingDirectory(workingDirectory);
         return Task.Run(() => LaunchWithTemporaryTask(
             childSessionId,
             fullPath,
             arguments ?? string.Empty,
-            workingDirectory,
+            effectiveWorkingDirectory,
             runAsAdministrator));
+    }
+
+    private static string ValidateWorkingDirectory(string workingDirectory)
+    {
+        var fullPath = Path.GetFullPath(workingDirectory);
+        if (!Path.IsPathFullyQualified(fullPath)
+            || fullPath.StartsWith(@"\\", StringComparison.Ordinal)
+            || !Directory.Exists(fullPath))
+        {
+            throw new ArgumentException(
+                "工作目录必须是存在的本地绝对路径。",
+                nameof(workingDirectory));
+        }
+
+        return fullPath;
     }
 
     /// <summary>
