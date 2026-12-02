@@ -550,14 +550,21 @@ internal sealed class McpHostController : IMcpHostController
                 timeoutMs,
                 elevated,
                 cancellationToken).ConfigureAwait(false);
-            return McpHostResult.Success(new JsonObject
+            var response = new JsonObject
             {
                 ["exitCode"] = result.ExitCode,
                 ["timedOut"] = result.TimedOut,
                 ["truncated"] = result.Truncated,
                 ["elevated"] = elevated,
                 ["output"] = result.Output
-            });
+            };
+            if (!string.IsNullOrEmpty(result.Warning))
+            {
+                // 超时后清理未能确认时必须让调用方知道命令可能仍在运行。
+                response["warning"] = result.Warning;
+            }
+
+            return McpHostResult.Success(response);
         }
         catch (OperationCanceledException)
         {
