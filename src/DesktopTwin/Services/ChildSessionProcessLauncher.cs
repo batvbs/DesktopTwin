@@ -21,6 +21,9 @@ namespace DesktopTwin.Services;
 /// </summary>
 public static class ChildSessionProcessLauncher
 {
+    /// <summary>串行化「启动后推断 PID」的请求，避免并发启动共享同一份基线。</summary>
+    private static readonly SemaphoreSlim PidLaunchGate = new(1, 1);
+
     /// <summary>
     /// 临时计划任务的前缀。启动后会被删除，异常退出时可能在系统里残留。
     /// </summary>
@@ -148,31 +151,64 @@ public static class ChildSessionProcessLauncher
         CancellationToken cancellationToken)
     {
         var fullPath = ValidateExecutablePath(executablePath);
-        var before = GetMatchingProcessIds(fullPath, childSessionId);
-        await LaunchAsync(
-            childSessionId,
-            fullPath,
-            arguments,
-            runAsAdministrator,
-            workingDirectory).WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        var deadline = Environment.TickCount64 + 10_000;
-        while (Environment.TickCount64 < deadline)
+        // 计划任务不返回 PID，只能靠启动前后的进程差集推断。串行化这类
+        // 「启动并取 PID」请求，避免两个并发请求共享基线后拿到同一个 PID。
+        await PidLaunchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
+            // 入队前检查取消，避免调用方已经取消、任务却仍然被注册。
             cancellationToken.ThrowIfCancellationRequested();
-            var after = GetMatchingProcessIds(fullPath, childSessionId);
-            var candidate = after.Where(id => !before.Contains(id))
-                .OrderByDescending(id => id)
-                .FirstOrDefault();
-            if (candidate != 0)
+            var before = GetMatchingProcessIds(fullPath, childSessionId);
+            await LaunchAsync(
+                childSessionId,
+                fullPath,
+                arguments,
+                runAsAdministrator,
+                workingDirectory).ConfigureAwait(false);
+
+            // 已经下发后不能再把取消当成「没有启动」：停止轮询并返回
+            // null，让调用方按“已启动但 PID 未知”处理。
+            var deadline = Environment.TickCount64 + 10_000;
+            while (Environment.TickCount64 < deadline)
             {
-                return candidate;
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                var after = GetMatchingProcessIds(fullPath, childSessionId);
+                var newIds = after.Where(id => !before.Contains(id)).ToList();
+                if (newIds.Count == 1)
+                {
+                    return newIds[0];
+                }
+
+                if (newIds.Count > 1)
+                {
+                    // 同一路径出现多个新进程时无法判断哪个是本次启动创建的；
+                    // 宁可返回未知，也不把别的请求或用户手动启动的进程报给调用方。
+                    AppLog.Warn(
+                        $"启动 {fullPath} 后发现 {newIds.Count} 个新进程，无法安全关联 PID。");
+                    return null;
+                }
+
+                try
+                {
+                    await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return null;
+                }
             }
 
-            await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+            return null;
         }
-
-        return null;
+        finally
+        {
+            PidLaunchGate.Release();
+        }
     }
 
     /// <summary>

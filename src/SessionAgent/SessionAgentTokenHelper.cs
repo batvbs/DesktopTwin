@@ -24,12 +24,17 @@ namespace DesktopTwinSessionAgent
         private const uint CreateUnicodeEnvironment = 0x00000400;
         private const uint ProcessTerminate = 0x0001;
 
-        [StructLayout(LayoutKind.Sequential)]
+        // CreateProcessWithTokenW 是 W 版本，STARTUPINFO 的字符串字段必须是
+        // UTF-16；StructLayout 默认按 ANSI 封送，会让 lpDesktop 变成乱码。
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct StartupInfo
         {
             public int cb;
+            [MarshalAs(UnmanagedType.LPWStr)]
             public string lpReserved;
+            [MarshalAs(UnmanagedType.LPWStr)]
             public string lpDesktop;
+            [MarshalAs(UnmanagedType.LPWStr)]
             public string lpTitle;
             public int dwX;
             public int dwY;

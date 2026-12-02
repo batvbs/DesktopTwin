@@ -77,6 +77,11 @@ public sealed class ChildSessionService : IDisposable
     private readonly AutoLoginService? _autoLogin;
     private readonly DispatcherTimer _statusTimer;
     private readonly SemaphoreSlim _launchSemaphore = new(1, 1);
+    /// <summary>
+    /// RDP 截图会临时改写窗口尺寸/可见性；Dispatcher 只保证线程亲和，
+    /// 不保证跨 await 的独占，必须用独立闸门串行化。
+    /// </summary>
+    private readonly SemaphoreSlim _rdpScreenshotGate = new(1, 1);
 
     private readonly SessionOperations _operations = new();
     private readonly CancellationTokenSource _disposeCancellationTokenSource = new();
@@ -1525,31 +1530,39 @@ public sealed class ChildSessionService : IDisposable
         CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
-        if (!_dispatcher.CheckAccess())
+        await _rdpScreenshotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            return await _dispatcher
-                .InvokeAsync(
-                    () => CaptureRdpScreenshotCoreAsync(
-                        left,
-                        top,
-                        width,
-                        height,
-                        native,
-                        cancellationToken),
-                    DispatcherPriority.Normal,
-                    cancellationToken)
-                .Task
-                .Unwrap()
-                .ConfigureAwait(false);
-        }
+            if (!_dispatcher.CheckAccess())
+            {
+                return await _dispatcher
+                    .InvokeAsync(
+                        () => CaptureRdpScreenshotCoreAsync(
+                            left,
+                            top,
+                            width,
+                            height,
+                            native,
+                            cancellationToken),
+                        DispatcherPriority.Normal,
+                        cancellationToken)
+                    .Task
+                    .Unwrap()
+                    .ConfigureAwait(false);
+            }
 
-        return await CaptureRdpScreenshotCoreAsync(
-            left,
-            top,
-            width,
-            height,
-            native,
-            cancellationToken).ConfigureAwait(true);
+            return await CaptureRdpScreenshotCoreAsync(
+                left,
+                top,
+                width,
+                height,
+                native,
+                cancellationToken).ConfigureAwait(true);
+        }
+        finally
+        {
+            _rdpScreenshotGate.Release();
+        }
     }
 
     private async Task<RdpScreenshotOutcome> CaptureRdpScreenshotCoreAsync(
@@ -1701,23 +1714,33 @@ public sealed class ChildSessionService : IDisposable
             var cropX = controlCrop.X;
             var cropY = controlCrop.Y;
 
-            // 区域坐标是分身桌面坐标；缩放到 RDP 控件当前的实际像素。
-            var scaledLeft = (int)((long)regionLeft * hostWidth / desktopSize.Width);
-            var scaledTop = (int)((long)regionTop * hostHeight / desktopSize.Height);
-            var scaledWidth = Math.Max(
-                1,
-                (int)((long)regionWidth * hostWidth / desktopSize.Width));
-            var scaledHeight = Math.Max(
-                1,
-                (int)((long)regionHeight * hostHeight / desktopSize.Height));
-            scaledWidth = Math.Min(scaledWidth, hostWidth - scaledLeft);
-            scaledHeight = Math.Min(scaledHeight, hostHeight - scaledTop);
+            if (!TryMapScreenshotRegion(
+                    SmartSizingEnabled,
+                    desktopSize.Width,
+                    desktopSize.Height,
+                    hostWidth,
+                    hostHeight,
+                    regionLeft,
+                    regionTop,
+                    regionWidth,
+                    regionHeight,
+                    out var mappedRegion,
+                    out var viewportOnly,
+                    out var mapError))
+            {
+                return ScreenshotFailure(mapError!);
+            }
+
+            if (viewportOnly)
+            {
+                warning = "当前为 1:1 显示，仅返回可见视口画面。";
+            }
 
             var crop = new DrawingRectangle(
-                cropX + scaledLeft,
-                cropY + scaledTop,
-                scaledWidth,
-                scaledHeight);
+                cropX + mappedRegion.X,
+                cropY + mappedRegion.Y,
+                mappedRegion.Width,
+                mappedRegion.Height);
             if (native && nativeApplied)
             {
                 // 窗口尺寸已变化，旧 frame pool 的尺寸不再匹配。
@@ -1790,6 +1813,100 @@ public sealed class ChildSessionService : IDisposable
                 window.WindowState = savedState;
             }
         }
+    }
+
+    /// <summary>
+    /// 把分身桌面坐标映射到 RDP 控件的像素坐标。
+    ///
+    /// 自适应缩放时按比例映射；1:1 显示时桌面像素与控件像素一一对应，
+    /// 按比例会把区域映射错位。1:1 且窗口小于桌面时，全桌面请求退化为
+    /// 可见视口；其他超出视口的区域直接拒绝，避免返回错误位置。
+    /// </summary>
+    internal static bool TryMapScreenshotRegion(
+        bool smartSizing,
+        int desktopWidth,
+        int desktopHeight,
+        int hostWidth,
+        int hostHeight,
+        int left,
+        int top,
+        int width,
+        int height,
+        out DrawingRectangle region,
+        out bool viewportOnly,
+        out string? error)
+    {
+        region = default;
+        viewportOnly = false;
+        error = null;
+
+        if (desktopWidth <= 0
+            || desktopHeight <= 0
+            || hostWidth <= 0
+            || hostHeight <= 0
+            || width <= 0
+            || height <= 0)
+        {
+            error = "截图区域或控件尺寸无效。";
+            return false;
+        }
+
+        int mappedLeft;
+        int mappedTop;
+        int mappedWidth;
+        int mappedHeight;
+        if (smartSizing)
+        {
+            mappedLeft = (int)((long)left * hostWidth / desktopWidth);
+            mappedTop = (int)((long)top * hostHeight / desktopHeight);
+            mappedWidth = Math.Max(
+                1,
+                (int)((long)width * hostWidth / desktopWidth));
+            mappedHeight = Math.Max(
+                1,
+                (int)((long)height * hostHeight / desktopHeight));
+        }
+        else
+        {
+            mappedLeft = left;
+            mappedTop = top;
+            mappedWidth = width;
+            mappedHeight = height;
+
+            var fullDesktop = left == 0
+                              && top == 0
+                              && width == desktopWidth
+                              && height == desktopHeight;
+            if (fullDesktop
+                && (width > hostWidth || height > hostHeight))
+            {
+                mappedLeft = 0;
+                mappedTop = 0;
+                mappedWidth = hostWidth;
+                mappedHeight = hostHeight;
+                viewportOnly = true;
+            }
+            else if ((long)mappedLeft + mappedWidth > hostWidth
+                     || (long)mappedTop + mappedHeight > hostHeight)
+            {
+                error = "当前为 1:1 显示，截图区域超出可见视口；"
+                        + "请缩小区域，或切换到自适应缩放后再截取。";
+                return false;
+            }
+        }
+
+        mappedLeft = Math.Max(0, mappedLeft);
+        mappedTop = Math.Max(0, mappedTop);
+        mappedWidth = Math.Min(mappedWidth, hostWidth - mappedLeft);
+        mappedHeight = Math.Min(mappedHeight, hostHeight - mappedTop);
+        if (mappedWidth <= 0 || mappedHeight <= 0)
+        {
+            error = "截图区域映射后没有可见像素。";
+            return false;
+        }
+
+        region = new DrawingRectangle(mappedLeft, mappedTop, mappedWidth, mappedHeight);
+        return true;
     }
 
     private async Task<bool> TryResizeForNativeCaptureAsync(

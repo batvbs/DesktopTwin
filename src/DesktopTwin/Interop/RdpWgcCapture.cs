@@ -33,6 +33,9 @@ internal static class RdpWgcCapture
     private const uint D3D11CreateDeviceBgraSupport = 0x20;
     private const int DriverTypeHardware = 1;
     private const int DriverTypeWarp = 5;
+    private const int DxgiErrorDeviceRemoved = unchecked((int)0x887A0005);
+    private const int DxgiErrorDeviceHung = unchecked((int)0x887A0006);
+    private const int DxgiErrorDeviceReset = unchecked((int)0x887A0007);
     private static readonly Guid CaptureItemIid = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     private static readonly object DeviceSync = new();
     private static readonly object SessionSync = new();
@@ -203,8 +206,42 @@ internal static class RdpWgcCapture
                 using (var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface))
                 using (var stream = new InMemoryRandomAccessStream())
                 {
+                    // WGC 的 pool surface 可能比当前内容大（窗口刚缩小）。
+                    // 只编码 ContentSize，避免把未定义的旧像素一起返回。
+                    var contentWidth = (int)frame.ContentSize.Width;
+                    var contentHeight = (int)frame.ContentSize.Height;
+                    if (contentWidth <= 0 || contentHeight <= 0)
+                    {
+                        contentWidth = bitmap.PixelWidth;
+                        contentHeight = bitmap.PixelHeight;
+                    }
+
+                    if (contentWidth > bitmap.PixelWidth || contentHeight > bitmap.PixelHeight)
+                    {
+                        // 内容比 pool 还大：窗口在会话建立后变大了。不要在这里
+                        // 释放仍被 frame 引用的会话；下一次调用会按新窗口尺寸重建。
+                        return new CaptureResult(
+                            false,
+                            null,
+                            0,
+                            0,
+                            false,
+                            "窗口内容尺寸已变化，请重试截图。");
+                    }
+
                     var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
                     encoder.SetSoftwareBitmap(bitmap);
+                    if (contentWidth != bitmap.PixelWidth || contentHeight != bitmap.PixelHeight)
+                    {
+                        encoder.BitmapTransform.Bounds = new BitmapBounds
+                        {
+                            X = 0,
+                            Y = 0,
+                            Width = (uint)contentWidth,
+                            Height = (uint)contentHeight
+                        };
+                    }
+
                     await encoder.FlushAsync();
                     stream.Seek(0);
 
@@ -215,8 +252,8 @@ internal static class RdpWgcCapture
                         reader.ReadBytes(fullPng);
                     }
 
-                    fullWidth = bitmap.PixelWidth;
-                    fullHeight = bitmap.PixelHeight;
+                    fullWidth = contentWidth;
+                    fullHeight = contentHeight;
                 }
 
                 session.LastPng = fullPng;
@@ -258,6 +295,14 @@ internal static class RdpWgcCapture
         }
         catch (Exception exception)
         {
+            if (IsDeviceLost(exception))
+            {
+                // 驱动重置/GPU 移除后旧设备和依赖它的 pool 都不能再用；
+                // 清掉后下一次调用会重新创建 D3D 设备。
+                ResetAll();
+                ResetDevice();
+            }
+
             AppLog.Warn("Windows.Graphics.Capture 截图失败。", exception);
             return new CaptureResult(false, null, 0, 0, false, exception.Message);
         }
@@ -278,26 +323,41 @@ internal static class RdpWgcCapture
         void OnFrame(Direct3D11CaptureFramePool sender, object args)
         {
             var next = sender.TryGetNextFrame();
-            if (next is not null)
+            if (next is not null && !completion.TrySetResult(next))
             {
-                completion.TrySetResult(next);
+                // 超时/取消后交接已关闭，这一帧没有调用方接收。
+                next.Dispose();
             }
         }
 
         session.Pool.FrameArrived += OnFrame;
+        Direct3D11CaptureFrame? result = null;
         try
         {
             var completed = await Task.WhenAny(
                 completion.Task,
                 Task.Delay(3000, cancellationToken)).ConfigureAwait(false);
-            return completed == completion.Task
-                ? await completion.Task.ConfigureAwait(false)
-                : null;
+            if (completed == completion.Task)
+            {
+                result = await completion.Task.ConfigureAwait(false);
+            }
+            else
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
         finally
         {
             session.Pool.FrameArrived -= OnFrame;
+
+            // 帧可能在超时和退订之间刚到达；没有交给调用方就必须释放。
+            if (result is null && completion.Task.IsCompletedSuccessfully)
+            {
+                completion.Task.Result.Dispose();
+            }
         }
+
+        return result;
     }
 
     private static CaptureSession GetOrCreateSession(IntPtr topLevelWindow)
@@ -372,6 +432,29 @@ internal static class RdpWgcCapture
         using var output = new MemoryStream();
         cropped.Save(output, ImageFormat.Png);
         return output.ToArray();
+    }
+
+    private static bool IsDeviceLost(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current.HResult == DxgiErrorDeviceRemoved
+                || current.HResult == DxgiErrorDeviceHung
+                || current.HResult == DxgiErrorDeviceReset)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void ResetDevice()
+    {
+        lock (DeviceSync)
+        {
+            _device = null;
+        }
     }
 
     private static IDirect3DDevice GetDevice()

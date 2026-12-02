@@ -19,7 +19,11 @@ namespace DesktopTwinSessionAgent
         private static readonly Dictionary<int, CacheEntry> ElementCache =
             new Dictionary<int, CacheEntry>();
         private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan CacheCleanupInterval = TimeSpan.FromSeconds(30);
         private static int _nextElementId = 1;
+        private static DateTime _lastCacheCleanupUtc = DateTime.MinValue;
+
+        private const int MaxCacheEntries = 5000;
 
         private const int DefaultMaxDepth = 6;
         private const int DefaultMaxNodes = 300;
@@ -74,47 +78,27 @@ namespace DesktopTwinSessionAgent
         public static object Find(Dictionary<string, object> args)
         {
             var window = ResolveWindow(args);
-            var conditions = new List<Condition>();
-
             var name = GetString(args, "name", false);
-            if (name != null)
-            {
-                conditions.Add(new PropertyCondition(AutomationElement.NameProperty, name));
-            }
-
             var automationId = GetString(args, "automationId", false);
-            if (automationId != null)
-            {
-                conditions.Add(new PropertyCondition(
-                    AutomationElement.AutomationIdProperty,
-                    automationId));
-            }
-
             var className = GetString(args, "className", false);
-            if (className != null)
-            {
-                conditions.Add(new PropertyCondition(
-                    AutomationElement.ClassNameProperty,
-                    className));
-            }
 
+            ControlType controlType = null;
             var controlTypeName = GetString(args, "controlType", false);
             if (controlTypeName != null)
             {
-                var controlType = ResolveControlType(controlTypeName);
+                controlType = ResolveControlType(controlTypeName);
                 if (controlType == null)
                 {
                     throw new AgentOperationException(
                         "invalid_arguments",
                         "未知的 controlType：" + controlTypeName);
                 }
-
-                conditions.Add(new PropertyCondition(
-                    AutomationElement.ControlTypeProperty,
-                    controlType));
             }
 
-            if (conditions.Count == 0)
+            if (name == null
+                && automationId == null
+                && className == null
+                && controlType == null)
             {
                 throw new AgentOperationException(
                     "invalid_arguments",
@@ -122,27 +106,37 @@ namespace DesktopTwinSessionAgent
             }
 
             var maxResults = GetInt(args, "maxResults", 1, 100, DefaultMaxResults);
-            var condition = conditions.Count == 1
-                ? conditions[0]
-                : new AndCondition(conditions.ToArray());
 
-            AutomationElementCollection found;
-            try
-            {
-                found = window.FindAll(TreeScope.Descendants, condition);
-            }
-            catch (Exception exception)
-            {
-                throw MapException(exception, "查找元素失败。");
-            }
-
+            // 不用 FindAll：它会先物化全部后代再按 maxResults 截断，
+            // 大文档上会长时间占住唯一的控制线程。这里做有界深度优先遍历，
+            // 找到足够结果就停止。
             var results = new List<object>();
-            for (var index = 0; index < found.Count && results.Count < maxResults; index++)
+            var stack = new Stack<AutomationElement>();
+            PushChildren(window, stack);
+            var truncated = false;
+            while (stack.Count > 0)
             {
-                var described = Describe(found[index], 0, includePatterns: false);
+                if (results.Count >= maxResults)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                var element = stack.Pop();
+                if (!Matches(element, name, automationId, className, controlType))
+                {
+                    continue;
+                }
+
+                var described = Describe(element, 0, includePatterns: false);
                 if (described != null)
                 {
                     results.Add(described);
+                }
+
+                if (results.Count < maxResults)
+                {
+                    PushChildren(element, stack);
                 }
             }
 
@@ -150,8 +144,70 @@ namespace DesktopTwinSessionAgent
             {
                 { "elements", results },
                 { "count", results.Count },
-                { "truncated", found.Count > results.Count }
+                { "truncated", truncated }
             };
+        }
+
+        private static bool Matches(
+            AutomationElement element,
+            string name,
+            string automationId,
+            string className,
+            ControlType controlType)
+        {
+            try
+            {
+                var information = element.Current;
+                if (name != null
+                    && !string.Equals(information.Name, name, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (automationId != null
+                    && !string.Equals(
+                        information.AutomationId,
+                        automationId,
+                        StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (className != null
+                    && !string.Equals(
+                        information.ClassName,
+                        className,
+                        StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (controlType != null
+                    && (information.ControlType == null
+                        || information.ControlType.ProgrammaticName
+                        != controlType.ProgrammaticName))
+                {
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception)
+            {
+                // 单个元素在遍历过程中失效时跳过，不影响其他结果。
+                return false;
+            }
+        }
+
+        private static void PushChildren(
+            AutomationElement element,
+            Stack<AutomationElement> stack)
+        {
+            var children = GetChildren(element);
+            for (var index = children.Count - 1; index >= 0; index--)
+            {
+                stack.Push(children[index]);
+            }
         }
 
         public static object Get(Dictionary<string, object> args)
@@ -372,7 +428,7 @@ namespace DesktopTwinSessionAgent
 
             lock (Sync)
             {
-                CleanupExpired();
+                CleanupExpired(DateTime.UtcNow);
                 CacheEntry entry;
                 if (ElementCache.TryGetValue(elementId, out entry))
                 {
@@ -522,23 +578,74 @@ namespace DesktopTwinSessionAgent
                 return;
             }
 
-            var bounds = element.Current.BoundingRectangle;
-            if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
+            System.Windows.Point point;
+            try
+            {
+                point = element.GetClickablePoint();
+            }
+            catch (Exception)
             {
                 throw new AgentOperationException(
                     "element_not_clickable",
                     "元素没有可点击的屏幕区域。");
             }
 
-            var x = (int)(bounds.Left + (bounds.Width / 2));
-            var y = (int)(bounds.Top + (bounds.Height / 2));
+            // GetClickablePoint 可能只是边界中心；若该点被其他窗口覆盖，
+            // 直接点击会点到覆盖窗口却报告原元素成功。命中测试后再点。
+            AutomationElement hit;
+            try
+            {
+                hit = AutomationElement.FromPoint(point);
+            }
+            catch (Exception)
+            {
+                throw new AgentOperationException(
+                    "element_not_clickable",
+                    "无法确认可点击位置对应的元素。");
+            }
+
+            if (!IsSameOrDescendant(hit, element))
+            {
+                throw new AgentOperationException(
+                    "element_not_clickable",
+                    "元素被其他窗口遮挡，无法安全点击。");
+            }
+
             DesktopOperations.MouseClick(new Dictionary<string, object>
             {
-                { "x", x },
-                { "y", y },
+                { "x", (int)point.X },
+                { "y", (int)point.Y },
                 { "button", "left" },
                 { "clicks", 1 }
             });
+        }
+
+        private static bool IsSameOrDescendant(
+            AutomationElement candidate,
+            AutomationElement ancestor)
+        {
+            var current = candidate;
+            var guard = 0;
+            while (current != null && guard < 100)
+            {
+                try
+                {
+                    if (current.Equals(ancestor))
+                    {
+                        return true;
+                    }
+
+                    current = TreeWalker.RawViewWalker.GetParent(current);
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+
+                guard++;
+            }
+
+            return false;
         }
 
         private static bool TryGetPattern<T>(AutomationElement element, AutomationPattern pattern, out T typed)
@@ -589,7 +696,16 @@ namespace DesktopTwinSessionAgent
         {
             lock (Sync)
             {
-                CleanupExpired();
+                var now = DateTime.UtcNow;
+                // 每次插入都全量扫描会让一次树读取退化成 O(n²)；
+                // 改为按时间节流，并在达到上限时批量淘汰最旧条目。
+                if (now - _lastCacheCleanupUtc >= CacheCleanupInterval
+                    || ElementCache.Count >= MaxCacheEntries)
+                {
+                    CleanupExpired(now);
+                    _lastCacheCleanupUtc = now;
+                }
+
                 var elementId = _nextElementId++;
                 if (_nextElementId <= 0)
                 {
@@ -621,9 +737,8 @@ namespace DesktopTwinSessionAgent
             return AddToCache(element);
         }
 
-        private static void CleanupExpired()
+        private static void CleanupExpired(DateTime now)
         {
-            var now = DateTime.UtcNow;
             var expired = new List<int>();
             foreach (var pair in ElementCache)
             {
@@ -636,6 +751,32 @@ namespace DesktopTwinSessionAgent
             foreach (var key in expired)
             {
                 ElementCache.Remove(key);
+            }
+
+            // 仍超过上限时一次淘汰约四分之一，避免每次插入都扫描一遍。
+            if (ElementCache.Count >= MaxCacheEntries)
+            {
+                var removeCount = Math.Max(1, ElementCache.Count / 4);
+                while (removeCount-- > 0 && ElementCache.Count > 0)
+                {
+                    var oldestKey = -1;
+                    var oldestExpiry = DateTime.MaxValue;
+                    foreach (var pair in ElementCache)
+                    {
+                        if (pair.Value.ExpiresUtc < oldestExpiry)
+                        {
+                            oldestExpiry = pair.Value.ExpiresUtc;
+                            oldestKey = pair.Key;
+                        }
+                    }
+
+                    if (oldestKey < 0)
+                    {
+                        break;
+                    }
+
+                    ElementCache.Remove(oldestKey);
+                }
             }
         }
 

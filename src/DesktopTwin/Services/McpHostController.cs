@@ -171,11 +171,24 @@ internal sealed class McpHostController : IMcpHostController
 
     private async Task<McpHostResult> DisconnectAsync(CancellationToken cancellationToken)
     {
-        await OnUiAsync(() => _session.DisconnectDesktopForSwitch(cancellationToken), cancellationToken)
-            .ConfigureAwait(false);
+        var disconnected = await OnUiAsync(
+            () => _session.DisconnectDesktopForSwitch(cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
+        if (!disconnected && IsConnected(status))
+        {
+            return McpHostResult.Failure(
+                "disconnect_failed",
+                "无法断开会话桌面；当前连接仍然存在。请稍后重试或查看日志。");
+        }
+
         return McpHostResult.Success(status);
     }
+
+    private static bool IsConnected(JsonObject status) =>
+        status["connected"] is JsonValue value
+        && value.TryGetValue<bool>(out var connected)
+        && connected;
 
     private async Task<McpHostResult> ReconnectAsync(CancellationToken cancellationToken)
     {

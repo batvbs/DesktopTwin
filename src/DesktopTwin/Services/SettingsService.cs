@@ -26,6 +26,7 @@ public sealed class SettingsService : IDisposable
     private bool _savePending;
     private bool _disposed;
     private bool _migrated;
+    private bool _legacyTokenMigrationPending;
 
     /// <summary>
     /// 创建设置服务并立即加载已有配置。
@@ -47,13 +48,25 @@ public sealed class SettingsService : IDisposable
         {
             if (McpSecretStore.IsSafeToken(McpTokenStore.TryReadLegacyToken(SettingsPath)))
             {
-                _ = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
+                try
+                {
+                    _ = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException
+                                                      and not StackOverflowException)
+                {
+                    // 迁移失败时禁止重写 settings.json：AccessToken 带 [JsonIgnore]，
+                    // 一旦写回就会把唯一一份旧令牌永久抹掉。
+                    _legacyTokenMigrationPending = true;
+                    AppLog.Warn("迁移旧 MCP 令牌失败，暂缓重写设置文件。", exception);
+                }
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException
                                               and not StackOverflowException)
         {
-            AppLog.Warn("迁移旧 MCP 令牌失败。", exception);
+            _legacyTokenMigrationPending = true;
+            AppLog.Warn("读取旧 MCP 令牌失败，暂缓重写设置文件。", exception);
         }
 
         _saveTimer = new Timer(OnSaveTimerElapsed, state: null, Timeout.Infinite, Timeout.Infinite);
@@ -315,6 +328,13 @@ public sealed class SettingsService : IDisposable
 
     private void WriteToDisk()
     {
+        // 旧令牌尚未安全迁移时不要写回：序列化会丢掉 [JsonIgnore] 的 AccessToken，
+        // 用户现有的 MCP 客户端会失去凭据。迁移成功后这里会自然放行。
+        if (_legacyTokenMigrationPending && !TryCompleteLegacyTokenMigration())
+        {
+            return;
+        }
+
         try
         {
             Directory.CreateDirectory(SettingsDirectory);
@@ -329,6 +349,32 @@ public sealed class SettingsService : IDisposable
                                               or InvalidOperationException)
         {
             AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
+        }
+    }
+
+    /// <summary>
+    /// 重试把 settings.json 里的旧令牌迁移到独立令牌文件。
+    /// 只有确认旧令牌已经安全落盘（或本来就不存在）才允许重写设置文件。
+    /// </summary>
+    private bool TryCompleteLegacyTokenMigration()
+    {
+        try
+        {
+            if (!McpSecretStore.IsSafeToken(McpTokenStore.TryReadLegacyToken(SettingsPath)))
+            {
+                _legacyTokenMigrationPending = false;
+                return true;
+            }
+
+            _ = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
+            _legacyTokenMigrationPending = false;
+            return true;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn("旧 MCP 令牌仍未迁移成功，继续保留设置文件中的令牌。", exception);
+            return false;
         }
     }
 }
