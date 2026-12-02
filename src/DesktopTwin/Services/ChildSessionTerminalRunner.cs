@@ -34,8 +34,6 @@ internal static class ChildSessionTerminalRunner
     private const int CleanupDiscoveryTimeoutMilliseconds = 3_000;
     private const int CleanupTerminationTimeoutMilliseconds = 8_000;
 
-    private readonly record struct ProcessIdentity(int ProcessId, long CreationTimeUtc);
-
     private const uint CpOem = 1;
     private const uint MbPrecomposed = 0;
 
@@ -291,10 +289,10 @@ internal static class ChildSessionTerminalRunner
             {
                 try
                 {
-                    var lateProcesses = await discovery.ConfigureAwait(false);
+                    var lateProcessIds = await discovery.ConfigureAwait(false);
                     var lateDeadline = Environment.TickCount64
                                        + CleanupTerminationTimeoutMilliseconds;
-                    foreach (var process in lateProcesses)
+                    foreach (var processId in lateProcessIds)
                     {
                         if (Environment.TickCount64 >= lateDeadline)
                         {
@@ -302,7 +300,10 @@ internal static class ChildSessionTerminalRunner
                             break;
                         }
 
-                        await KillProcessTreeAsync(process, lateDeadline).ConfigureAwait(false);
+                        await KillProcessTreeAsync(
+                            processId,
+                            scriptPath,
+                            lateDeadline).ConfigureAwait(false);
                     }
                 }
                 catch (Exception exception)
@@ -313,10 +314,10 @@ internal static class ChildSessionTerminalRunner
             return;
         }
 
-        List<ProcessIdentity> processes;
+        List<int> processIds;
         try
         {
-            processes = await discovery.ConfigureAwait(false);
+            processIds = await discovery.ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -325,7 +326,7 @@ internal static class ChildSessionTerminalRunner
         }
 
         var deadline = Environment.TickCount64 + CleanupTerminationTimeoutMilliseconds;
-        foreach (var process in processes)
+        foreach (var processId in processIds)
         {
             if (Environment.TickCount64 >= deadline)
             {
@@ -333,11 +334,11 @@ internal static class ChildSessionTerminalRunner
                 break;
             }
 
-            await KillProcessTreeAsync(process, deadline).ConfigureAwait(false);
+            await KillProcessTreeAsync(processId, scriptPath, deadline).ConfigureAwait(false);
         }
     }
 
-    private static List<ProcessIdentity> FindProcessIdsUsingScript(string scriptPath)
+    private static List<int> FindProcessIdsUsingScript(string scriptPath)
     {
         using var searcher = new ManagementObjectSearcher(
             null,
@@ -346,7 +347,7 @@ internal static class ChildSessionTerminalRunner
             {
                 Timeout = TimeSpan.FromMilliseconds(CleanupDiscoveryTimeoutMilliseconds)
             });
-        var processes = new List<ProcessIdentity>();
+        var processIds = new List<int>();
         foreach (var item in searcher.Get())
         {
             var commandLine = item["CommandLine"] as string;
@@ -356,33 +357,22 @@ internal static class ChildSessionTerminalRunner
                 continue;
             }
 
-            if (item["ProcessId"] is not { } raw
-                || !int.TryParse(raw.ToString(), out var processId)
-                || processId <= 0)
+            if (item["ProcessId"] is { } raw
+                && int.TryParse(raw.ToString(), out var processId)
+                && processId > 0)
             {
-                continue;
-            }
-
-            // 记录创建时间；真正终止前用它确认 PID 没有被系统复用。
-            try
-            {
-                using var process = Process.GetProcessById(processId);
-                processes.Add(new ProcessIdentity(
-                    processId,
-                    process.StartTime.ToUniversalTime().ToFileTimeUtc()));
-            }
-            catch (Exception)
-            {
-                // 进程已退出或身份不可读；不再对它发终止请求。
+                processIds.Add(processId);
             }
         }
 
-        return processes;
+        return processIds;
     }
 
-    private static async Task KillProcessTreeAsync(ProcessIdentity identity, long deadline)
+    private static async Task KillProcessTreeAsync(
+        int processId,
+        string scriptPath,
+        long deadline)
     {
-        var processId = identity.ProcessId;
         try
         {
             if (Environment.TickCount64 >= deadline)
@@ -401,23 +391,27 @@ internal static class ChildSessionTerminalRunner
                 return;
             }
 
-            // 持有目标进程句柄期间 PID 不会被系统复用；终止前再核对创建时间。
+            // 持有目标进程句柄期间 PID 不会被系统复用；此时再按 PID
+            // 核对命令行，避免发现结果过期后误杀复用 PID 的无关进程。
             using (target)
             {
-                long creationTimeUtc;
-                try
+                if (target.HasExited)
                 {
-                    creationTimeUtc = target.StartTime.ToUniversalTime().ToFileTimeUtc();
-                }
-                catch (Exception)
-                {
-                    AppLog.Warn($"无法核对终端命令进程 {processId} 的身份，跳过清理。");
                     return;
                 }
 
-                if (creationTimeUtc != identity.CreationTimeUtc || target.HasExited)
+                if (!await IsProcessUsingScriptAsync(
+                        processId,
+                        scriptPath,
+                        deadline).ConfigureAwait(false))
                 {
-                    AppLog.Info($"终端命令进程 {processId} 已退出或 PID 已复用，跳过清理。");
+                    AppLog.Info(
+                        $"终端命令进程 {processId} 已退出或 PID 已复用，跳过清理。");
+                    return;
+                }
+
+                if (Environment.TickCount64 >= deadline)
+                {
                     return;
                 }
 
@@ -439,6 +433,19 @@ internal static class ChildSessionTerminalRunner
                 var remaining = deadline - Environment.TickCount64;
                 if (remaining <= 0)
                 {
+                    try
+                    {
+                        if (!taskkill.HasExited)
+                        {
+                            taskkill.Kill(entireProcessTree: false);
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        AppLog.Warn($"预算耗尽时停止 taskkill 失败。", exception);
+                    }
+
+                    AppLog.Warn($"清理预算耗尽，已停止 taskkill（pid={processId}）。");
                     return;
                 }
 
@@ -483,6 +490,60 @@ internal static class ChildSessionTerminalRunner
         catch (Exception exception)
         {
             AppLog.Warn($"结束终端命令进程 {processId} 失败。", exception);
+        }
+    }
+
+    private static async Task<bool> IsProcessUsingScriptAsync(
+        int processId,
+        string scriptPath,
+        long deadline)
+    {
+        var query = Task.Run(() =>
+        {
+            using var searcher = new ManagementObjectSearcher(
+                null,
+                new ObjectQuery(
+                    "SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + processId),
+                new System.Management.EnumerationOptions
+                {
+                    Timeout = TimeSpan.FromMilliseconds(1000)
+                });
+            foreach (var item in searcher.Get())
+            {
+                var commandLine = item["CommandLine"] as string;
+                if (commandLine != null
+                    && commandLine.IndexOf(scriptPath, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        });
+
+        var remaining = deadline - Environment.TickCount64;
+        if (remaining <= 0)
+        {
+            return false;
+        }
+
+        var completed = await Task.WhenAny(
+            query,
+            Task.Delay((int)Math.Min(1000, remaining))).ConfigureAwait(false);
+        if (completed != query)
+        {
+            AppLog.Warn($"核对终端命令进程 {processId} 身份超时，跳过清理。");
+            return false;
+        }
+
+        try
+        {
+            return await query.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn($"核对终端命令进程 {processId} 身份失败。", exception);
+            return false;
         }
     }
 
