@@ -60,16 +60,8 @@ internal sealed class LaunchManagerWindow : FluentWindow
 
         _previewStatus.TextWrapping = TextWrapping.Wrap;
         _previewStatus.Opacity = 0.7;
+        _previewStatus.FontSize = 12;
         _previewStatus.Margin = new Thickness(0, 6, 0, 0);
-
-        var blockHint = new TextBlock
-        {
-            Text = Locale.Get("LaunchManager.BlockHint"),
-            Opacity = 0.65,
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 2, 0, 0)
-        };
 
         var addButton = new Wpf.Ui.Controls.Button
         {
@@ -136,7 +128,6 @@ internal sealed class LaunchManagerWindow : FluentWindow
         });
         panel.Children.Add(targetScroll);
         panel.Children.Add(_blockToggle);
-        panel.Children.Add(blockHint);
         panel.Children.Add(_previewStatus);
         panel.Children.Add(previewScroll);
         Content = panel;
