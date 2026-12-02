@@ -31,6 +31,8 @@ internal static class ChildSessionTerminalRunner
 {
     private const int MaxOutputCharacters = 200_000;
     private const int LaunchTimeoutMilliseconds = 20_000;
+    private const int CleanupDiscoveryTimeoutMilliseconds = 3_000;
+    private const int CleanupTerminationTimeoutMilliseconds = 8_000;
 
     private const uint CpOem = 1;
     private const uint MbPrecomposed = 0;
@@ -272,28 +274,22 @@ internal static class ChildSessionTerminalRunner
 
     private static async Task KillProcessesUsingScriptAsync(string scriptPath)
     {
+        // WMI 枚举本身没有硬超时；取消清理不能在这里无限等待。
+        // 超时后放弃这次发现，后续也不会再发出终止请求。
+        var discovery = Task.Run(() => FindProcessIdsUsingScript(scriptPath));
+        var completed = await Task.WhenAny(
+            discovery,
+            Task.Delay(CleanupDiscoveryTimeoutMilliseconds)).ConfigureAwait(false);
+        if (completed != discovery)
+        {
+            AppLog.Warn("枚举终端命令进程超时，跳过本次清理。");
+            return;
+        }
+
         List<int> processIds;
         try
         {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT ProcessId, CommandLine FROM Win32_Process");
-            processIds = new List<int>();
-            foreach (var item in searcher.Get())
-            {
-                var commandLine = item["CommandLine"] as string;
-                if (commandLine is null
-                    || commandLine.IndexOf(scriptPath, StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    continue;
-                }
-
-                if (item["ProcessId"] is { } raw
-                    && int.TryParse(raw.ToString(), out var processId)
-                    && processId > 0)
-                {
-                    processIds.Add(processId);
-                }
-            }
+            processIds = await discovery.ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -301,10 +297,47 @@ internal static class ChildSessionTerminalRunner
             return;
         }
 
+        var deadline = Environment.TickCount64 + CleanupTerminationTimeoutMilliseconds;
         foreach (var processId in processIds)
         {
+            if (Environment.TickCount64 >= deadline)
+            {
+                AppLog.Warn("清理终端命令进程总超时，剩余进程未处理。");
+                break;
+            }
+
             await KillProcessTreeAsync(processId).ConfigureAwait(false);
         }
+    }
+
+    private static List<int> FindProcessIdsUsingScript(string scriptPath)
+    {
+        using var searcher = new ManagementObjectSearcher(
+            null,
+            new ObjectQuery("SELECT ProcessId, CommandLine FROM Win32_Process"),
+            new System.Management.EnumerationOptions
+            {
+                Timeout = TimeSpan.FromMilliseconds(CleanupDiscoveryTimeoutMilliseconds)
+            });
+        var processIds = new List<int>();
+        foreach (var item in searcher.Get())
+        {
+            var commandLine = item["CommandLine"] as string;
+            if (commandLine is null
+                || commandLine.IndexOf(scriptPath, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                continue;
+            }
+
+            if (item["ProcessId"] is { } raw
+                && int.TryParse(raw.ToString(), out var processId)
+                && processId > 0)
+            {
+                processIds.Add(processId);
+            }
+        }
+
+        return processIds;
     }
 
     private static async Task KillProcessTreeAsync(int processId)

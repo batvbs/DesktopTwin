@@ -16,6 +16,7 @@ namespace DesktopTwin.Services;
 public sealed class SettingsService : IDisposable
 {
     private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(800);
+    private static readonly TimeSpan DeferredSaveRetryDelay = TimeSpan.FromSeconds(30);
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true
@@ -139,8 +140,12 @@ public sealed class SettingsService : IDisposable
         lock (_syncRoot)
         {
             _saveTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            _savePending = false;
-            WriteToDisk();
+            var written = WriteToDisk();
+            _savePending = !written;
+            if (!written)
+            {
+                _saveTimer.Change(DeferredSaveRetryDelay, Timeout.InfiniteTimeSpan);
+            }
         }
     }
 
@@ -160,7 +165,7 @@ public sealed class SettingsService : IDisposable
             _saveTimer.Change(Timeout.Infinite, Timeout.Infinite);
             if (_savePending)
             {
-                WriteToDisk();
+                _ = WriteToDisk();
                 _savePending = false;
             }
 
@@ -177,15 +182,24 @@ public sealed class SettingsService : IDisposable
                 return;
             }
 
-            _savePending = false;
             try
             {
-                WriteToDisk();
+                if (WriteToDisk())
+                {
+                    _savePending = false;
+                }
+                else
+                {
+                    // 旧令牌迁移仍未成功：保留待写标记并稍后重试，
+                    // 避免 Dispose 时误以为没有改动而丢掉本次设置。
+                    _saveTimer.Change(DeferredSaveRetryDelay, Timeout.InfiniteTimeSpan);
+                }
             }
             catch (Exception exception) when (exception is not OutOfMemoryException
                                                   and not StackOverflowException)
             {
                 // 计时器回调里的异常会逃到线程池；保存失败只记录，不能让进程退出。
+                _savePending = false;
                 AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
             }
         }
@@ -326,13 +340,13 @@ public sealed class SettingsService : IDisposable
         return true;
     }
 
-    private void WriteToDisk()
+    private bool WriteToDisk()
     {
         // 旧令牌尚未安全迁移时不要写回：序列化会丢掉 [JsonIgnore] 的 AccessToken，
         // 用户现有的 MCP 客户端会失去凭据。迁移成功后这里会自然放行。
         if (_legacyTokenMigrationPending && !TryCompleteLegacyTokenMigration())
         {
-            return;
+            return false;
         }
 
         try
@@ -343,12 +357,15 @@ public sealed class SettingsService : IDisposable
             var temporaryPath = SettingsPath + ".tmp";
             File.WriteAllText(temporaryPath, JsonSerializer.Serialize(Current, SerializerOptions));
             File.Move(temporaryPath, SettingsPath, overwrite: true);
+            return true;
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
                                               or InvalidOperationException)
         {
+            // 真正的写盘失败只记录，不无限重试。
             AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
+            return true;
         }
     }
 

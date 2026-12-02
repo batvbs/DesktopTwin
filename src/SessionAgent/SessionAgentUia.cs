@@ -109,34 +109,44 @@ namespace DesktopTwinSessionAgent
 
             // 不用 FindAll：它会先物化全部后代再按 maxResults 截断，
             // 大文档上会长时间占住唯一的控制线程。这里做有界深度优先遍历，
-            // 找到足够结果就停止。
+            // 找到足够结果就停止。父节点不匹配时仍要继续遍历它的子节点。
             var results = new List<object>();
             var stack = new Stack<AutomationElement>();
-            PushChildren(window, stack);
             var truncated = false;
+            bool rootTruncated;
+            var rootChildren = GetChildren(window, out rootTruncated);
+            truncated |= rootTruncated;
+            for (var index = rootChildren.Count - 1; index >= 0; index--)
+            {
+                stack.Push(rootChildren[index]);
+            }
+
             while (stack.Count > 0)
             {
+                var element = stack.Pop();
+                bool childTruncated;
+                var children = GetChildren(element, out childTruncated);
+                truncated |= childTruncated;
+
+                if (Matches(element, name, automationId, className, controlType))
+                {
+                    var described = Describe(element, 0, includePatterns: false);
+                    if (described != null)
+                    {
+                        results.Add(described);
+                    }
+                }
+
                 if (results.Count >= maxResults)
                 {
-                    truncated = true;
+                    // 当前元素还有子节点或栈里还有未访问节点时，结果确实被截断。
+                    truncated |= stack.Count > 0 || children.Count > 0;
                     break;
                 }
 
-                var element = stack.Pop();
-                if (!Matches(element, name, automationId, className, controlType))
+                for (var index = children.Count - 1; index >= 0; index--)
                 {
-                    continue;
-                }
-
-                var described = Describe(element, 0, includePatterns: false);
-                if (described != null)
-                {
-                    results.Add(described);
-                }
-
-                if (results.Count < maxResults)
-                {
-                    PushChildren(element, stack);
+                    stack.Push(children[index]);
                 }
             }
 
@@ -199,16 +209,7 @@ namespace DesktopTwinSessionAgent
             }
         }
 
-        private static void PushChildren(
-            AutomationElement element,
-            Stack<AutomationElement> stack)
-        {
-            var children = GetChildren(element);
-            for (var index = children.Count - 1; index >= 0; index--)
-            {
-                stack.Push(children[index]);
-            }
-        }
+
 
         public static object Get(Dictionary<string, object> args)
         {
@@ -428,7 +429,7 @@ namespace DesktopTwinSessionAgent
 
             lock (Sync)
             {
-                CleanupExpired(DateTime.UtcNow);
+                CleanupExpired(DateTime.UtcNow, evictForCapacity: false);
                 CacheEntry entry;
                 if (ElementCache.TryGetValue(elementId, out entry))
                 {
@@ -533,6 +534,15 @@ namespace DesktopTwinSessionAgent
 
         private static List<AutomationElement> GetChildren(AutomationElement element)
         {
+            bool ignored;
+            return GetChildren(element, out ignored);
+        }
+
+        private static List<AutomationElement> GetChildren(
+            AutomationElement element,
+            out bool truncated)
+        {
+            truncated = false;
             var children = new List<AutomationElement>();
             try
             {
@@ -545,10 +555,17 @@ namespace DesktopTwinSessionAgent
                     child = walker.GetNextSibling(child);
                     guard++;
                 }
+
+                // 超过 1000 个兄弟节点时不能静默漏掉后面的匹配项。
+                if (child != null)
+                {
+                    truncated = true;
+                }
             }
             catch (Exception)
             {
                 // 树遍历中单个节点失效时保留已经拿到的子节点。
+                truncated = true;
             }
 
             return children;
@@ -702,7 +719,7 @@ namespace DesktopTwinSessionAgent
                 if (now - _lastCacheCleanupUtc >= CacheCleanupInterval
                     || ElementCache.Count >= MaxCacheEntries)
                 {
-                    CleanupExpired(now);
+                    CleanupExpired(now, evictForCapacity: true);
                     _lastCacheCleanupUtc = now;
                 }
 
@@ -737,7 +754,7 @@ namespace DesktopTwinSessionAgent
             return AddToCache(element);
         }
 
-        private static void CleanupExpired(DateTime now)
+        private static void CleanupExpired(DateTime now, bool evictForCapacity)
         {
             var expired = new List<int>();
             foreach (var pair in ElementCache)
@@ -753,8 +770,8 @@ namespace DesktopTwinSessionAgent
                 ElementCache.Remove(key);
             }
 
-            // 仍超过上限时一次淘汰约四分之一，避免每次插入都扫描一遍。
-            if (ElementCache.Count >= MaxCacheEntries)
+            // 只有插入需要腾空间时才淘汰未过期条目；查询已有 ID 不能把活条目删掉。
+            if (evictForCapacity && ElementCache.Count >= MaxCacheEntries)
             {
                 var removeCount = Math.Max(1, ElementCache.Count / 4);
                 while (removeCount-- > 0 && ElementCache.Count > 0)

@@ -1715,7 +1715,7 @@ public sealed class ChildSessionService : IDisposable
             var cropY = controlCrop.Y;
 
             if (!TryMapScreenshotRegion(
-                    SmartSizingEnabled,
+                    host.IsSmartSizingActive,
                     desktopSize.Width,
                     desktopSize.Height,
                     hostWidth,

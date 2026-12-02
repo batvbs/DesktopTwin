@@ -167,20 +167,26 @@ public static class ChildSessionProcessLauncher
                 runAsAdministrator,
                 workingDirectory).ConfigureAwait(false);
 
-            // 已经下发后不能再把取消当成「没有启动」：停止轮询并返回
-            // null，让调用方按“已启动但 PID 未知”处理。
+            // 计划任务一旦下发，即使调用方取消，进程仍可能稍后才出现。
+            // 此时不能立刻放行下一个请求，否则它会把这一个迟到的进程
+            // 当成自己的 PID。继续等待启动落定（最多 10 秒），只对当前
+            // 请求返回 null，不把 PID 交给已取消的调用方。
+            var canceled = cancellationToken.IsCancellationRequested;
             var deadline = Environment.TickCount64 + 10_000;
             while (Environment.TickCount64 < deadline)
             {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return null;
-                }
-
+                canceled |= cancellationToken.IsCancellationRequested;
                 var after = GetMatchingProcessIds(fullPath, childSessionId);
                 var newIds = after.Where(id => !before.Contains(id)).ToList();
                 if (newIds.Count == 1)
                 {
+                    if (canceled)
+                    {
+                        AppLog.Info(
+                            $"已取消的启动仍创建了 {fullPath}（pid={newIds[0]}），已等待其落定。");
+                        return null;
+                    }
+
                     return newIds[0];
                 }
 
@@ -193,14 +199,7 @@ public static class ChildSessionProcessLauncher
                     return null;
                 }
 
-                try
-                {
-                    await Task.Delay(150, cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return null;
-                }
+                await Task.Delay(150).ConfigureAwait(false);
             }
 
             return null;

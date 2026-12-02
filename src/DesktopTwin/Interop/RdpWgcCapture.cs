@@ -350,10 +350,15 @@ internal static class RdpWgcCapture
         {
             session.Pool.FrameArrived -= OnFrame;
 
-            // 帧可能在超时和退订之间刚到达；没有交给调用方就必须释放。
-            if (result is null && completion.Task.IsCompletedSuccessfully)
+            if (result is null)
             {
-                completion.Task.Result.Dispose();
+                // 先关闭交接：已拿帧但尚未 TrySetResult 的回调会失败并自行释放；
+                // 已经在任务里的帧则由下面释放。
+                completion.TrySetCanceled();
+                if (completion.Task.IsCompletedSuccessfully)
+                {
+                    completion.Task.Result.Dispose();
+                }
             }
         }
 

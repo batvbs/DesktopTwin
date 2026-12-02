@@ -424,6 +424,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         SendShortcut(strokes, "Win+Tab");
     }
 
+    /// <summary>控件当前实际生效的自适应缩放状态（可能被临时覆盖，未写回设置）。</summary>
+    internal bool IsSmartSizingActive => _smartSizingEnabled;
+
     internal void SetSmartSizing(bool enabled)
     {
         _smartSizingEnabled = enabled;
