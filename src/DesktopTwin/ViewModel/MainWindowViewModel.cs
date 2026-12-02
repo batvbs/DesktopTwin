@@ -1963,7 +1963,7 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// MCP 启动时先切到观看模式，避免启动瞬间本机键鼠与 MCP 抢输入；
     /// 启动完成后允许在观看/控制模式之间运行时切换，MCP 服务不重启。
-    /// 失败时由 MCP 启动流程关闭服务。
+    /// 观看模式无法确认时只记录日志，不阻止 MCP 启动。
     /// </summary>
     private void EnsureMcpWatchMode()
     {
@@ -1981,18 +1981,35 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (!_childSessionService.WatchModeEnabled)
         {
-            _childSessionService.SetWatchModeEnabled(true);
+            try
+            {
+                _childSessionService.SetWatchModeEnabled(true);
+            }
+            catch (Exception exception)
+            {
+                // 观看模式是隔离增强，不是 MCP 的硬前置条件；失败只记录。
+                AppLog.Warn("MCP 无法启用观看模式，继续启动：" + exception.Message, exception);
+            }
         }
 
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         if (!IsWatchModeEnabled)
         {
-            throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
+            AppLog.Warn("MCP 将在控制模式下启动：观看模式未能确认。");
+            return;
         }
 
-        // 设置里的布尔值可能是上次留下的，必须对当前 RDP 输入窗口重新读回。
-        _childSessionService.VerifyWatchModeIsolation();
-        AppLog.Info("MCP 已开启，观看模式已自动启用并验证主桌面输入隔离。");
+        // 设置里的布尔值可能是上次留下的，必须对当前 RDP 输入窗口重新读回；
+        // 读回失败也只记录，不关闭 MCP。
+        try
+        {
+            _childSessionService.VerifyWatchModeIsolation();
+            AppLog.Info("MCP 已开启，观看模式已自动启用并验证主桌面输入隔离。");
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("MCP 观看模式隔离未能确认，继续启动：" + exception.Message, exception);
+        }
     }
 
     private void StopMcpService()
@@ -2683,15 +2700,8 @@ public partial class MainWindowViewModel : ObservableObject
                 var isolationMessage = string.IsNullOrWhiteSpace(e.Message)
                     ? "输入或启动项隔离失败。"
                     : e.Message;
-                AppLog.Error("输入或启动项隔离失败，开始关闭 MCP 并注销子会话：" + isolationMessage);
-
-                // 不按 McpEnabled 门控：开关可能已被写成 false，但 listener 引用或监听
-                // 仍因上一次 stop 失败而残留。统一路径会尽力 stop 两次，并无条件
-                // 持久化 false、关闭 UI、刷新状态，且只发一条含端口残留告警的通知。
-                _mcpEnablementCoordinator.DisableForIsolationFailure(
-                    Locale.Get("Notify.IsolationFailed.Title"),
-                    isolationMessage,
-                    notifyUser: true);
+                // 隔离失败不再关闭 MCP；保持监听和开关状态，只记录日志。
+                AppLog.Warn("输入或启动项隔离失败，MCP 保持运行：" + isolationMessage);
             }));
     }
 

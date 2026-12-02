@@ -406,7 +406,15 @@ internal sealed class LaunchManagerWindow : FluentWindow
             return;
         }
 
-        _previewStatus.Text = Locale.Format("LaunchManager.PreviewCount", preview.Items.Count);
+        var breakdown = string.Join(
+            "，",
+            preview.Items
+                .GroupBy(item => item.Category)
+                .Select(group => group.Key + " " + group.Count()));
+        _previewStatus.Text = Locale.Format(
+            "LaunchManager.PreviewCount",
+            preview.Items.Count,
+            breakdown);
         foreach (var group in preview.Items.GroupBy(item => item.Category))
         {
             _previewPanel.Children.Add(new TextBlock

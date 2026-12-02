@@ -198,8 +198,6 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// 可随时被用户改动的设置，否则连接使用 Explorer 时可能跳过门卫检查，
     /// 或连接使用门卫时误按 Explorer 模式收尾。
     /// </summary>
-    internal bool UsesAlternateShell => _useAlternateShell;
-
     internal void ConnectToChildSession(DrawingSize desktopSize)
     {
         if (ConnectedState != 0)
@@ -252,22 +250,31 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         var hookMode = GetSafeKeyboardHookMode(
             _sendSystemShortcutsToRemote,
             _inputBlocked);
-        RunComStep(Locale.Get("Rdp.Step.ShortcutTarget"), () =>
+        try
         {
-            SetComProperty(securedSettings, "KeyboardHookMode", hookMode);
-
-            // 这个属性既决定 RDP 是否安装本机键盘钩子，也决定组合键是否转发到
-            // 远程会话。观看模式下读不回来或值不一致时不能继续连接，否则本地
-            // 热键可能被远程会话截获。
-            var actual = GetComProperty(securedSettings, "KeyboardHookMode");
-            if (!MatchesKeyboardHookMode(actual, hookMode))
+            RunComStep(Locale.Get("Rdp.Step.ShortcutTarget"), () =>
             {
-                throw new COMException(
-                    $"KeyboardHookMode 读回 {actual ?? "(空)"}，期望 {hookMode}。");
-            }
+                SetComProperty(securedSettings, "KeyboardHookMode", hookMode);
 
-            AppLog.Info($"KeyboardHookMode 已写入 {hookMode}，读回 {actual}。");
-        });
+                // 这个属性既决定 RDP 是否安装本机键盘钩子，也决定组合键是否转发到
+                // 远程会话。读不回来或值不一致时只记录日志，不阻止用户连接。
+                var actual = GetComProperty(securedSettings, "KeyboardHookMode");
+                if (!MatchesKeyboardHookMode(actual, hookMode))
+                {
+                    AppLog.Warn(
+                        $"KeyboardHookMode 读回 {actual ?? "(空)"}，期望 {hookMode}；继续连接。");
+                }
+                else
+                {
+                    AppLog.Info($"KeyboardHookMode 已写入 {hookMode}，读回 {actual}。");
+                }
+            });
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn("KeyboardHookMode 设置或读回失败，继续连接。", exception);
+        }
         RunComStep(Locale.Get("Rdp.Step.AudioRedirection"), () =>
             SetComProperty(
                 securedSettings,

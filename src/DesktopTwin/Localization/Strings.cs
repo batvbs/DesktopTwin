@@ -485,7 +485,7 @@ internal static class Strings
         Pair("LaunchManager.PreviewDisabledHint", "开启后会在这里列出连接时将被禁用的启动项（下次连接生效）。"),
         Pair("LaunchManager.PreviewLoading", "正在读取启动项…"),
         Pair("LaunchManager.PreviewEmpty", "没有发现可禁用的启动项。"),
-        Pair("LaunchManager.PreviewCount", "连接后将禁用 {0} 项（下次连接生效）。"),
+        Pair("LaunchManager.PreviewCount", "连接后将禁用 {0} 项：{1}（下次连接生效）。"),
         Pair("LaunchManager.PreviewFailed", "读取启动项失败：{0}"),
         Pair("LaunchManager.InvalidPath", "请输入完整路径。"),
         Pair("LaunchManager.InvalidExecutable", "只能选择本地驱动器上存在的 .exe 文件。"),

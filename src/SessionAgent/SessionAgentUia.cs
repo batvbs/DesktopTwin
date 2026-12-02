@@ -10,8 +10,9 @@ namespace DesktopTwinSessionAgent
     /// 分身会话内的 UI Automation 操作。
     ///
     /// 这里只运行在分身端的控制线程上，元素全部来自分身桌面；主进程不会直接
-    /// 持有跨会话的 UIA 元素。高权限窗口的 UIA 仍会被 UIPI 拦截，调用方应
-    /// 根据 access_denied 错误改用 transport=rdp 的坐标输入。
+    /// 持有跨会话的 UIA 元素。代理以管理员权限运行时可以操作同一用户的管理员
+    /// 窗口；代理降级为普通权限后，高完整性窗口的 UIA 会被 UIPI 拦截并返回
+    /// access_denied。
     /// </summary>
     internal static class UiaOperations
     {

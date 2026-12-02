@@ -230,7 +230,7 @@ internal sealed class McpProtocolHandler
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
-            // 分身代理不在线时，auto/rdp 仍可改走主进程的 RDP 输入通道。
+            // 分身代理不在线时，auto/rdp 截图仍可改走主进程的 RDP 捕获通道。
             if (screenshotTool
                 && autoTransport
                 && screenshotNative
@@ -266,8 +266,8 @@ internal sealed class McpProtocolHandler
 
         if (!agentResult.Ok)
         {
-            // auto 模式：代理路径失败时尝试 RDP 注入/捕获。高权限窗口的 UIPI
-            // 失败通常表现为代理返回错误，这里给调用方一次透明的回退机会。
+            // auto 模式：代理截图失败时尝试主进程 RDP 捕获，给调用方一次
+            // 透明的回退机会。
             if (_hostController is not null
                 && screenshotTool
                 && autoTransport

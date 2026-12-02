@@ -578,7 +578,7 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 已连接控制但本轮 Explorer/输入隔离验证可能仍在进行时，等待验证结果，
+    /// 已连接控制但本轮登录完成事件可能仍在处理时，等待会话建立结果，
     /// 不能把 ConnectedState==1 直接当成启动成功。
     /// </summary>
     private async Task<bool> WaitForEstablishedSessionAsync(CancellationToken cancellationToken)
@@ -1058,7 +1058,7 @@ public sealed class ChildSessionService : IDisposable
         if (window.RdpHost.ConnectedState != 1 || !sessionUsable)
         {
             // 这次要重新建立连接：旧会话的「登录验证完成」标记失效，
-            // 必须等本轮 Explorer/输入隔离验证通过后才能返回成功。
+            // 必须等本轮登录完成事件处理完才能返回成功。
             Volatile.Write(ref _sessionEstablished, 0);
             if (!ChildSessionNativeMethods.TryQueryChildSessionId(out var sessionId))
             {
@@ -1413,7 +1413,7 @@ public sealed class ChildSessionService : IDisposable
         else if (enabled)
         {
             // 尚未创建 RDP 控件时只记录期望状态；真正登录后 OnRdpLoginCompleted
-            // 会重新施加并验证，未验证通过就终止本次连接。
+            // 会重新施加并记录验证结果。
             result = RdpInputWindowApplyResult.WindowMissing;
         }
 
@@ -2172,7 +2172,7 @@ public sealed class ChildSessionService : IDisposable
         {
             AppLog.Warn("准备启动项隔离时出错。", exception);
             result = StartupSnoozeResult.Fail(
-                "准备启动项隔离时出错，已取消连接：" + exception.Message);
+                "准备启动项隔离时出错，继续连接：" + exception.Message);
         }
 
         if (!result.Success && suppress && service.IsSnoozed)
@@ -2249,14 +2249,13 @@ public sealed class ChildSessionService : IDisposable
                 previous.Dispose();
             }
         }
-        catch (Exception exception) when (exception is ArgumentException or IOException
-                                              or InvalidOperationException
-                                              or System.Security.SecurityException)
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
         {
-            // 守卫没有起来就无法保证子会话不会再启动本机启动项。
-            // 让 StartCoreAsync 的统一失败路径恢复隔离并取消连接。
-            throw new InvalidOperationException(
-                "启动子会话启动项守卫失败，已取消连接：" + exception.Message,
+            // 守卫只是兜底手段，构造失败不应阻止用户启动分身；继续连接，
+            // 启动项隔离仍按本次已写入的日志在断开/退出时恢复。
+            AppLog.Warn(
+                "启动子会话启动项守卫失败，继续连接：" + exception.Message,
                 exception);
         }
     }
@@ -2845,15 +2844,22 @@ public sealed class ChildSessionService : IDisposable
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
         AttachRdpHost(_desktopWindow);
 
-        // 控件刚创建时还没有 Input Capture Window，但必须先写入观看模式的期望状态；
-        // MCP 开启期间如果无法确认输入隔离，失败关闭窗口，不能带着未隔离状态继续连接。
-        if (WatchModeEnabled
-            && _desktopWindow.RdpHost.SetInputBlocked(true) == RdpInputWindowApplyResult.Failed)
+        // 控件刚创建时还没有 Input Capture Window，但必须先写入观看模式的期望状态。
+        // 隔离失败只记录日志，不阻止用户启动分身；后续登录完成时还会再次尝试。
+        if (WatchModeEnabled)
         {
-            _desktopWindow.AllowClose = true;
-            _desktopWindow.Close();
-            _desktopWindow = null;
-            throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
+            try
+            {
+                if (_desktopWindow.RdpHost.SetInputBlocked(true)
+                    == RdpInputWindowApplyResult.Failed)
+                {
+                    AppLog.Warn("观看模式输入隔离未能确认，继续启动分身。");
+                }
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("观看模式输入隔离出错，继续启动分身。", exception);
+            }
         }
         return _desktopWindow;
     }
@@ -3381,207 +3387,6 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 登录事件可能早于替代 shell 进程创建。短暂轮询并绑定当前子会话身份，
-    /// 只有确认门卫仍在该会话中运行才允许继续；超时交由统一隔离失败路径注销。
-    /// </summary>
-    private static async Task<(bool Confirmed, string Error)> WaitForShellGateAsync()
-    {
-        var error = "未能在分身中确认外壳门卫。";
-        const int attempts = 40;
-        for (var attempt = 0; attempt < attempts; attempt++)
-        {
-            if (SessionAgentService.TryConfirmShellGateProcess(out error))
-            {
-                return (true, string.Empty);
-            }
-
-            if (attempt + 1 < attempts)
-            {
-                await Task.Delay(250).ConfigureAwait(true);
-            }
-        }
-
-        return (false, error);
-    }
-
-    /// <summary>
-    /// 登录事件之后确认真正的可见桌面已经启动。只接受本次子会话中路径严格等于
-    /// <c>%WINDIR%\explorer.exe</c> 的进程，并在返回成功前再次复核会话身份和
-    /// 进程创建时间，避免 PID 复用或旧会话事件造成误判。
-    /// </summary>
-    private static async Task<(bool Confirmed, string Error)> WaitForExplorerAsync()
-    {
-        const int attempts = 41;
-        var genericError = "未能在分身中确认可见的 Explorer 桌面。";
-        if (!SessionAgentService.TryCaptureChildSessionIdentity(out var identity, out var identityError))
-        {
-            return (false, genericError + identityError);
-        }
-
-        if (!TryGetExpectedExplorerPath(out var expectedExplorerPath))
-        {
-            return (false, genericError + "无法确定 Windows Explorer 的标准路径。");
-        }
-
-        var candidate = default(ProcessNativeMethods.ProcessIdentitySnapshot);
-        var lastError = string.Empty;
-        for (var attempt = 0; attempt < attempts; attempt++)
-        {
-            if (candidate.IsComplete)
-            {
-                if (TryConfirmExplorerCandidate(identity, expectedExplorerPath, candidate, out var confirmError))
-                {
-                    return (true, string.Empty);
-                }
-
-                lastError = confirmError;
-                candidate = default;
-            }
-
-            if (TryFindExplorerInSession(identity, expectedExplorerPath, out var found, out var findError))
-            {
-                candidate = found;
-                lastError = string.Empty;
-            }
-            else
-            {
-                lastError = findError;
-            }
-
-            if (attempt + 1 < attempts)
-            {
-                await Task.Delay(250).ConfigureAwait(true);
-            }
-        }
-
-        // 第 41 次探测可能刚找到候选，但循环随即结束。返回失败前再做一次
-        // 完整的会话与进程身份复核，避免把最后一次成功探测误报为失败。
-        if (candidate.IsComplete)
-        {
-            if (TryConfirmExplorerCandidate(
-                    identity,
-                    expectedExplorerPath,
-                    candidate,
-                    out var finalError))
-            {
-                return (true, string.Empty);
-            }
-
-            lastError = finalError;
-        }
-
-        return (false, string.IsNullOrWhiteSpace(lastError)
-            ? genericError
-            : genericError + lastError);
-    }
-
-    private static bool TryFindExplorerInSession(
-        SessionAgentService.ChildSessionIdentity identity,
-        string expectedExplorerPath,
-        out ProcessNativeMethods.ProcessIdentitySnapshot snapshot,
-        out string error)
-    {
-        snapshot = default;
-        Process[] processes;
-        try
-        {
-            processes = Process.GetProcessesByName("explorer");
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-                                              or Win32Exception or NotSupportedException)
-        {
-            error = "枚举 Explorer 进程失败：" + exception.Message;
-            return false;
-        }
-
-        try
-        {
-            foreach (var process in processes)
-            {
-                int processId;
-                try
-                {
-                    processId = process.Id;
-                }
-                catch (InvalidOperationException)
-                {
-                    continue;
-                }
-
-                if (!ProcessNativeMethods.TryGetProcessIdentity(
-                        processId,
-                        out var current,
-                        out _)
-                    || !IsExactExplorerCandidate(
-                        current.SessionId,
-                        current.ImagePath,
-                        identity.SessionId,
-                        expectedExplorerPath))
-                {
-                    continue;
-                }
-
-                snapshot = current;
-                error = string.Empty;
-                return true;
-            }
-        }
-        finally
-        {
-            foreach (var process in processes)
-            {
-                process.Dispose();
-            }
-        }
-
-        error = "没有找到属于本次子会话的标准 Explorer 进程。";
-        return false;
-    }
-
-    private static bool TryConfirmExplorerCandidate(
-        SessionAgentService.ChildSessionIdentity identity,
-        string expectedExplorerPath,
-        ProcessNativeMethods.ProcessIdentitySnapshot candidate,
-        out string error)
-    {
-        if (!SessionAgentService.TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        if (!ProcessNativeMethods.TryGetProcessIdentity(
-                candidate.ProcessId,
-                out var current,
-                out var processError))
-        {
-            error = "无法重新读取 Explorer 进程身份，Win32 错误 " + processError + "。";
-            return false;
-        }
-
-        if (current.SessionId != candidate.SessionId
-            || current.CreationTimeUtc != candidate.CreationTimeUtc
-            || !IsExactExplorerCandidate(
-                current.SessionId,
-                current.ImagePath,
-                identity.SessionId,
-                expectedExplorerPath))
-        {
-            error = "Explorer 进程身份在确认期间发生变化。";
-            return false;
-        }
-
-        // 进程身份读取本身可能与子会话注销/重新登录交错。成功返回前最后再确认
-        // 会话仍属于同一登录，避免旧 Explorer 在 PID 查询期间被新会话复用。
-        if (!SessionAgentService.TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        error = string.Empty;
-        return true;
-    }
-
-    /// <summary>
     /// 严格判定“本次子会话中标准路径的 Explorer”。会话号必须完全一致，
     /// 路径必须已经归一化并等于预期全路径；任何缺失都返回 false。
     /// </summary>
@@ -3621,19 +3426,6 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
-    private static bool TryGetExpectedExplorerPath(out string expectedExplorerPath)
-    {
-        expectedExplorerPath = string.Empty;
-        var windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (string.IsNullOrWhiteSpace(windowsDirectory))
-        {
-            return false;
-        }
-
-        var candidate = Path.Combine(windowsDirectory, "explorer.exe");
-        return ProcessNativeMethods.TryNormalizeImagePath(candidate, out expectedExplorerPath);
-    }
-
     // RDP 报告连接成功后稍作等待，让新分身会话的桌面初始化完成。
     // 使用 OnLoginComplete 等待实际登录完成，避免依赖固定时长的延时。
     private async void OnRdpLoginCompleted(object? sender, EventArgs e)
@@ -3644,9 +3436,8 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 会话登录事件属于事件到达时的这一代连接。下面的可见桌面验证可能等待
-        // 十秒；这期间用户完全可能注销并重新启动，因此代际必须在这里冻结，
-        // 不能在 await 之后读取最新值，否则旧事件会把新会话误判为失败并注销。
+        // 会话登录事件属于事件到达时的这一代连接；这期间用户完全可能注销并
+        // 重新启动，因此代际必须在这里冻结，不能在后续处理之后读取最新值。
         var loginGeneration = Volatile.Read(ref _startGeneration);
 
         // 迟到事件可能在暂停期间排进调度队列。这里必须先于任何共享字段写入
@@ -3659,7 +3450,6 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 外壳模式读控件在发起 Connect 时冻结的选择，不能读可随时切换的设置。
         // 控件也必须仍是当前桌面窗口的控件，避免已销毁窗口的迟到事件操作新连接。
         var rdpHost = sender as RdpActiveXHost;
         if (rdpHost is null || !ReferenceEquals(rdpHost, _desktopWindow?.RdpHost))
@@ -3668,10 +3458,9 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        var usesAlternateShell = rdpHost.UsesAlternateShell;
         var watchMode = WatchModeEnabled;
-        // 只有发起这次登录的连接尝试才能提交成功；下面的桌面验证要等十几秒，
-        // 期间可能已经超时并开始了新一轮，不能把成功写到新一轮的完成源上。
+        // 只有发起这次登录的连接尝试才能提交成功；期间可能已经超时并开始了
+        // 新一轮，不能把成功写到新一轮的完成源上。
         var attemptCompletion = _connectionAttemptCompletionSource;
         bool IsCurrentAttempt() =>
             ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion)
@@ -3685,71 +3474,12 @@ public sealed class ChildSessionService : IDisposable
         _startupGuard?.NotifyLoginCompleted();
 
         // 输入窗口每次连接都会新建，观看模式需要重新施加到新窗口上。
-        // 这里必须读回原生窗口状态，不能只相信设置值；失败立即注销，不能带着
-        // 可接收本机输入的 RDP 窗口继续运行。此步骤必须早于桌面验证的等待。
+        // 读回失败只记录日志，不阻止用户继续使用分身。
         var inputResult = rdpHost.SetInputBlocked(watchMode);
         if (watchMode && inputResult != RdpInputWindowApplyResult.Applied)
         {
-            if (!IsCurrentAttempt())
-            {
-                AppLog.Info("忽略已被后续启动取代的登录验证失败事件。");
-                return;
-            }
-
-            var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-            _ = AbortForIsolationFailureAsync(
-                sessionId,
-                Locale.Get("Rdp.Error.WatchModeEnforceFailed"),
-                loginGeneration);
-            return;
-        }
-
-        if (usesAlternateShell)
-        {
-            // 启动项隔离的真正边界在这里：仅仅写入了 StartProgram 还不够，
-            // 必须证明当前会话里隐藏门卫已经运行。否则 Explorer 可能已按默认
-            // shell 启动，此时继续连接会把开机启动程序带进分身。
-            var gate = await WaitForShellGateAsync();
-            if (!gate.Confirmed)
-            {
-                if (!IsCurrentAttempt())
-                {
-                    AppLog.Info("忽略已被后续启动取代的替代外壳验证失败。");
-                    return;
-                }
-
-                var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-                _ = AbortForIsolationFailureAsync(
-                    sessionId,
-                    "替代外壳验证失败，已注销分身：" + gate.Error,
-                    loginGeneration);
-                return;
-            }
-
-            AppLog.Info("已确认分身由 DesktopTwin 隐藏外壳门卫接管。");
-        }
-        else
-        {
-            // 默认路径必须是用户可见的 Windows 桌面。只看到 RDP 登录动画或黑屏
-            // 不能算成功：必须证明本次子会话确实运行了标准的 explorer.exe。
-            var explorer = await WaitForExplorerAsync();
-            if (!explorer.Confirmed)
-            {
-                if (!IsCurrentAttempt())
-                {
-                    AppLog.Info("忽略已被后续启动取代的可见桌面验证失败。");
-                    return;
-                }
-
-                var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-                _ = AbortForIsolationFailureAsync(
-                    sessionId,
-                    "可见桌面验证失败，已注销分身：" + explorer.Error,
-                    loginGeneration);
-                return;
-            }
-
-            AppLog.Info("已确认本次分身运行了标准 Explorer 可见桌面。");
+            // 输入隔离未能确认只记录日志，不再注销会话或阻止用户使用分身。
+            AppLog.Warn("登录完成后观看模式输入隔离未能确认，继续连接。");
         }
 
         if (!IsCurrentLoginGeneration(
@@ -3758,14 +3488,14 @@ public sealed class ChildSessionService : IDisposable
             || Volatile.Read(ref _isolationFailureInProgress) != 0
             || !IsCurrentAttempt())
         {
-            // 门卫验证成功也不能让旧连接或已判定隔离失败的连接继续消费
-            // 新连接的完成源、自动启动标记或设置状态。
+            // 旧连接或已判定隔离失败的连接不能继续消费新连接的完成源、
+            // 自动启动标记或设置状态。
             AppLog.Info("忽略已被后续启动或隔离失败取代的 RDP 登录完成事件。");
             return;
         }
 
         // 登录回调可能晚于一次异常断开：宿主已不再连接，或子会话已经退出时，
-        // 不能把旧出的 explorer 验证结果提交成一次成功连接。
+        // 不能把迟到的登录结果提交成一次成功连接。
         var confirmedSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
         if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) != 1
             || confirmedSessionId is null
@@ -3783,7 +3513,7 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 只有输入与外壳隔离都确认后，才允许提交共享的连接成功状态。
+        // 输入与外壳隔离只记录日志，不再拦截连接成功。
         _lastConnectionFailure = null;
         _initialConnectionRetriesRemaining = 0;
         _connectionRetryInProgress = false;

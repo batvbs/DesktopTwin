@@ -243,9 +243,6 @@ internal sealed class SessionAgentService : IDisposable
     /// </summary>
     public event EventHandler<string>? ElevationFallback;
 
-    /// <summary>当前代理是否以管理员权限运行。</summary>
-    internal bool IsElevated { get; private set; } = true;
-
     private bool _elevationFallbackNotified;
 
     /// <summary>
@@ -410,127 +407,6 @@ internal sealed class SessionAgentService : IDisposable
         {
             return false;
         }
-    }
-
-    /// <summary>
-    /// 枚举当前子会话中的外壳门卫。只认会话号、登录时间与完整镜像路径，
-    /// 绝不按进程名或模糊路径放行。更新过程中仍运行的旧文件允许 .old 别名，
-    /// 但别名必须来自受保护的固定安装目录。
-    /// </summary>
-    internal static bool TryConfirmShellGateProcess(out string error)
-    {
-        error = string.Empty;
-        if (!TryCaptureChildSessionIdentity(out var identity, out error))
-        {
-            return false;
-        }
-
-        if (!TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        var presence = ProbeShellGateProcess(identity);
-        if (presence != AgentProcessPresence.Matching)
-        {
-            error = presence switch
-            {
-                AgentProcessPresence.Absent => "子会话中没有已确认的外壳门卫进程。",
-                AgentProcessPresence.Conflict => "子会话中存在同名但路径不符的外壳门卫进程，拒绝继续。",
-                _ => "无法确认子会话外壳门卫进程的身份。"
-            };
-            return false;
-        }
-
-        if (!TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    private static AgentProcessPresence ProbeShellGateProcess(ChildSessionIdentity identity)
-    {
-        if (!identity.IsComplete)
-        {
-            return AgentProcessPresence.Unknown;
-        }
-
-        var processName = Path.GetFileNameWithoutExtension(ShellGateFileName);
-        Process[] candidates;
-        try
-        {
-            candidates = Process.GetProcessesByName(processName);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-                                              or System.ComponentModel.Win32Exception
-                                              or NotSupportedException
-                                              or System.Security.SecurityException)
-        {
-            AppLog.Warn("无法枚举外壳门卫候选进程，无法确认其存在。", exception);
-            return AgentProcessPresence.Unknown;
-        }
-
-        var identities = new List<(int? SessionId, string? ImagePath)>();
-        try
-        {
-            foreach (var process in candidates)
-            {
-                int? processSessionId = null;
-                try
-                {
-                    processSessionId = process.SessionId;
-                }
-                catch (Exception exception) when (exception is InvalidOperationException
-                                                      or System.ComponentModel.Win32Exception
-                                                      or NotSupportedException
-                                                      or System.Security.SecurityException)
-                {
-                    identities.Add((null, null));
-                    continue;
-                }
-
-                if (processSessionId <= 0)
-                {
-                    identities.Add((processSessionId, null));
-                    continue;
-                }
-
-                if ((uint)processSessionId.Value != identity.SessionId)
-                {
-                    continue;
-                }
-
-                string? processPath = null;
-                try
-                {
-                    processPath = process.MainModule?.FileName;
-                }
-                catch (Exception exception) when (exception is InvalidOperationException
-                                                      or System.ComponentModel.Win32Exception
-                                                      or NotSupportedException
-                                                      or System.Security.SecurityException)
-                {
-                    // 分类器会把身份不完整的候选判为 Unknown。
-                }
-
-                identities.Add((processSessionId, processPath));
-            }
-        }
-        finally
-        {
-            foreach (var process in candidates)
-            {
-                process.Dispose();
-            }
-        }
-
-        return ClassifyAgentProcessPresence(
-            DefaultShellGatePath,
-            identity,
-            identities,
-            [DefaultShellGatePath + ".old"]);
     }
 
     /// <summary>
@@ -815,7 +691,6 @@ internal sealed class SessionAgentService : IDisposable
     /// <returns>是否已下发启动任务。</returns>
     private void ReportElevationFallback(string reason)
     {
-        IsElevated = false;
         AppLog.Warn(reason);
         if (_elevationFallbackNotified)
         {
@@ -832,7 +707,6 @@ internal sealed class SessionAgentService : IDisposable
 
     private void MarkElevated()
     {
-        IsElevated = true;
         _elevationFallbackNotified = false;
     }
 

@@ -910,7 +910,7 @@ public sealed class StartupSnoozeService
                 var preMutationBlock = GetNewSessionIsolationBlockResult();
                 if (preMutationBlock is not null)
                 {
-                    AppLog.Warn("关停启动项前检测到子会话出现或状态未知，已保留关停日志并取消连接。");
+                    AppLog.Warn("关停启动项前检测到子会话出现或状态未知，已保留关停日志，跳过本次隔离。");
                     return StartupSnoozeResult.Fail(
                         preMutationBlock.Message + " 启动项隔离尚未执行，关停日志已保留。",
                         warnings);
@@ -943,7 +943,7 @@ public sealed class StartupSnoozeService
                     var emptyJournalBlock = GetNewSessionIsolationBlockResult();
                     if (emptyJournalBlock is not null)
                     {
-                        AppLog.Warn("空启动项清单完成前检测到子会话出现或状态未知，已取消连接。");
+                        AppLog.Warn("空启动项清单完成前检测到子会话出现或状态未知，已保留关停日志，跳过本次隔离。");
                         return StartupSnoozeResult.Fail(
                             emptyJournalBlock.Message + " 空关停日志已保留，未连接分身。",
                             warnings);
@@ -964,7 +964,7 @@ public sealed class StartupSnoozeService
                     // 下次启动会先按它恢复（空清单是无操作），不能继续连接。
                     AppLog.Warn("保存空的启动项关停日志失败。", exception);
                     return StartupSnoozeResult.Fail(
-                        "保存启动项关停日志失败，已取消启动：" + exception.Message,
+                        "保存启动项关停日志失败，跳过本次启动项隔离：" + exception.Message,
                         warnings);
                 }
 
@@ -1040,7 +1040,7 @@ public sealed class StartupSnoozeService
                     }
 
                     AppLog.Warn(
-                        "关停启动项期间检测到子会话出现或状态未知，已保留日志并取消连接。"
+                        "关停启动项期间检测到子会话出现或状态未知，已保留日志，跳过本次隔离。"
                         + persistProblem);
                     return StartupSnoozeResult.Fail(
                         postWriteBlock.Message
@@ -3001,8 +3001,7 @@ public sealed class StartupSnoozeService
     private static string BuildBlockedReason(IReadOnlyList<string> blockedStartupItems)
     {
         var application = Environment.ProcessPath ?? "DesktopTwin.exe";
-        return "启动项隔离不完整，已取消连接："
-            + string.Join("；", blockedStartupItems)
+        return string.Join("；", blockedStartupItems)
             + "。如果系统或安全软件拦截，请只允许精确程序 "
             + application
             + " 修改启动项和结束分身内启动程序；不要放行被拦截的启动程序，也不要关闭安全软件自保护。";

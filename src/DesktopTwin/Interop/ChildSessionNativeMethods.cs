@@ -757,9 +757,6 @@ internal static class ChildSessionNativeMethods
     internal static bool IsVisibleWindow(IntPtr window) =>
         window != IntPtr.Zero && IsWindowVisibleNative(window);
 
-    internal static void ShowWindowForCapture(IntPtr window) =>
-        _ = ShowWindowNative(window, 4); // SW_SHOWNOACTIVATE
-
     internal static bool ForceShowWindowForCapture(IntPtr window)
     {
         if (window == IntPtr.Zero)
@@ -802,9 +799,6 @@ internal static class ChildSessionNativeMethods
             swpNoZOrder | swpNoActivate | swpShowWindow)
                && IsWindowVisibleNative(window);
     }
-
-    internal static void HideWindowForCapture(IntPtr window) =>
-        _ = ShowWindowNative(window, 0); // SW_HIDE
 
     internal static bool TryGetWindowRect(
         IntPtr window,
