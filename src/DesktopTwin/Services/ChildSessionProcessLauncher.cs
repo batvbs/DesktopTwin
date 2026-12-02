@@ -1177,13 +1177,13 @@ public static class ChildSessionProcessLauncher
     /// 在分身会话里运行一条终端命令（cmd.exe + 脚本），可选管理员权限。
     /// 与 <see cref="RunInSession"/> 的区别是允许选择 RunLevel Highest。
     /// </summary>
-    internal static void RunCommandInSession(
+    internal static string RunCommandInSession(
         uint sessionId,
         string executablePath,
         string arguments,
         bool runAsAdministrator)
     {
-        LaunchWithTemporaryTask(
+        return LaunchWithTemporaryTask(
             sessionId,
             executablePath,
             arguments,
@@ -1191,7 +1191,74 @@ public static class ChildSessionProcessLauncher
             runAsAdministrator);
     }
 
-    private static void LaunchWithTemporaryTask(
+    /// <summary>
+    /// 取消命令对应的临时计划任务：先停止正在运行的实例，再删除任务定义。
+    /// 调用方在命令超时或取消后用它避免任务在 45 秒延迟清理前再次拉起命令。
+    /// </summary>
+    internal static void TryCancelTemporaryTask(string taskName)
+    {
+        if (!IsManagedTemporaryTaskName(taskName))
+        {
+            return;
+        }
+
+        object? schedulerObject = null;
+        object? rootFolderObject = null;
+        object? taskObject = null;
+        try
+        {
+            EnsureTaskSchedulerIsTrusted();
+            var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+            if (schedulerType is null)
+            {
+                return;
+            }
+
+            schedulerObject = Activator.CreateInstance(schedulerType);
+            if (schedulerObject is null)
+            {
+                return;
+            }
+
+            dynamic scheduler = schedulerObject;
+            scheduler.Connect();
+            rootFolderObject = scheduler.GetFolder("\\");
+            dynamic rootFolder = rootFolderObject;
+            taskObject = rootFolder.GetTask(taskName);
+            if (taskObject is null)
+            {
+                return;
+            }
+
+            dynamic task = taskObject;
+            try
+            {
+                task.Stop(null);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn($"停止临时计划任务 {taskName} 失败。", exception);
+            }
+
+            rootFolder.DeleteTask(taskName, 0);
+        }
+        catch (Exception exception) when (exception is COMException
+                                              or InvalidOperationException
+                                              or UnauthorizedAccessException
+                                              or System.Security.SecurityException
+                                              or IOException)
+        {
+            AppLog.Warn($"取消临时计划任务 {taskName} 失败，留给启动清扫。", exception);
+        }
+        finally
+        {
+            ReleaseComObject(taskObject);
+            ReleaseComObject(rootFolderObject);
+            ReleaseComObject(schedulerObject);
+        }
+    }
+
+    private static string LaunchWithTemporaryTask(
         uint childSessionId,
         string executablePath,
         string arguments,
@@ -1338,6 +1405,8 @@ public static class ChildSessionProcessLauncher
             ReleaseComObject(rootFolderObject);
             ReleaseComObject(schedulerObject);
         }
+
+        return taskName;
     }
 
     /// <summary>

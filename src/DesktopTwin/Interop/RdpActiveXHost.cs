@@ -688,8 +688,10 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         var hookMode = readKeyboardHookMode();
         if (!MatchesKeyboardHookMode(hookMode, expectedKeyboardHookMode))
         {
-            throw new COMException(
-                $"连接前 KeyboardHookMode 读回 {hookMode ?? "(空)"}，期望 {expectedKeyboardHookMode}。");
+            // 与运行期策略保持一致：键盘钩子未确认时只记录日志，不阻止连接。
+            AppLog.Warn(
+                $"连接前 KeyboardHookMode 读回 {hookMode ?? "(空)"}，"
+                + $"期望 {expectedKeyboardHookMode}；继续连接。");
         }
 
         if (requireClipboardIsolation)

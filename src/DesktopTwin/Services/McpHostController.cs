@@ -581,7 +581,7 @@ internal sealed class McpHostController : IMcpHostController
             ["sessionId"] = sessionId is { } id ? JsonValue.Create(id) : null,
             ["sessionExists"] = sessionId is not null,
             ["desktopVisible"] = _session.IsDesktopVisible,
-            ["watchMode"] = _session.WatchModeEnabled,
+            ["watchMode"] = _session.WatchModeVerified,
             ["muted"] = _session.AudioMuted,
             ["width"] = size.Width,
             ["height"] = size.Height

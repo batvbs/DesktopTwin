@@ -27,6 +27,19 @@ public sealed class ChildSessionTerminalRunnerTests
     }
 
     [Fact]
+    public void 终端脚本转义工作目录中的百分号并检查cd失败()
+    {
+        var script = ChildSessionTerminalRunner.BuildScript(
+            @"C:\100%\work",
+            @"C:\temp\command.cmd",
+            @"C:\temp\output.txt",
+            @"C:\temp\exit.txt");
+
+        Assert.Contains(@"cd /d ""C:\100%%\work""", script);
+        Assert.Contains("if errorlevel 1", script);
+    }
+
+    [Fact]
     public void 输出读取在字符上限处截断()
     {
         var path = Path.GetTempFileName();

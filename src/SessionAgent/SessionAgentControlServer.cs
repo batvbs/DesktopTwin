@@ -59,7 +59,15 @@ namespace DesktopTwinSessionAgent
             _hostSessionId = hostSessionId;
             _log = log;
             _expectedUserSid = WindowsIdentity.GetCurrent().User;
-            _requireElevatedClient = SessionAgentTokenHelper.IsCurrentProcessElevated();
+            var elevationState = SessionAgentTokenHelper.GetElevationState();
+            if (elevationState == SessionAgentElevationState.Unknown)
+            {
+                throw new InvalidOperationException(
+                    "无法确认分身端的完整性级别，拒绝启动控制管道。");
+            }
+
+            _requireElevatedClient =
+                elevationState == SessionAgentElevationState.Elevated;
             if (_requireElevatedClient && _expectedUserSid == null)
             {
                 throw new InvalidOperationException("无法确定管理员代理的当前用户 SID。");
@@ -147,6 +155,12 @@ namespace DesktopTwinSessionAgent
 
         private void HandleConnection(NamedPipeServerStream pipe)
         {
+            if (SessionAgentTokenHelper.IdentityCompromised)
+            {
+                Log("代理身份已不可信，拒绝后续控制请求。");
+                return;
+            }
+
             if (!IsAuthorizedClient(pipe))
             {
                 return;
@@ -708,7 +722,9 @@ namespace DesktopTwinSessionAgent
             return new Dictionary<string, object> { { "x", x }, { "y", y } };
         }
 
-        public static object MouseClick(Dictionary<string, object> args)
+        public static object MouseClick(
+            Dictionary<string, object> args,
+            Func<bool> validateBeforeMouseDown = null)
         {
             var x = GetInt(args, "x", null, null);
             var y = GetInt(args, "y", null, null);
@@ -717,6 +733,13 @@ namespace DesktopTwinSessionAgent
             var flags = GetButtonFlags(button);
             MoveMouse(x, y);
             Thread.Sleep(15);
+            if (validateBeforeMouseDown != null && !validateBeforeMouseDown())
+            {
+                throw new AgentOperationException(
+                    "element_not_clickable",
+                    "指针移动后目标元素已被遮挡或失效。");
+            }
+
             for (var i = 0; i < clicks; i++)
             {
                 SendMousePress(flags.Down, flags.Up);
@@ -1186,7 +1209,16 @@ namespace DesktopTwinSessionAgent
             }
 
             var requestedElevated = GetBool(args, "elevated", false);
-            var actualElevated = SessionAgentTokenHelper.IsCurrentProcessElevated();
+            var elevationState = SessionAgentTokenHelper.GetElevationState();
+            if (elevationState == SessionAgentElevationState.Unknown)
+            {
+                throw new AgentOperationException(
+                    "identity_unknown",
+                    "无法确认分身端的完整性级别，拒绝启动程序。");
+            }
+
+            var actualElevated =
+                elevationState == SessionAgentElevationState.Elevated;
 
             // 高权限 Agent 使用 linked limited token 启动普通进程；
             // 内置 Administrator 或关闭 UAC 时没有 linked token，只能使用当前
@@ -1194,7 +1226,16 @@ namespace DesktopTwinSessionAgent
             if (!requestedElevated)
             {
                 IntPtr limitedToken;
-                if (SessionAgentTokenHelper.TryGetLinkedLimitedToken(out limitedToken))
+                var lookup = SessionAgentTokenHelper.TryGetLinkedLimitedToken(
+                    out limitedToken);
+                if (lookup == LinkedTokenLookupResult.Error)
+                {
+                    throw new AgentOperationException(
+                        "token_lookup_failed",
+                        "无法查询普通权限令牌，拒绝以管理员权限代替启动。");
+                }
+
+                if (lookup == LinkedTokenLookupResult.Found)
                 {
                     try
                     {
@@ -1326,7 +1367,16 @@ namespace DesktopTwinSessionAgent
                     if (!requestedElevated)
                     {
                         IntPtr limitedToken;
-                        if (SessionAgentTokenHelper.TryGetLinkedLimitedToken(out limitedToken))
+                        var lookup = SessionAgentTokenHelper.TryGetLinkedLimitedToken(
+                            out limitedToken);
+                        if (lookup == LinkedTokenLookupResult.Error)
+                        {
+                            throw new AgentOperationException(
+                                "token_lookup_failed",
+                                "无法查询普通权限令牌，拒绝以管理员权限代替结束进程。");
+                        }
+
+                        if (lookup == LinkedTokenLookupResult.Found)
                         {
                             try
                             {
@@ -1363,7 +1413,16 @@ namespace DesktopTwinSessionAgent
                         }
                     }
 
-                    var actualElevated = SessionAgentTokenHelper.IsCurrentProcessElevated();
+                    var state = SessionAgentTokenHelper.GetElevationState();
+                    if (state == SessionAgentElevationState.Unknown)
+                    {
+                        throw new AgentOperationException(
+                            "identity_unknown",
+                            "无法确认分身端的完整性级别，拒绝结束进程。");
+                    }
+
+                    var actualElevated =
+                        state == SessionAgentElevationState.Elevated;
                     process.Kill();
                     var exited = process.WaitForExit(3000);
                     var result = new Dictionary<string, object>

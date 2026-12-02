@@ -686,6 +686,43 @@ public sealed class McpTokenStoreTests
     }
 
     [Fact]
+    public void 旧设置Mcp为null时不视为存在令牌()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "desktop-twin-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, "{\"Mcp\":null}");
+        try
+        {
+            Assert.Null(McpTokenStore.TryReadLegacyToken(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void 旧设置JSON损坏时抛出让迁移保护保持开启()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "desktop-twin-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, "{");
+        try
+        {
+            // 读取失败不能伪装成「没有旧令牌」，否则下一次写设置会丢掉
+            // 用户现有的 MCP 凭据。
+            Assert.ThrowsAny<JsonException>(
+                () => McpTokenStore.TryReadLegacyToken(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void 设置序列化不再包含访问令牌()
     {
         var settings = new AppSettings();

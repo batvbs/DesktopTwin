@@ -165,7 +165,21 @@ public sealed class SettingsService : IDisposable
             _saveTimer.Change(Timeout.Infinite, Timeout.Infinite);
             if (_savePending)
             {
-                _ = WriteToDisk();
+                try
+                {
+                    if (!WriteToDisk())
+                    {
+                        // 迁移暂缓或写盘失败时不能静默丢掉改动；这里没有
+                        // 重试机会，只能明确记录，避免误以为已经保存。
+                        AppLog.Warn($"退出时保存设置未完成：{SettingsPath}");
+                    }
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException
+                                                      and not StackOverflowException)
+                {
+                    AppLog.Warn($"退出时保存设置失败：{SettingsPath}", exception);
+                }
+
                 _savePending = false;
             }
 

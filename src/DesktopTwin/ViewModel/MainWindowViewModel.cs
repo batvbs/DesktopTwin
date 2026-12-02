@@ -490,6 +490,9 @@ public partial class MainWindowViewModel : ObservableObject
             else
             {
                 AppLog.Warn("MCP 注销分身失败。", exception);
+                // 让 McpHostController 得到真实失败，而不是把仍在运行的会话
+                // 报告为注销成功。界面路径仍只显示错误，不向外抛。
+                throw;
             }
         }
         finally

@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,7 +22,8 @@ internal sealed record TerminalExecutionResult(
     int ExitCode,
     bool TimedOut,
     bool Truncated,
-    string Output);
+    string Output,
+    string? Warning = null);
 
 /// <summary>
 /// 在分身会话里执行终端命令，可选管理员权限。
@@ -59,12 +63,7 @@ internal static class ChildSessionTerminalRunner
         }
 
         var effectiveWorkingDirectory = ResolveWorkingDirectory(workingDirectory);
-        var directory = Path.Combine(
-            Path.GetTempPath(),
-            "DesktopTwin",
-            "terminal",
-            Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        var directory = CreateTerminalDirectory(elevated);
 
         var scriptPath = Path.Combine(directory, "run.cmd");
         var commandPath = Path.Combine(directory, "command.cmd");
@@ -73,6 +72,7 @@ internal static class ChildSessionTerminalRunner
 
         var launched = false;
         var sawExitMarker = false;
+        string? taskName = null;
         try
         {
             var script = BuildScript(effectiveWorkingDirectory, commandPath, outputPath, exitPath);
@@ -90,11 +90,11 @@ internal static class ChildSessionTerminalRunner
             // 不用带取消令牌的 Task.Run：令牌在任务已开始后取消不会停止委托，
             // 反而会让调用方误以为没有启动。启动前显式检查，启动后的取消
             // 交给下面的清理逻辑终止进程树。
-            await Task.Run(
+            taskName = await Task.Run(
                 () =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    ChildSessionProcessLauncher.RunCommandInSession(
+                    return ChildSessionProcessLauncher.RunCommandInSession(
                         sessionId.Value,
                         cmdPath,
                         arguments,
@@ -125,14 +125,18 @@ internal static class ChildSessionTerminalRunner
                 cancellationToken.ThrowIfCancellationRequested();
                 if (Environment.TickCount64 >= executionDeadline)
                 {
-                    await KillProcessesUsingScriptAsync(scriptPath).ConfigureAwait(false);
-                    sawExitMarker = true;
+                    var cleanupConfirmed = await KillProcessesUsingScriptAsync(scriptPath)
+                        .ConfigureAwait(false);
+                    sawExitMarker = cleanupConfirmed;
                     var partial = ReadOutput(outputPath, out var partialTruncated);
                     return new TerminalExecutionResult(
                         -1,
                         TimedOut: true,
                         Truncated: partialTruncated,
-                        Output: partial);
+                        Output: partial,
+                        Warning: cleanupConfirmed
+                            ? null
+                            : "命令已超时，但进程清理未完成，命令可能仍在运行。");
                 }
 
                 await Task.Delay(100, cancellationToken).ConfigureAwait(false);
@@ -149,12 +153,61 @@ internal static class ChildSessionTerminalRunner
             // 删除目录之前先终止脚本对应的进程树。
             if (launched && !sawExitMarker)
             {
+                if (!string.IsNullOrEmpty(taskName))
+                {
+                    ChildSessionProcessLauncher.TryCancelTemporaryTask(taskName);
+                }
+
                 await KillProcessesUsingScriptAsync(scriptPath).ConfigureAwait(false);
             }
 
             TryDeleteDirectory(directory);
         }
     }
+
+    private static string CreateTerminalDirectory(bool elevated)
+    {
+        var root = elevated
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "DesktopTwin",
+                "terminal")
+            : Path.Combine(Path.GetTempPath(), "DesktopTwin", "terminal");
+        var directory = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        if (!elevated)
+        {
+            Directory.CreateDirectory(directory);
+            return directory;
+        }
+
+        // 提权脚本不能被同一用户的普通进程替换，否则可借已授权的提权终端
+        // 调用执行任意命令。目录创建时就施加管理员专用 DACL，避免先建后改。
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(true, false);
+        var administrators = new SecurityIdentifier(
+            WellKnownSidType.BuiltinAdministratorsSid,
+            null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        security.SetOwner(administrators);
+        security.AddAccessRule(new FileSystemAccessRule(
+            administrators,
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            system,
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+
+        FileSystemAclExtensions.Create(new DirectoryInfo(directory), security);
+        return directory;
+    }
+
+    private static string EscapeBatchLiteral(string value) =>
+        value.Replace("%", "%%");
 
     private static string ResolveWorkingDirectory(string? workingDirectory)
     {
@@ -187,12 +240,21 @@ internal static class ChildSessionTerminalRunner
         // 用户命令在独立 command.cmd 里执行；父脚本只负责调用、保存退出码
         // 并原子发布完成标记。exit.tmp 写完后重命名，避免主机读到半个文件。
         return "@echo off\r\n"
-               + "cd /d \"" + workingDirectory + "\"\r\n"
-               + "cmd /d /s /c \"\"" + commandPath + "\"\" > \""
-               + outputPath + "\" 2>&1\r\n"
+               + "setlocal EnableExtensions\r\n"
+               + "set \"ERRORLEVEL=\"\r\n"
+               + "cd /d \"" + EscapeBatchLiteral(workingDirectory) + "\"\r\n"
+               + "if errorlevel 1 (\r\n"
+               + "> \"" + EscapeBatchLiteral(exitPath) + ".tmp\" echo 1\r\n"
+               + "move /y \"" + EscapeBatchLiteral(exitPath) + ".tmp\" \""
+               + EscapeBatchLiteral(exitPath) + "\" >nul\r\n"
+               + "exit /b 0\r\n"
+               + ")\r\n"
+               + "cmd /d /s /c \"\"" + EscapeBatchLiteral(commandPath) + "\"\" > \""
+               + EscapeBatchLiteral(outputPath) + "\" 2>&1\r\n"
                + "set \"DT_EXIT=%ERRORLEVEL%\"\r\n"
-               + "> \"" + exitPath + ".tmp\" echo %DT_EXIT%\r\n"
-               + "move /y \"" + exitPath + ".tmp\" \"" + exitPath + "\" >nul\r\n"
+               + "> \"" + EscapeBatchLiteral(exitPath) + ".tmp\" echo %DT_EXIT%\r\n"
+               + "move /y \"" + EscapeBatchLiteral(exitPath) + ".tmp\" \""
+               + EscapeBatchLiteral(exitPath) + "\" >nul\r\n"
                + "exit /b 0\r\n";
     }
 
@@ -280,7 +342,7 @@ internal static class ChildSessionTerminalRunner
         }
     }
 
-    private static async Task KillProcessesUsingScriptAsync(string scriptPath)
+    private static async Task<bool> KillProcessesUsingScriptAsync(string scriptPath)
     {
         // WMI 枚举本身没有硬超时；取消清理不能在这里无限等待。
         // 超时后放弃这次发现，后续也不会再发出终止请求。
@@ -319,7 +381,8 @@ internal static class ChildSessionTerminalRunner
                     AppLog.Warn("后台清理终端命令进程失败。", exception);
                 }
             });
-            return;
+            // 清理已经转交后台，当前调用无法确认结果。
+            return false;
         }
 
         List<int> processIds;
@@ -330,20 +393,28 @@ internal static class ChildSessionTerminalRunner
         catch (Exception exception)
         {
             AppLog.Warn("枚举终端命令进程失败。", exception);
-            return;
+            return false;
         }
 
         var deadline = Environment.TickCount64 + CleanupTerminationTimeoutMilliseconds;
+        var confirmed = true;
         foreach (var processId in processIds)
         {
             if (Environment.TickCount64 >= deadline)
             {
                 AppLog.Warn("清理终端命令进程总超时，剩余进程未处理。");
+                confirmed = false;
                 break;
             }
 
-            await KillProcessTreeAsync(processId, scriptPath, deadline).ConfigureAwait(false);
+            if (!await KillProcessTreeAsync(processId, scriptPath, deadline)
+                    .ConfigureAwait(false))
+            {
+                confirmed = false;
+            }
         }
+
+        return confirmed;
     }
 
     private static List<int> FindProcessIdsUsingScript(string scriptPath)
@@ -376,7 +447,7 @@ internal static class ChildSessionTerminalRunner
         return processIds;
     }
 
-    private static async Task KillProcessTreeAsync(
+    private static async Task<bool> KillProcessTreeAsync(
         int processId,
         string scriptPath,
         long deadline)
@@ -385,7 +456,7 @@ internal static class ChildSessionTerminalRunner
         {
             if (Environment.TickCount64 >= deadline)
             {
-                return;
+                return false;
             }
 
             // 显式持有原生进程句柄：只要句柄不关闭，系统就不会复用该 PID。
@@ -397,102 +468,104 @@ internal static class ChildSessionTerminalRunner
             if (processHandle.IsInvalid)
             {
                 // 进程已经退出或无法打开。
-                return;
+                return true;
             }
 
             // 持有目标进程句柄期间 PID 不会被系统复用；此时再按 PID
             // 核对命令行，避免发现结果过期后误杀复用 PID 的无关进程。
+            if (!await IsProcessUsingScriptAsync(
+                    processId,
+                    scriptPath,
+                    deadline).ConfigureAwait(false))
             {
-                if (!await IsProcessUsingScriptAsync(
-                        processId,
-                        scriptPath,
-                        deadline).ConfigureAwait(false))
-                {
-                    AppLog.Info(
-                        $"终端命令进程 {processId} 已退出或 PID 已复用，跳过清理。");
-                    return;
-                }
+                AppLog.Info(
+                    $"终端命令进程 {processId} 已退出或 PID 已复用，跳过清理。");
+                return true;
+            }
 
-                if (Environment.TickCount64 >= deadline)
-                {
-                    return;
-                }
+            if (Environment.TickCount64 >= deadline)
+            {
+                return false;
+            }
 
-                using var taskkill = Process.Start(new ProcessStartInfo
-                {
-                    FileName = "taskkill.exe",
-                    Arguments = "/T /F /PID " + processId,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                });
-                if (taskkill is null)
-                {
-                    AppLog.Warn($"无法启动 taskkill 结束终端命令进程 {processId}。");
-                    return;
-                }
+            // 不重定向 taskkill 的输出：调用方不读取管道时，缓冲区写满会让
+            // taskkill 阻塞，从而永远等不到退出。
+            using var taskkill = Process.Start(new ProcessStartInfo
+            {
+                FileName = "taskkill.exe",
+                Arguments = "/T /F /PID " + processId,
+                CreateNoWindow = true,
+                UseShellExecute = false
+            });
+            if (taskkill is null)
+            {
+                AppLog.Warn($"无法启动 taskkill 结束终端命令进程 {processId}。");
+                return false;
+            }
 
-                var remaining = deadline - Environment.TickCount64;
-                if (remaining <= 0)
-                {
-                    try
-                    {
-                        if (!taskkill.HasExited)
-                        {
-                            taskkill.Kill(entireProcessTree: false);
-                        }
-                    }
-                    catch (Exception exception)
-                    {
-                        AppLog.Warn($"预算耗尽时停止 taskkill 失败。", exception);
-                    }
-
-                    AppLog.Warn($"清理预算耗尽，已停止 taskkill（pid={processId}）。");
-                    return;
-                }
-
-                var wait = (int)Math.Min(3000, remaining);
-                using var timeout = new CancellationTokenSource(wait);
+            var remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0)
+            {
                 try
                 {
-                    await taskkill.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    try
+                    if (!taskkill.HasExited)
                     {
-                        if (!taskkill.HasExited)
-                        {
-                            taskkill.Kill(entireProcessTree: false);
-                        }
-                    }
-                    catch (Exception exception)
-                    {
-                        AppLog.Warn($"强制结束 taskkill 进程 {taskkill.Id} 失败。", exception);
-                    }
-
-                    var postWait = (int)Math.Min(
-                        1000,
-                        Math.Max(0, deadline - Environment.TickCount64));
-                    if (postWait <= 0 || !taskkill.WaitForExit(postWait))
-                    {
-                        AppLog.Warn($"终止终端命令进程 {processId} 超时，taskkill 未退出。");
-                        return;
+                        taskkill.Kill(entireProcessTree: false);
                     }
                 }
-
-                // taskkill 对已经不存在的进程返回 128；这不是清理失败。
-                if (taskkill.ExitCode != 0 && taskkill.ExitCode != 128)
+                catch (Exception exception)
                 {
-                    AppLog.Warn(
-                        $"taskkill 结束终端命令进程 {processId} 返回 {taskkill.ExitCode}。");
+                    AppLog.Warn("预算耗尽时停止 taskkill 失败。", exception);
+                }
+
+                AppLog.Warn($"清理预算耗尽，已停止 taskkill（pid={processId}）。");
+                return false;
+            }
+
+            var wait = (int)Math.Min(3000, remaining);
+            using var timeout = new CancellationTokenSource(wait);
+            try
+            {
+                await taskkill.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!taskkill.HasExited)
+                    {
+                        taskkill.Kill(entireProcessTree: false);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    AppLog.Warn($"强制结束 taskkill 进程 {taskkill.Id} 失败。", exception);
+                }
+
+                var postWait = (int)Math.Min(
+                    1000,
+                    Math.Max(0, deadline - Environment.TickCount64));
+                if (postWait <= 0 || !taskkill.WaitForExit(postWait))
+                {
+                    AppLog.Warn($"终止终端命令进程 {processId} 超时，taskkill 未退出。");
+                    return false;
                 }
             }
+
+            // taskkill 对已经不存在的进程返回 128；这不是清理失败。
+            if (taskkill.ExitCode != 0 && taskkill.ExitCode != 128)
+            {
+                AppLog.Warn(
+                    $"taskkill 结束终端命令进程 {processId} 返回 {taskkill.ExitCode}。");
+                return false;
+            }
+
+            return true;
         }
         catch (Exception exception)
         {
             AppLog.Warn($"结束终端命令进程 {processId} 失败。", exception);
+            return false;
         }
     }
 
@@ -570,31 +643,22 @@ internal static class ChildSessionTerminalRunner
 
     private static byte[] EncodeOem(string text)
     {
-        var length = WideCharToMultiByte(
-            CpOem,
-            MbPrecomposed,
-            text,
-            text.Length,
-            null,
-            0,
-            IntPtr.Zero,
-            IntPtr.Zero);
-        if (length <= 0)
+        try
         {
-            return Encoding.ASCII.GetBytes(text);
+            var encoding = Encoding.GetEncoding(
+                CultureInfo.CurrentCulture.TextInfo.OEMCodePage,
+                EncoderFallback.ExceptionFallback,
+                DecoderFallback.ExceptionFallback);
+            return encoding.GetBytes(text);
         }
-
-        var bytes = new byte[length];
-        _ = WideCharToMultiByte(
-            CpOem,
-            MbPrecomposed,
-            text,
-            text.Length,
-            bytes,
-            bytes.Length,
-            IntPtr.Zero,
-            IntPtr.Zero);
-        return bytes;
+        catch (EncoderFallbackException exception)
+        {
+            // 不能把替换后的命令交给 cmd.exe：字符一旦变成 '?'，用户命令
+            // 可能操作错误的文件。宁可拒绝执行并返回明确错误。
+            throw new InvalidOperationException(
+                "命令包含当前 OEM 代码页无法表示的字符，已拒绝执行。",
+                exception);
+        }
     }
 
     private static string DecodeOem(byte[] bytes)

@@ -148,6 +148,7 @@ public sealed class ChildSessionService : IDisposable
     private int _settingsReconnectGeneration;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
+    private bool _watchModeVerified;
     private bool _statusTickInProgress;
     private bool _disposed;
     private string? _lastOperationMessage;
@@ -340,6 +341,15 @@ public sealed class ChildSessionService : IDisposable
     /// 是否处于观看模式。
     /// </summary>
     public bool WatchModeEnabled => _settings.Current.Session.WatchMode;
+
+    /// <summary>
+    /// 观看模式是否已经对当前连接实际生效。设置里的布尔值不等于已验证的
+    /// 输入阻断状态，状态查询应使用这个值。
+    /// </summary>
+    public bool WatchModeVerified =>
+        WatchModeEnabled
+        && _watchModeVerified
+        && _desktopWindow?.RdpHost.ConnectedState == 1;
 
     /// <summary>
     /// 当前已连接的会话是否按 MCP 要求关闭了 RDP 剪贴板重定向。
@@ -1386,6 +1396,10 @@ public sealed class ChildSessionService : IDisposable
             _settings.Current.Session,
             _settings.SaveSoon,
             RefreshState);
+
+        // 连接存在时上面的调用只有在实际施加成功后才返回；
+        // 未连接时只记录期望状态，不能视为已验证。
+        _watchModeVerified = enabled && connection?.IsConnected == true;
     }
 
     /// <summary>
@@ -1465,13 +1479,17 @@ public sealed class ChildSessionService : IDisposable
         {
             // 未连接时不存在可接收本机输入的 RDP 输入窗口；登录完成回调会再次
             // 施加并验证，失败时直接断开，因此这里不能把“尚未连接”当成失败。
+            _watchModeVerified = false;
             return;
         }
 
         if (host.SetInputBlocked(true) != RdpInputWindowApplyResult.Applied)
         {
+            _watchModeVerified = false;
             throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
         }
+
+        _watchModeVerified = true;
     }
 
     /// <summary>
@@ -2853,11 +2871,17 @@ public sealed class ChildSessionService : IDisposable
                 if (_desktopWindow.RdpHost.SetInputBlocked(true)
                     == RdpInputWindowApplyResult.Failed)
                 {
+                    _watchModeVerified = false;
                     AppLog.Warn("观看模式输入隔离未能确认，继续启动分身。");
+                }
+                else
+                {
+                    _watchModeVerified = true;
                 }
             }
             catch (Exception exception)
             {
+                _watchModeVerified = false;
                 AppLog.Warn("观看模式输入隔离出错，继续启动分身。", exception);
             }
         }
@@ -3479,7 +3503,12 @@ public sealed class ChildSessionService : IDisposable
         if (watchMode && inputResult != RdpInputWindowApplyResult.Applied)
         {
             // 输入隔离未能确认只记录日志，不再注销会话或阻止用户使用分身。
+            _watchModeVerified = false;
             AppLog.Warn("登录完成后观看模式输入隔离未能确认，继续连接。");
+        }
+        else
+        {
+            _watchModeVerified = watchMode;
         }
 
         if (!IsCurrentLoginGeneration(

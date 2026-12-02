@@ -45,36 +45,75 @@ namespace DesktopTwinSessionAgent
             var maxNodes = GetInt(args, "maxNodes", 1, 2000, DefaultMaxNodes);
 
             var nodes = new List<object>();
-            var stack = new Stack<NodeFrame>();
-            stack.Push(new NodeFrame(root, 0));
-            while (stack.Count > 0 && nodes.Count < maxNodes)
-            {
-                var frame = stack.Pop();
-                var described = Describe(frame.Element, frame.Depth, includePatterns: false);
-                if (described == null)
-                {
-                    continue;
-                }
-
-                nodes.Add(described);
-                if (frame.Depth >= maxDepth)
-                {
-                    continue;
-                }
-
-                var children = GetChildren(frame.Element);
-                for (var index = children.Count - 1; index >= 0; index--)
-                {
-                    stack.Push(new NodeFrame(children[index], frame.Depth + 1));
-                }
-            }
+            var truncated = false;
+            VisitTree(root, 0, maxDepth, maxNodes, nodes, ref truncated);
 
             return new Dictionary<string, object>
             {
                 { "nodes", nodes },
                 { "count", nodes.Count },
-                { "truncated", nodes.Count >= maxNodes }
+                { "truncated", truncated }
             };
+        }
+
+        private static void VisitTree(
+            AutomationElement element,
+            int depth,
+            int maxDepth,
+            int maxNodes,
+            List<object> nodes,
+            ref bool truncated)
+        {
+            if (nodes.Count >= maxNodes)
+            {
+                truncated = true;
+                return;
+            }
+
+            var described = Describe(element, depth, includePatterns: false);
+            if (described != null)
+            {
+                nodes.Add(described);
+            }
+
+            if (depth >= maxDepth || nodes.Count >= maxNodes)
+            {
+                if (nodes.Count >= maxNodes)
+                {
+                    truncated = true;
+                }
+
+                return;
+            }
+
+            AutomationElement child;
+            try
+            {
+                child = TreeWalker.RawViewWalker.GetFirstChild(element);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            while (child != null)
+            {
+                if (nodes.Count >= maxNodes)
+                {
+                    truncated = true;
+                    return;
+                }
+
+                VisitTree(child, depth + 1, maxDepth, maxNodes, nodes, ref truncated);
+                try
+                {
+                    child = TreeWalker.RawViewWalker.GetNextSibling(child);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+            }
         }
 
         public static object Find(Dictionary<string, object> args)
@@ -111,53 +150,45 @@ namespace DesktopTwinSessionAgent
 
             // 不用 FindAll：它会先物化全部后代再按 maxResults 截断，
             // 大文档上会长时间占住唯一的控制线程。这里做有界深度优先遍历，
-            // 找到足够结果就停止。父节点不匹配时仍要继续遍历它的子节点。
+            // 兄弟节点按需逐个读取，找到足够结果就停止。
             var results = new List<object>();
-            var stack = new Stack<AutomationElement>();
             var truncated = false;
-            bool rootTruncated;
-            var rootChildren = GetChildren(window, out rootTruncated);
-            truncated |= rootTruncated;
-            for (var index = rootChildren.Count - 1; index >= 0; index--)
+            var visits = 0;
+            AutomationElement child;
+            try
             {
-                stack.Push(rootChildren[index]);
+                child = TreeWalker.RawViewWalker.GetFirstChild(window);
+            }
+            catch (Exception)
+            {
+                child = null;
             }
 
-            var visits = 0;
-            while (stack.Count > 0)
+            while (child != null && results.Count < maxResults)
             {
-                // 没有匹配项时也必须限制总访问量，否则超大 UI 树会让
-                // 唯一的控制线程长时间无法处理其他请求。
-                if (visits++ >= MaxFindVisits)
+                FindMatches(
+                    child,
+                    name,
+                    automationId,
+                    className,
+                    controlType,
+                    maxResults,
+                    results,
+                    ref visits,
+                    ref truncated);
+                if (results.Count >= maxResults)
                 {
                     truncated = true;
                     break;
                 }
 
-                var element = stack.Pop();
-                bool childTruncated;
-                var children = GetChildren(element, out childTruncated);
-                truncated |= childTruncated;
-
-                if (Matches(element, name, automationId, className, controlType))
+                try
                 {
-                    var described = Describe(element, 0, includePatterns: false);
-                    if (described != null)
-                    {
-                        results.Add(described);
-                    }
+                    child = TreeWalker.RawViewWalker.GetNextSibling(child);
                 }
-
-                if (results.Count >= maxResults)
+                catch (Exception)
                 {
-                    // 当前元素还有子节点或栈里还有未访问节点时，结果确实被截断。
-                    truncated |= stack.Count > 0 || children.Count > 0;
                     break;
-                }
-
-                for (var index = children.Count - 1; index >= 0; index--)
-                {
-                    stack.Push(children[index]);
                 }
             }
 
@@ -167,6 +198,84 @@ namespace DesktopTwinSessionAgent
                 { "count", results.Count },
                 { "truncated", truncated }
             };
+        }
+
+        private static void FindMatches(
+            AutomationElement element,
+            string name,
+            string automationId,
+            string className,
+            ControlType controlType,
+            int maxResults,
+            List<object> results,
+            ref int visits,
+            ref bool truncated)
+        {
+            if (visits >= MaxFindVisits)
+            {
+                truncated = true;
+                return;
+            }
+
+            visits++;
+            if (Matches(element, name, automationId, className, controlType))
+            {
+                var described = Describe(element, 0, includePatterns: false);
+                if (described != null)
+                {
+                    results.Add(described);
+                }
+            }
+
+            if (results.Count >= maxResults)
+            {
+                truncated = true;
+                return;
+            }
+
+            AutomationElement child;
+            try
+            {
+                child = TreeWalker.RawViewWalker.GetFirstChild(element);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            while (child != null)
+            {
+                if (visits >= MaxFindVisits || results.Count >= maxResults)
+                {
+                    truncated = true;
+                    return;
+                }
+
+                FindMatches(
+                    child,
+                    name,
+                    automationId,
+                    className,
+                    controlType,
+                    maxResults,
+                    results,
+                    ref visits,
+                    ref truncated);
+                if (results.Count >= maxResults)
+                {
+                    truncated = true;
+                    return;
+                }
+
+                try
+                {
+                    child = TreeWalker.RawViewWalker.GetNextSibling(child);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+            }
         }
 
         private static bool Matches(
@@ -464,10 +573,74 @@ namespace DesktopTwinSessionAgent
             int depth,
             bool includePatterns)
         {
-            AutomationElement.AutomationElementInformation information;
             try
             {
-                information = element.Current;
+                // element.Current 返回的是访问器，后续每个属性读取都可能因元素
+                // 失效而抛异常；必须把实际读取也纳入同一个保护范围。
+                var information = element.Current;
+                var bounds = information.BoundingRectangle;
+                var description = new Dictionary<string, object>
+                {
+                    { "elementId", AddToCache(element) },
+                    { "depth", depth },
+                    { "name", information.Name ?? string.Empty },
+                    { "automationId", information.AutomationId ?? string.Empty },
+                    { "className", information.ClassName ?? string.Empty },
+                    { "controlType", StripControlTypePrefix(
+                        information.ControlType == null
+                            ? string.Empty
+                            : information.ControlType.ProgrammaticName) },
+                    { "localizedControlType", information.LocalizedControlType ?? string.Empty },
+                    { "isEnabled", information.IsEnabled },
+                    { "isOffscreen", information.IsOffscreen },
+                    { "isKeyboardFocusable", information.IsKeyboardFocusable },
+                    { "hasKeyboardFocus", information.HasKeyboardFocus },
+                    { "isPassword", information.IsPassword },
+                    { "processId", information.ProcessId },
+                    {
+                        "bounds",
+                        new Dictionary<string, object>
+                        {
+                            { "left", bounds.IsEmpty ? 0 : (int)bounds.Left },
+                            { "top", bounds.IsEmpty ? 0 : (int)bounds.Top },
+                            { "width", bounds.IsEmpty ? 0 : (int)bounds.Width },
+                            { "height", bounds.IsEmpty ? 0 : (int)bounds.Height }
+                        }
+                    }
+                };
+
+                try
+                {
+                    description["runtimeId"] = element.GetRuntimeId();
+                }
+                catch (Exception)
+                {
+                    description["runtimeId"] = new int[0];
+                }
+
+                if (includePatterns)
+                {
+                    var patterns = new List<string>();
+                    try
+                    {
+                        foreach (var pattern in element.GetSupportedPatterns())
+                        {
+                            patterns.Add(StripPatternPrefix(pattern.ProgrammaticName));
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // 读取模式失败不影响属性返回。
+                    }
+
+                    description["patterns"] = patterns;
+                    description["helpText"] = information.HelpText ?? string.Empty;
+                    description["acceleratorKey"] = information.AcceleratorKey ?? string.Empty;
+                    description["accessKey"] = information.AccessKey ?? string.Empty;
+                    description["frameworkId"] = information.FrameworkId ?? string.Empty;
+                }
+
+                return description;
             }
             catch (ElementNotAvailableException)
             {
@@ -477,109 +650,6 @@ namespace DesktopTwinSessionAgent
             {
                 return null;
             }
-
-            var bounds = information.BoundingRectangle;
-            var description = new Dictionary<string, object>
-            {
-                { "elementId", AddToCache(element) },
-                { "depth", depth },
-                { "name", information.Name ?? string.Empty },
-                { "automationId", information.AutomationId ?? string.Empty },
-                { "className", information.ClassName ?? string.Empty },
-                { "controlType", StripControlTypePrefix(
-                    information.ControlType == null
-                        ? string.Empty
-                        : information.ControlType.ProgrammaticName) },
-                { "localizedControlType", information.LocalizedControlType ?? string.Empty },
-                { "isEnabled", information.IsEnabled },
-                { "isOffscreen", information.IsOffscreen },
-                { "isKeyboardFocusable", information.IsKeyboardFocusable },
-                { "hasKeyboardFocus", information.HasKeyboardFocus },
-                { "isPassword", information.IsPassword },
-                { "processId", information.ProcessId },
-                {
-                    "bounds",
-                    new Dictionary<string, object>
-                    {
-                        { "left", bounds.IsEmpty ? 0 : (int)bounds.Left },
-                        { "top", bounds.IsEmpty ? 0 : (int)bounds.Top },
-                        { "width", bounds.IsEmpty ? 0 : (int)bounds.Width },
-                        { "height", bounds.IsEmpty ? 0 : (int)bounds.Height }
-                    }
-                }
-            };
-
-            try
-            {
-                description["runtimeId"] = element.GetRuntimeId();
-            }
-            catch (Exception)
-            {
-                description["runtimeId"] = new int[0];
-            }
-
-            if (includePatterns)
-            {
-                var patterns = new List<string>();
-                try
-                {
-                    foreach (var pattern in element.GetSupportedPatterns())
-                    {
-                        patterns.Add(StripPatternPrefix(pattern.ProgrammaticName));
-                    }
-                }
-                catch (Exception)
-                {
-                    // 读取模式失败不影响属性返回。
-                }
-
-                description["patterns"] = patterns;
-                description["helpText"] = information.HelpText ?? string.Empty;
-                description["acceleratorKey"] = information.AcceleratorKey ?? string.Empty;
-                description["accessKey"] = information.AccessKey ?? string.Empty;
-                description["frameworkId"] = information.FrameworkId ?? string.Empty;
-            }
-
-            return description;
-        }
-
-        private static List<AutomationElement> GetChildren(AutomationElement element)
-        {
-            bool ignored;
-            return GetChildren(element, out ignored);
-        }
-
-        private static List<AutomationElement> GetChildren(
-            AutomationElement element,
-            out bool truncated)
-        {
-            truncated = false;
-            var children = new List<AutomationElement>();
-            try
-            {
-                var walker = TreeWalker.RawViewWalker;
-                var child = walker.GetFirstChild(element);
-                var guard = 0;
-                while (child != null && guard < 1000)
-                {
-                    children.Add(child);
-                    child = walker.GetNextSibling(child);
-                    guard++;
-                }
-
-                // 超过 1000 个兄弟节点时不能静默漏掉后面的匹配项。
-                if (child != null)
-                {
-                    truncated = true;
-                }
-            }
-            catch (Exception)
-            {
-                // 树遍历中单个节点失效时保留已经拿到的子节点。
-                truncated = true;
-            }
-
-            return children;
         }
 
         private static void ClickElement(AutomationElement element)
@@ -639,13 +709,29 @@ namespace DesktopTwinSessionAgent
                     "元素被其他窗口遮挡，无法安全点击。");
             }
 
-            DesktopOperations.MouseClick(new Dictionary<string, object>
-            {
-                { "x", (int)point.X },
-                { "y", (int)point.Y },
-                { "button", "left" },
-                { "clicks", 1 }
-            });
+            DesktopOperations.MouseClick(
+                new Dictionary<string, object>
+                {
+                    { "x", (int)point.X },
+                    { "y", (int)point.Y },
+                    { "button", "left" },
+                    { "clicks", 1 }
+                },
+                () =>
+                {
+                    // 指针移动和鼠标按下之间有 15ms 间隔，期间可能被其他窗口
+                    // 覆盖；按下前再确认一次命中目标。
+                    try
+                    {
+                        return IsSameOrDescendant(
+                            AutomationElement.FromPoint(point),
+                            element);
+                    }
+                    catch (Exception)
+                    {
+                        return false;
+                    }
+                });
         }
 
         private static bool IsSameOrDescendant(
@@ -1005,16 +1091,5 @@ namespace DesktopTwinSessionAgent
             return value;
         }
 
-        private struct NodeFrame
-        {
-            public NodeFrame(AutomationElement element, int depth)
-            {
-                Element = element;
-                Depth = depth;
-            }
-
-            public AutomationElement Element;
-            public int Depth;
-        }
     }
 }

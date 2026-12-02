@@ -10,6 +10,20 @@ namespace DesktopTwinSessionAgent
     /// 分身端在管理员权限下启动普通权限进程、结束进程以及校验管道客户端
     /// 完整性级别所需的 Win32 封装。
     /// </summary>
+    internal enum SessionAgentElevationState
+    {
+        Limited,
+        Elevated,
+        Unknown
+    }
+
+    internal enum LinkedTokenLookupResult
+    {
+        Found,
+        Absent,
+        Error
+    }
+
     internal static class SessionAgentTokenHelper
     {
         private const int TokenQuery = 0x0008;
@@ -23,6 +37,15 @@ namespace DesktopTwinSessionAgent
         private const int LogonWithProfile = 0x00000001;
         private const uint CreateUnicodeEnvironment = 0x00000400;
         private const uint ProcessTerminate = 0x0001;
+        private const int ErrorInsufficientBuffer = 122;
+        private const int ErrorBadLength = 24;
+        private const int ErrorNoSuchLogonSession = 1312;
+        private const int ErrorNotFound = 1168;
+
+        /// <summary>
+        /// RevertToSelf 失败后为 true；控制管道必须停止执行后续操作。
+        /// </summary>
+        public static bool IdentityCompromised { get; private set; }
 
         // CreateProcessWithTokenW 是 W 版本，STARTUPINFO 的字符串字段必须是
         // UTF-16；StructLayout 默认按 ANSI 封送，会让 lpDesktop 变成乱码。
@@ -170,15 +193,37 @@ namespace DesktopTwinSessionAgent
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
 
-        public static bool IsCurrentProcessElevated()
+        public static SessionAgentElevationState GetElevationState()
         {
-            using (var identity = WindowsIdentity.GetCurrent())
+            try
             {
-                return identity != null && IsTokenHighIntegrity(identity.Token);
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    bool high;
+                    if (identity == null
+                        || !TryIsTokenHighIntegrity(identity.Token, out high))
+                    {
+                        return SessionAgentElevationState.Unknown;
+                    }
+
+                    return high
+                        ? SessionAgentElevationState.Elevated
+                        : SessionAgentElevationState.Limited;
+                }
+            }
+            catch (Exception)
+            {
+                return SessionAgentElevationState.Unknown;
             }
         }
 
-        public static bool TryGetLinkedLimitedToken(out IntPtr linkedToken)
+        public static bool IsCurrentProcessElevated()
+        {
+            return GetElevationState() == SessionAgentElevationState.Elevated;
+        }
+
+        public static LinkedTokenLookupResult TryGetLinkedLimitedToken(
+            out IntPtr linkedToken)
         {
             linkedToken = IntPtr.Zero;
             IntPtr currentToken;
@@ -187,21 +232,34 @@ namespace DesktopTwinSessionAgent
                     TokenQuery | TokenDuplicate,
                     out currentToken))
             {
-                return false;
+                return LinkedTokenLookupResult.Error;
             }
 
             try
             {
                 int length;
-                GetTokenInformation(
-                    currentToken,
-                    TokenLinkedToken,
-                    IntPtr.Zero,
-                    0,
-                    out length);
+                if (!GetTokenInformation(
+                        currentToken,
+                        TokenLinkedToken,
+                        IntPtr.Zero,
+                        0,
+                        out length))
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error == ErrorNoSuchLogonSession || error == ErrorNotFound)
+                    {
+                        return LinkedTokenLookupResult.Absent;
+                    }
+
+                    if (error != ErrorInsufficientBuffer && error != ErrorBadLength)
+                    {
+                        return LinkedTokenLookupResult.Error;
+                    }
+                }
+
                 if (length <= 0)
                 {
-                    return false;
+                    return LinkedTokenLookupResult.Absent;
                 }
 
                 var buffer = Marshal.AllocHGlobal(length);
@@ -214,7 +272,10 @@ namespace DesktopTwinSessionAgent
                             length,
                             out length))
                     {
-                        return false;
+                        var error = Marshal.GetLastWin32Error();
+                        return error == ErrorNoSuchLogonSession || error == ErrorNotFound
+                            ? LinkedTokenLookupResult.Absent
+                            : LinkedTokenLookupResult.Error;
                     }
 
                     var info = (TokenLinkedTokenInfo)Marshal.PtrToStructure(
@@ -222,22 +283,29 @@ namespace DesktopTwinSessionAgent
                         typeof(TokenLinkedTokenInfo));
                     if (info.LinkedToken == IntPtr.Zero)
                     {
-                        return false;
+                        return LinkedTokenLookupResult.Absent;
+                    }
+
+                    bool high;
+                    if (!TryIsTokenHighIntegrity(info.LinkedToken, out high))
+                    {
+                        CloseHandle(info.LinkedToken);
+                        return LinkedTokenLookupResult.Error;
                     }
 
                     // 普通权限进程的 linked token 是提升后的管理员令牌；
                     // 那不是「受限令牌」，绝不能拿它冒充普通权限。
-                    if (IsTokenHighIntegrity(info.LinkedToken))
+                    if (high)
                     {
                         CloseHandle(info.LinkedToken);
-                        return false;
+                        return LinkedTokenLookupResult.Absent;
                     }
 
                     // TokenLinkedToken 返回的句柄权限集合由系统决定；复制成主令牌
                     // 并请求 MAXIMUM_ALLOWED，确保 CreateProcessWithTokenW 和
                     // ImpersonateLoggedOnUser 需要的权限都可用。
                     IntPtr primaryToken;
-                    if (DuplicateTokenEx(
+                    if (!DuplicateTokenEx(
                             info.LinkedToken,
                             MaximumAllowed,
                             IntPtr.Zero,
@@ -246,16 +314,12 @@ namespace DesktopTwinSessionAgent
                             out primaryToken))
                     {
                         CloseHandle(info.LinkedToken);
-                        linkedToken = primaryToken;
-                    }
-                    else
-                    {
-                        // 复制失败时仍把系统返回的句柄交给调用方，让后续 API
-                        // 给出更具体的错误，而不是在这里伪装成「没有受限令牌」。
-                        linkedToken = info.LinkedToken;
+                        return LinkedTokenLookupResult.Error;
                     }
 
-                    return true;
+                    CloseHandle(info.LinkedToken);
+                    linkedToken = primaryToken;
+                    return LinkedTokenLookupResult.Found;
                 }
                 finally
                 {
@@ -308,7 +372,7 @@ namespace DesktopTwinSessionAgent
             var ok = CreateProcessWithTokenW(
                 token,
                 LogonWithProfile,
-                target,
+                null,
                 commandLine,
                 CreateUnicodeEnvironment,
                 environmentCreated ? environment : IntPtr.Zero,
@@ -361,6 +425,7 @@ namespace DesktopTwinSessionAgent
                 return false;
             }
 
+            var success = false;
             IntPtr process = IntPtr.Zero;
             try
             {
@@ -370,19 +435,18 @@ namespace DesktopTwinSessionAgent
                     var code = Marshal.GetLastWin32Error();
                     error = "无法以普通用户权限打开进程（Win32 " + code + "）："
                             + new Win32Exception(code).Message;
-                    return false;
                 }
-
-                if (!TerminateProcess(process, 1))
+                else if (!TerminateProcess(process, 1))
                 {
                     var code = Marshal.GetLastWin32Error();
                     error = "结束进程失败（Win32 " + code + "）："
                             + new Win32Exception(code).Message;
-                    return false;
                 }
-
-                terminated = WaitForSingleObject(process, 3000) == 0;
-                return true;
+                else
+                {
+                    terminated = WaitForSingleObject(process, 3000) == 0;
+                    success = true;
+                }
             }
             finally
             {
@@ -391,8 +455,19 @@ namespace DesktopTwinSessionAgent
                     CloseHandle(process);
                 }
 
-                RevertToSelf();
+                if (!RevertToSelf())
+                {
+                    // 终止请求已经发出，但代理无法恢复自身身份；继续处理
+                    // 后续请求会让它们以受限令牌身份执行。标记为不可用，
+                    // 由控制管道拒绝后续操作。
+                    IdentityCompromised = true;
+                    success = false;
+                    error = "结束进程后无法恢复代理身份：" +
+                            new Win32Exception(Marshal.GetLastWin32Error()).Message;
+                }
             }
+
+            return success;
         }
 
         public static bool IsClientElevatedAndSameUser(
@@ -475,6 +550,13 @@ namespace DesktopTwinSessionAgent
 
         private static bool IsTokenHighIntegrity(IntPtr token)
         {
+            bool high;
+            return TryIsTokenHighIntegrity(token, out high) && high;
+        }
+
+        private static bool TryIsTokenHighIntegrity(IntPtr token, out bool high)
+        {
+            high = false;
             int length;
             GetTokenInformation(
                 token,
@@ -528,7 +610,8 @@ namespace DesktopTwinSessionAgent
                     return false;
                 }
 
-                return Marshal.ReadInt32(ridPointer) >= SecurityMandatoryHighRid;
+                high = Marshal.ReadInt32(ridPointer) >= SecurityMandatoryHighRid;
+                return true;
             }
             finally
             {

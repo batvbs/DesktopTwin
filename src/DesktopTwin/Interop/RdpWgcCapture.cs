@@ -90,8 +90,45 @@ internal static class RdpWgcCapture
         public int LastHeight;
         public Rectangle? ControlCrop;
 
+        private int _references;
+        private int _retired;
+        private int _disposed;
+
+        public void AddReference()
+        {
+            Interlocked.Increment(ref _references);
+        }
+
+        public void Release()
+        {
+            if (Interlocked.Decrement(ref _references) == 0
+                && Volatile.Read(ref _retired) != 0)
+            {
+                DisposeCore();
+            }
+        }
+
         public void Dispose()
         {
+            Retire();
+        }
+
+        public void Retire()
+        {
+            Interlocked.Exchange(ref _retired, 1);
+            if (Volatile.Read(ref _references) == 0)
+            {
+                DisposeCore();
+            }
+        }
+
+        private void DisposeCore()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
             Session.Dispose();
             Pool.Dispose();
         }
@@ -154,7 +191,7 @@ internal static class RdpWgcCapture
         {
             if (Sessions.Remove(topLevelWindow, out var session))
             {
-                session.Dispose();
+                session.Retire();
             }
         }
     }
@@ -165,7 +202,7 @@ internal static class RdpWgcCapture
         {
             foreach (var session in Sessions.Values)
             {
-                session.Dispose();
+                session.Retire();
             }
 
             Sessions.Clear();
@@ -182,24 +219,32 @@ internal static class RdpWgcCapture
             return new CaptureResult(false, null, 0, 0, false, "窗口句柄不可用。");
         }
 
+        CaptureSession? session = null;
         try
         {
-            var session = GetOrCreateSession(topLevelWindow);
-            var frame = await WaitForFrameAsync(session, cancellationToken).ConfigureAwait(false);
+            session = AcquireSession(topLevelWindow);
+            var wait = await WaitForFrameAsync(session, cancellationToken)
+                .ConfigureAwait(false);
+            var frame = wait.Frame;
+            var usedCached = wait.FromQueuedFrame;
             if (frame is null
                 && !ChildSessionNativeMethods.IsMinimized(topLevelWindow)
                 && ChildSessionNativeMethods.IsVisibleWindow(topLevelWindow))
             {
                 // 预热过早或窗口重建后旧会话可能不再产帧；可见时重建一次。
+                session.Release();
+                session = null;
                 Reset(topLevelWindow);
-                session = GetOrCreateSession(topLevelWindow);
-                frame = await WaitForFrameAsync(session, cancellationToken).ConfigureAwait(false);
+                session = AcquireSession(topLevelWindow);
+                wait = await WaitForFrameAsync(session, cancellationToken)
+                    .ConfigureAwait(false);
+                frame = wait.Frame;
+                usedCached = wait.FromQueuedFrame;
             }
 
             byte[] fullPng;
             int fullWidth;
             int fullHeight;
-            var usedCached = false;
             if (frame is not null)
             {
                 using (frame)
@@ -306,18 +351,71 @@ internal static class RdpWgcCapture
             AppLog.Warn("Windows.Graphics.Capture 截图失败。", exception);
             return new CaptureResult(false, null, 0, 0, false, exception.Message);
         }
+        finally
+        {
+            session?.Release();
+        }
     }
 
-    private static async Task<Direct3D11CaptureFrame?> WaitForFrameAsync(
-        CaptureSession session,
-        CancellationToken cancellationToken)
+    private static CaptureSession AcquireSession(IntPtr topLevelWindow)
     {
-        var immediate = session.Pool.TryGetNextFrame();
-        if (immediate is not null)
+        lock (SessionSync)
         {
-            return immediate;
+            var session = GetOrCreateSession(topLevelWindow);
+            session.AddReference();
+            return session;
+        }
+    }
+
+    private static async Task<(Direct3D11CaptureFrame? Frame, bool FromQueuedFrame)>
+        WaitForFrameAsync(
+            CaptureSession session,
+            CancellationToken cancellationToken)
+    {
+        Direct3D11CaptureFrame? latestQueued = null;
+        Direct3D11CaptureFrame? queued;
+        while ((queued = session.Pool.TryGetNextFrame()) is not null)
+        {
+            latestQueued?.Dispose();
+            latestQueued = queued;
         }
 
+        if (latestQueued is not null)
+        {
+            try
+            {
+                // 队列里可能积压旧帧；先短暂等待新帧，等不到才把最新队列帧
+                // 作为缓存帧返回，避免客户端拿到操作前的最旧画面。
+                var fresh = await WaitForNextFrameAsync(
+                        session,
+                        250,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (fresh is not null)
+                {
+                    latestQueued.Dispose();
+                    return (fresh, false);
+                }
+
+                return (latestQueued, true);
+            }
+            catch
+            {
+                latestQueued.Dispose();
+                throw;
+            }
+        }
+
+        var next = await WaitForNextFrameAsync(session, 3000, cancellationToken)
+            .ConfigureAwait(false);
+        return (next, false);
+    }
+
+    private static async Task<Direct3D11CaptureFrame?> WaitForNextFrameAsync(
+        CaptureSession session,
+        int timeoutMilliseconds,
+        CancellationToken cancellationToken)
+    {
         var completion = new TaskCompletionSource<Direct3D11CaptureFrame>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         void OnFrame(Direct3D11CaptureFramePool sender, object args)
@@ -336,7 +434,7 @@ internal static class RdpWgcCapture
         {
             var completed = await Task.WhenAny(
                 completion.Task,
-                Task.Delay(3000, cancellationToken)).ConfigureAwait(false);
+                Task.Delay(timeoutMilliseconds, cancellationToken)).ConfigureAwait(false);
             if (completed == completion.Task)
             {
                 result = await completion.Task.ConfigureAwait(false);
@@ -384,7 +482,7 @@ internal static class RdpWgcCapture
                     && (Math.Abs(existing.Item.Size.Width - width) > 2
                         || Math.Abs(existing.Item.Size.Height - height) > 2))
                 {
-                    existing.Dispose();
+                    existing.Retire();
                     Sessions.Remove(topLevelWindow);
                 }
                 else

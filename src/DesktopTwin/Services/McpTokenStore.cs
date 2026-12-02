@@ -103,30 +103,25 @@ internal static class McpTokenStore
     /// <summary>从旧 settings.json 读取 AccessToken，用于一次性迁移。</summary>
     internal static string? TryReadLegacyToken(string settingsPath)
     {
-        try
+        if (string.IsNullOrWhiteSpace(settingsPath) || !File.Exists(settingsPath))
         {
-            if (string.IsNullOrWhiteSpace(settingsPath) || !File.Exists(settingsPath))
-            {
-                return null;
-            }
-
-            using var document = JsonDocument.Parse(File.ReadAllText(settingsPath));
-            if (document.RootElement.TryGetProperty("Mcp", out var mcp)
-                && mcp.TryGetProperty("AccessToken", out var token)
-                && token.ValueKind == JsonValueKind.String)
-            {
-                var value = token.GetString();
-                return McpSecretStore.IsSafeToken(value) ? value : null;
-            }
-        }
-        catch (Exception exception) when (exception is IOException
-                                              or JsonException
-                                              or UnauthorizedAccessException)
-        {
-            AppLog.Warn("读取旧 MCP 令牌失败。", exception);
+            return null;
         }
 
-        return null;
+        // 读取失败必须向上抛出，让迁移保护保持开启；只有成功解析且确认
+        // 不存在旧令牌时才返回 null。
+        using var document = JsonDocument.Parse(File.ReadAllText(settingsPath));
+        if (document.RootElement.ValueKind != JsonValueKind.Object
+            || !document.RootElement.TryGetProperty("Mcp", out var mcp)
+            || mcp.ValueKind != JsonValueKind.Object
+            || !mcp.TryGetProperty("AccessToken", out var token)
+            || token.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var value = token.GetString();
+        return McpSecretStore.IsSafeToken(value) ? value : null;
     }
 
     private static string? TryReadCore()
@@ -138,8 +133,18 @@ internal static class McpTokenStore
         }
 
         var payload = File.ReadAllText(path);
-        var document = JsonSerializer.Deserialize<TokenDocument>(payload, SerializerOptions);
-        return document?.AccessToken;
+        try
+        {
+            var document = JsonSerializer.Deserialize<TokenDocument>(payload, SerializerOptions);
+            return document?.AccessToken;
+        }
+        catch (JsonException exception)
+        {
+            // 受保护令牌文件内容损坏不能等同于读取失败：视为没有可用令牌，
+            // 让 Ensure 有机会从合法旧令牌迁移；访问失败仍向上抛出。
+            AppLog.Warn("MCP 令牌文件内容损坏，忽略并尝试迁移旧令牌。", exception);
+            return null;
+        }
     }
 
     private static void EnsureDirectorySecurity()
