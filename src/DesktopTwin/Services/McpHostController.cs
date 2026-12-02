@@ -356,6 +356,8 @@ internal sealed class McpHostController : IMcpHostController
 
         var launchArguments = ReadString(arguments, "arguments") ?? string.Empty;
         var workingDirectory = ReadString(arguments, "workingDirectory");
+        var elevated = TryReadBool(arguments, "elevated", out var requestedElevated)
+                       && requestedElevated;
         var childSessionId = await OnUiAsync(
             () =>
             {
@@ -370,16 +372,17 @@ internal sealed class McpHostController : IMcpHostController
                 "当前没有已登录的分身会话。请先调用 desktop_session_start。");
         }
 
+        int? processId;
         try
         {
-            await ChildSessionProcessLauncher
-                .LaunchAsync(
+            processId = await ChildSessionProcessLauncher
+                .LaunchAndGetProcessIdAsync(
                     childSessionId.Value,
                     target,
                     launchArguments,
-                    runAsAdministrator: true,
-                    workingDirectory)
-                .WaitAsync(cancellationToken)
+                    elevated,
+                    workingDirectory,
+                    cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -388,16 +391,34 @@ internal sealed class McpHostController : IMcpHostController
         }
         catch (Exception exception)
         {
-            AppLog.Warn("MCP 提权启动程序失败。", exception);
+            AppLog.Warn("MCP 主进程启动程序失败。", exception);
             return McpHostResult.Failure("launch_failed", exception.Message);
+        }
+
+        var actualElevated = processId is { } launchedPid
+            ? ChildSessionProcessLauncher.IsProcessElevated(launchedPid)
+            : null;
+        var effectiveElevated = actualElevated ?? elevated;
+        string? warning = null;
+        if (processId is null)
+        {
+            warning = "程序已启动，但未能在 10 秒内确认 PID；请用 desktop_list_processes 查找。";
+        }
+        else if (!elevated && actualElevated == true)
+        {
+            warning = "当前账户没有可用的普通权限令牌（内置管理员或 UAC 未启用），"
+                      + "实际以管理员权限启动。";
         }
 
         return McpHostResult.Success(new JsonObject
         {
             ["started"] = true,
-            ["elevated"] = true,
+            ["processId"] = processId is { } pid ? pid : null,
+            ["elevated"] = effectiveElevated,
+            ["requestedElevated"] = elevated,
             ["target"] = target,
-            ["workingDirectory"] = workingDirectory
+            ["workingDirectory"] = workingDirectory,
+            ["warning"] = warning
         });
     }
 
@@ -462,6 +483,7 @@ internal sealed class McpHostController : IMcpHostController
                 ["processId"] = processId,
                 ["terminated"] = true,
                 ["elevated"] = true,
+                ["requestedElevated"] = true,
                 ["via"] = "host"
             });
         }
@@ -472,6 +494,7 @@ internal sealed class McpHostController : IMcpHostController
                 ["processId"] = processId,
                 ["terminated"] = true,
                 ["elevated"] = true,
+                ["requestedElevated"] = true,
                 ["via"] = "host",
                 ["note"] = "进程已经退出。"
             });

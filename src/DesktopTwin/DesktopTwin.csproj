@@ -16,7 +16,7 @@
 		<ApplicationIcon>Assets\DesktopTwin.ico</ApplicationIcon>
 		<!-- WPF 的 DPI 感知由 app.manifest 声明；WinForms 的 WFO0003 分析器不适用于本项目的混合场景 -->
 		<NoWarn>$(NoWarn);WFO0003</NoWarn>
-		<Version>0.4.1</Version>
+		<Version>0.4.2</Version>
 		<Product>DesktopTwin 桌面分身</Product>
 		<AssemblyTitle>DesktopTwin 桌面分身</AssemblyTitle>
 		<Description>把 Windows 自带的第二个桌面会话（RDP Child Session）变成桌面上的一个窗口。</Description>
@@ -58,6 +58,7 @@
 			<SessionAgentControlSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentControlServer.cs</SessionAgentControlSource>
 			<SessionAgentNativeSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentDesktopNative.cs</SessionAgentNativeSource>
 			<SessionAgentUiaSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentUia.cs</SessionAgentUiaSource>
+			<SessionAgentTokenSource>$(MSBuildThisFileDirectory)..\SessionAgent\SessionAgentTokenHelper.cs</SessionAgentTokenSource>
 			<SessionAgentManifest>$(MSBuildThisFileDirectory)..\SessionAgent\app.manifest</SessionAgentManifest>
 			<SessionAgentIcon>$(MSBuildProjectDirectory)\Assets\DesktopTwin.ico</SessionAgentIcon>
 			<SessionAgentOutput>$(IntermediateOutputPath)DesktopTwin.Agent.exe</SessionAgentOutput>
@@ -73,7 +74,7 @@
 		<Error Condition="!Exists('$(SessionAgentWpfDirectory)\UIAutomationClient.dll')"
 		       Text="找不到 UIAutomationClient.dll，无法构建分身端代理。" />
 		<MakeDir Directories="$(IntermediateOutputPath)" />
-		<Exec Command="&quot;$(SessionAgentCompiler)&quot; /nologo /target:winexe /optimize+ /win32manifest:&quot;$(SessionAgentManifest)&quot; /win32icon:&quot;$(SessionAgentIcon)&quot; /out:&quot;$(SessionAgentOutput)&quot; /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:&quot;$(SessionAgentWpfDirectory)\UIAutomationClient.dll&quot; /reference:&quot;$(SessionAgentWpfDirectory)\UIAutomationTypes.dll&quot; /reference:&quot;$(SessionAgentWpfDirectory)\WindowsBase.dll&quot; &quot;$(SessionAgentSource)&quot; &quot;$(SessionAgentControlSource)&quot; &quot;$(SessionAgentNativeSource)&quot; &quot;$(SessionAgentUiaSource)&quot;" />
+		<Exec Command="&quot;$(SessionAgentCompiler)&quot; /nologo /target:winexe /optimize+ /win32manifest:&quot;$(SessionAgentManifest)&quot; /win32icon:&quot;$(SessionAgentIcon)&quot; /out:&quot;$(SessionAgentOutput)&quot; /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:&quot;$(SessionAgentWpfDirectory)\UIAutomationClient.dll&quot; /reference:&quot;$(SessionAgentWpfDirectory)\UIAutomationTypes.dll&quot; /reference:&quot;$(SessionAgentWpfDirectory)\WindowsBase.dll&quot; &quot;$(SessionAgentSource)&quot; &quot;$(SessionAgentControlSource)&quot; &quot;$(SessionAgentNativeSource)&quot; &quot;$(SessionAgentUiaSource)&quot; &quot;$(SessionAgentTokenSource)&quot;" />
 
 		<ItemGroup>
 			<EmbeddedResource Include="$(SessionAgentOutput)" LogicalName="DesktopTwin.Agent.exe" />

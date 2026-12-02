@@ -36,6 +36,8 @@ namespace DesktopTwinSessionAgent
         private readonly string _pipeName;
         private readonly int _hostSessionId;
         private readonly Action<string> _log;
+        private readonly bool _requireElevatedClient;
+        private readonly SecurityIdentifier _expectedUserSid;
         private Thread _thread;
 
         public SessionAgentControlServer(
@@ -56,6 +58,12 @@ namespace DesktopTwinSessionAgent
             _pipeName = pipeName;
             _hostSessionId = hostSessionId;
             _log = log;
+            _expectedUserSid = WindowsIdentity.GetCurrent().User;
+            _requireElevatedClient = SessionAgentTokenHelper.IsCurrentProcessElevated();
+            if (_requireElevatedClient && _expectedUserSid == null)
+            {
+                throw new InvalidOperationException("无法确定管理员代理的当前用户 SID。");
+            }
         }
 
         public void Start()
@@ -96,16 +104,36 @@ namespace DesktopTwinSessionAgent
         {
             var security = new PipeSecurity();
             security.SetAccessRuleProtection(true, false);
-            var user = WindowsIdentity.GetCurrent().User;
-            if (user == null)
+            if (_requireElevatedClient)
             {
-                throw new InvalidOperationException("无法确定当前用户 SID。");
+                var administrators = new SecurityIdentifier(
+                    WellKnownSidType.BuiltinAdministratorsSid,
+                    null);
+                var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                security.SetOwner(administrators);
+                security.AddAccessRule(new PipeAccessRule(
+                    administrators,
+                    PipeAccessRights.FullControl,
+                    AccessControlType.Allow));
+                security.AddAccessRule(new PipeAccessRule(
+                    system,
+                    PipeAccessRights.FullControl,
+                    AccessControlType.Allow));
+            }
+            else
+            {
+                var user = WindowsIdentity.GetCurrent().User;
+                if (user == null)
+                {
+                    throw new InvalidOperationException("无法确定当前用户 SID。");
+                }
+
+                security.AddAccessRule(new PipeAccessRule(
+                    user,
+                    PipeAccessRights.FullControl,
+                    AccessControlType.Allow));
             }
 
-            security.AddAccessRule(new PipeAccessRule(
-                user,
-                PipeAccessRights.FullControl,
-                AccessControlType.Allow));
             return new NamedPipeServerStream(
                 _pipeName,
                 PipeDirection.InOut,
@@ -224,6 +252,19 @@ namespace DesktopTwinSessionAgent
                 Log("拒绝控制管道连接：客户端 Session=" + clientSessionId
                     + "，期望 " + _hostSessionId + "。");
                 return false;
+            }
+
+            if (_requireElevatedClient)
+            {
+                string clientCheckError;
+                if (!SessionAgentTokenHelper.IsClientElevatedAndSameUser(
+                        pipe.SafePipeHandle.DangerousGetHandle(),
+                        _expectedUserSid,
+                        out clientCheckError))
+                {
+                    Log("拒绝控制管道连接：" + (clientCheckError ?? "客户端不是同一用户的管理员令牌。"));
+                    return false;
+                }
             }
 
             var challenge = new byte[ChallengeBytes];
@@ -1137,25 +1178,78 @@ namespace DesktopTwinSessionAgent
                 throw new AgentOperationException("invalid_arguments", "target 不能为空。");
             }
 
+            var arguments = GetString(args, "arguments", false) ?? String.Empty;
+            var workingDirectory = GetString(args, "workingDirectory", false);
+            if (String.IsNullOrWhiteSpace(workingDirectory) && Path.IsPathRooted(target))
+            {
+                workingDirectory = Path.GetDirectoryName(target);
+            }
+
+            var requestedElevated = GetBool(args, "elevated", false);
+            var actualElevated = SessionAgentTokenHelper.IsCurrentProcessElevated();
+
+            // 高权限 Agent 使用 linked limited token 启动普通进程；
+            // 内置 Administrator 或关闭 UAC 时没有 linked token，只能使用当前
+            // 高权限令牌，并在结果中明确告知。
+            if (!requestedElevated)
+            {
+                IntPtr limitedToken;
+                if (SessionAgentTokenHelper.TryGetLinkedLimitedToken(out limitedToken))
+                {
+                    try
+                    {
+                        int processId;
+                        string error;
+                        if (!SessionAgentTokenHelper.TryLaunchWithToken(
+                                target,
+                                arguments,
+                                workingDirectory,
+                                limitedToken,
+                                out processId,
+                                out error))
+                        {
+                            throw new AgentOperationException("launch_failed", error);
+                        }
+
+                        var limitedResult = new Dictionary<string, object>
+                        {
+                            { "started", true },
+                            { "processId", processId },
+                            { "target", target },
+                            { "elevated", false },
+                            { "requestedElevated", false }
+                        };
+                        try
+                        {
+                            using (var launched = Process.GetProcessById(processId))
+                            {
+                                limitedResult["name"] = launched.ProcessName;
+                            }
+                        }
+                        catch
+                        {
+                            // 名称只是附加信息。
+                        }
+
+                        return limitedResult;
+                    }
+                    finally
+                    {
+                        SessionAgentTokenHelper.CloseToken(limitedToken);
+                    }
+                }
+            }
+
             var startInfo = new ProcessStartInfo
             {
                 FileName = target,
-                Arguments = GetString(args, "arguments", false) ?? String.Empty,
+                Arguments = arguments,
                 // 不经 Explorer/DDE，确保新进程直接创建在分身会话中。
                 UseShellExecute = false
             };
-            var workingDirectory = GetString(args, "workingDirectory", false);
             if (!String.IsNullOrWhiteSpace(workingDirectory))
             {
                 startInfo.WorkingDirectory = workingDirectory;
-            }
-            else if (Path.IsPathRooted(target))
-            {
-                var targetDirectory = Path.GetDirectoryName(target);
-                if (!String.IsNullOrWhiteSpace(targetDirectory))
-                {
-                    startInfo.WorkingDirectory = targetDirectory;
-                }
             }
 
             try
@@ -1167,7 +1261,9 @@ namespace DesktopTwinSessionAgent
                     {
                         { "started", true },
                         { "processId", 0 },
-                        { "target", target }
+                        { "target", target },
+                        { "elevated", actualElevated },
+                        { "requestedElevated", requestedElevated }
                     };
                 }
 
@@ -1177,17 +1273,26 @@ namespace DesktopTwinSessionAgent
                     {
                         { "started", true },
                         { "processId", process.Id },
-                        { "target", target }
+                        { "target", target },
+                        { "elevated", actualElevated },
+                        { "requestedElevated", requestedElevated }
                     };
 
-                    // 短时程序可能在 Process.Start 返回后、读取名称前退出。
-                    // 名称只是附加信息，不能因此把已经成功的启动报告为失败。
                     try
                     {
                         result["name"] = process.ProcessName;
                     }
                     catch
                     {
+                    }
+
+                    if (!requestedElevated && actualElevated)
+                    {
+                        result["warning"] =
+                            "当前账户没有可用的普通权限令牌（内置管理员或 UAC 未启用），实际以管理员权限启动。";
+                        Program.Log(
+                            "普通权限启动回退：没有 linked limited token，实际以管理员权限启动 "
+                            + target + "（pid=" + process.Id + "）。");
                     }
 
                     return result;
@@ -1202,6 +1307,7 @@ namespace DesktopTwinSessionAgent
         public static object KillProcess(Dictionary<string, object> args)
         {
             var processId = GetInt(args, "processId", 1, Int32.MaxValue);
+            var requestedElevated = GetBool(args, "elevated", false);
             if (processId == Process.GetCurrentProcess().Id)
             {
                 throw new AgentOperationException("invalid_process", "不能结束后台代理自身。");
@@ -1217,17 +1323,69 @@ namespace DesktopTwinSessionAgent
                     }
 
                     var name = process.ProcessName;
+                    if (!requestedElevated)
+                    {
+                        IntPtr limitedToken;
+                        if (SessionAgentTokenHelper.TryGetLinkedLimitedToken(out limitedToken))
+                        {
+                            try
+                            {
+                                bool terminated;
+                                string error;
+                                if (!SessionAgentTokenHelper.TryKillWithToken(
+                                        processId,
+                                        limitedToken,
+                                        out terminated,
+                                        out error))
+                                {
+                                    throw new AgentOperationException("kill_failed", error);
+                                }
+
+                                var limitedResult = new Dictionary<string, object>
+                                {
+                                    { "processId", processId },
+                                    { "name", name },
+                                    { "terminated", terminated },
+                                    { "elevated", false },
+                                    { "requestedElevated", false }
+                                };
+                                if (!terminated)
+                                {
+                                    limitedResult["message"] = "终止已请求，但进程未在 3 秒内确认退出。";
+                                }
+
+                                return limitedResult;
+                            }
+                            finally
+                            {
+                                SessionAgentTokenHelper.CloseToken(limitedToken);
+                            }
+                        }
+                    }
+
+                    var actualElevated = SessionAgentTokenHelper.IsCurrentProcessElevated();
                     process.Kill();
                     var exited = process.WaitForExit(3000);
                     var result = new Dictionary<string, object>
                     {
                         { "processId", processId },
                         { "name", name },
-                        { "terminated", exited }
+                        { "terminated", exited },
+                        { "elevated", actualElevated },
+                        { "requestedElevated", requestedElevated }
                     };
                     if (!exited)
                     {
                         result["message"] = "终止已请求，但进程未在 3 秒内确认退出。";
+                    }
+
+                    if (!requestedElevated && actualElevated)
+                    {
+                        result["warning"] =
+                            "当前账户没有可用的普通权限令牌（内置管理员或 UAC 未启用），实际以管理员权限结束进程。";
+                        Program.Log(
+                            "普通权限结束回退：没有 linked limited token，实际以管理员权限结束 pid="
+                            + processId + "。");
                     }
 
                     return result;

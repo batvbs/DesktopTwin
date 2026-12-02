@@ -233,6 +233,7 @@ public partial class MainWindowViewModel : ObservableObject
         // 必须由分身会话里的这个代理接住，再回头通知主端执行切换。
         _sessionAgent = new SessionAgentService(Dispatcher.CurrentDispatcher);
         _sessionAgent.SwitchRequested += OnSessionAgentSwitchRequested;
+        _sessionAgent.ElevationFallback += OnSessionAgentElevationFallback;
 
         // 切换后串流端被自动恢复成功时告诉用户一声，免得用户以为得手动重连。
         _uuViewSwitchService.StreamerRecovered += OnStreamerRecovered;
@@ -1156,6 +1157,7 @@ public partial class MainWindowViewModel : ObservableObject
         _globalHotkey?.Dispose();
         _globalHotkey = null;
         _sessionAgent.SwitchRequested -= OnSessionAgentSwitchRequested;
+        _sessionAgent.ElevationFallback -= OnSessionAgentElevationFallback;
         _sessionAgent.Dispose();
         _uuViewSwitchService.StreamerRecovered -= OnStreamerRecovered;
         _uuViewLockService.MonitoringFailed -= OnUuViewLockMonitoringFailed;
@@ -2071,6 +2073,24 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         _ = TriggerUuViewSwitchAsync();
+    }
+
+    private void OnSessionAgentElevationFallback(object? sender, string reason)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            _ = dispatcher.BeginInvoke(
+                DispatcherPriority.Normal,
+                new Action(() => OnSessionAgentElevationFallback(sender, reason)));
+            return;
+        }
+
+        ShowNotification(
+            Locale.Get("Notify.AgentLimited.Title"),
+            Locale.Format("Notify.AgentLimited.Message", reason),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
     }
 
     private void OnUuHotkeyPressed(object? sender, EventArgs e)

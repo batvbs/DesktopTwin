@@ -629,6 +629,8 @@ internal static class Strings
         Pair("Notify.McpFailed.Title", "MCP 控制启动失败"),
         Pair("Notify.McpConfigCopied.Title", "已复制 MCP 客户端配置"),
         Pair("Notify.McpConfigCopied.Message", "配置包含访问令牌，请只粘贴到你信任的客户端。"),
+        Pair("Notify.AgentLimited.Title", "分身端代理降级运行"),
+        Pair("Notify.AgentLimited.Message", "{0}\n\n管理员窗口的 UIA/键鼠不可用；elevated=true 的启动/结束仍会由主进程处理。"),
         Pair("Startup.ElevatedLaunch.Message", "即将以管理员权限在桌面分身中启动：{0}{1}\n\n请确认这是你要运行的程序。"),
         Pair("Startup.ElevatedLaunch.Title", "确认以管理员权限启动"),
         Pair("Notify.TargetSelected.Title", "已选择目标程序"),

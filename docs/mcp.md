@@ -135,7 +135,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 - 支持完整 Unicode；
 - 不受宿主窗口缩放、滚动条、遮挡、最小化或隐藏影响；
-- 不能操作更高完整性级别的窗口；需要管理员窗口输入时，后续应通过子会话内的提权输入助手解决。
+- `SessionAgent` 默认以当前用户的管理员令牌运行，可以向同一用户的管理员窗口发送输入；
+- 如果代理启动失败并降级为普通权限，管理员窗口的输入仍会被 UIPI 拦截，主界面会提示一次。
 
 ### UI Automation
 
@@ -148,7 +149,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
 | `desktop_uia_get_text` | 通过 TextPattern/ValuePattern/名称读取文本 | `elementId`；可选 `maxLength` |
 
-`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_tree` 和 `desktop_uia_find` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。UIA 对管理员窗口仍会被 UIPI 拦截并返回 `access_denied`；当前键鼠工具同样只走中等完整性代理，管理员窗口输入需要后续的提权输入助手。
+`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_tree` 和 `desktop_uia_find` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。`SessionAgent` 以管理员权限运行时可以读取和操作同一用户的管理员窗口；代理降级为普通权限后，管理员窗口的 UIA 和输入会被 UIPI 拦截并返回 `access_denied`。
 
 ### 终端
 
@@ -171,10 +172,12 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
 
-`elevated=true`：
+进程操作的权限由 `elevated` 控制：
 
-- 启动：主进程通过临时计划任务在分身会话里以最高令牌运行目标程序；提权启动不返回 PID，随后用 `desktop_list_processes` 查找。
-- 结束：`elevated=true` 直接由主进程管理员令牌结束；`elevated=false` 只走分身代理，代理被拒绝时不会自动回退主进程。
+- `elevated=false`（默认）：走子会话内的 `SessionAgent`。代理以管理员权限运行时，会取当前用户令牌的 linked limited token 启动或结束普通权限进程；代理降级为普通权限时直接使用代理自身令牌。
+- `elevated=true`：始终由主进程执行。启动通过临时计划任务在分身会话里以最高令牌运行目标程序，结束直接使用主进程管理员令牌；不依赖代理是否降级。
+- 提权启动会尽力返回 `processId`：主进程在启动前后枚举同会话、同路径的进程并轮询新增 PID；10 秒内无法确认时返回 `processId=null` 和 `warning`，可再用 `desktop_list_processes` 查找。
+- 如果当前账户没有可用的普通权限令牌（内置 Administrator 或关闭 UAC），`elevated=false` 实际仍以管理员权限执行；返回 `elevated=true` 并附 `warning`，不会假装已经降权。
 - 仍然拒绝结束 `DesktopTwin.Agent.exe` 自身和宿主进程。
 
 ### 剪贴板
@@ -196,16 +199,16 @@ DesktopTwin 主进程
   │  环回、Host/Origin、路径令牌、可选 Bearer 校验
   ├─ 会话工具 / RDP 截图 / 管理员终端：直接在主进程执行
   ▼
-当前用户专属命名管道
+当前用户管理员专属命名管道
   │  4 字节长度 + JSON 请求帧
   ▼
-RDP 子会话中的 SessionAgent
+RDP 子会话中的 SessionAgent（默认管理员权限）
   │  子会话桌面上的 SendInput / UIA / Clipboard / Process API
   ▼
 分身桌面
 ```
 
-`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举、UIA 和进程操作都在子会话的进程与桌面环境中完成。会话工具、`transport=rdp` 截图和 `desktop_terminal_exec` 由主进程直接执行，因此分身代理未就绪时也能启动/管理会话或执行终端命令。
+`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举、UIA、键鼠和普通权限进程操作都在子会话的进程与桌面环境中完成。管理员权限启动失败时，主程序会改用普通权限重新拉起代理，并通过托盘通知说明降级影响；管理员权限代理的管道只允许同一用户的高完整性客户端，降级代理则保留当前用户 ACL。会话工具、`transport=rdp` 截图、`desktop_terminal_exec` 和 `elevated=true` 的进程操作由主进程直接执行，因此分身代理未就绪时也能启动/管理会话或执行终端命令。
 
 ## 安全模型
 
@@ -215,7 +218,7 @@ RDP 子会话中的 SessionAgent
 - **令牌独立存储**：令牌不在 `settings.json` 里，而是保存到 `%ProgramData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 只授予 `Administrators` 与 `SYSTEM`，不按当前用户授权，也不继承父目录权限。中等完整性进程无法直接读取。
 - **精确 Bearer 校验**：配置会附带 `Authorization: Bearer <令牌>`。请求带了错误的认证头会被拒绝；不带认证头时仍由随机 URL 路径承担主要认证，便于只配置 URL 的客户端使用。
 - **Host / Origin 校验**：拒绝非环回主机名和外部网页来源，降低 DNS rebinding 与浏览器跨站调用风险。
-- **命名管道认证**：ACL 只允许当前 Windows 用户访问；每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。
+- **命名管道认证**：管理员权限代理的管道 ACL 只授予 `Administrators` 和 `SYSTEM`，并要求客户端进程是同一用户的高完整性令牌；降级代理保留当前用户 ACL。每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。
 - **资源限制**：HTTP 请求体与主进程到分身的控制请求各最多 8 MiB，管道响应最多 64 MiB；HTTP 请求头最多 32 KiB，请求执行、认证前并发和管道读取也有独立上限，超限请求会被拒绝或断开。
 - **不暴露令牌**：状态栏只显示监听地址和端口，「复制 MCP 客户端配置」才会把令牌写入剪贴板。
 
@@ -245,8 +248,10 @@ RDP 子会话中的 SessionAgent
 | `scale:"native"` 返回 `nativeApplied=false` | 窗口无法调整到分身分辨率；结果仍是当前视口，检查日志或改用 `viewport` |
 | 遮挡/最小化/隐藏时不想窗口跳到前台 | 使用 `transport:"rdp", scale:"viewport"`；会复用常驻 WGC 会话，不改变窗口层级和可见性 |
 | 结束管理员进程返回 `access_denied` | `elevated=false` 只走代理；改用 `elevated=true` 由主进程结束 |
-| UIA 或键鼠返回 `access_denied` | 目标是管理员/更高完整性窗口；当前键鼠只走中等完整性代理，管理员窗口输入需要提权输入助手 |
-| 提权启动没有返回 PID | 计划任务只负责拉起进程；用 `desktop_list_processes` 查找目标进程 |
+| UIA 或键鼠返回 `access_denied` | 目标窗口的完整性级别高于代理；查看托盘是否提示代理已降级，必要时重新以管理员权限启动代理 |
+| 收到「分身端代理降级运行」通知 | 管理员权限启动失败，代理已改用普通权限；管理员窗口的 UIA/键鼠不可用，`elevated=true` 的启动/结束仍由主进程处理 |
+| 提权启动返回 `processId=null` | 计划任务已拉起进程，但 10 秒内未能确认新增 PID；用 `desktop_list_processes` 查找目标进程 |
+| `elevated=false` 返回 `elevated=true` | 当前账户没有 linked limited token（内置 Administrator 或关闭 UAC），实际使用了管理员令牌；结果中的 `warning` 会说明 |
 | 无法读取 `mcp-token.json` | 令牌文件只允许 Administrators/SYSTEM 读写；以管理员身份启动 DesktopTwin，或检查文件 ACL |
 | 终端返回 `timedOut=true` | 命令超过 `timeoutMs`，进程树已被强制结束；可提高超时或缩短命令 |
 | 客户端连不上但地址正确 | 检查客户端是否支持 `type: "http"`；确认没有代理拦截 `127.0.0.1`；确认地址中的令牌没有被截断 |

@@ -2,6 +2,35 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.2] - 2026-12-02
+
+### 改进：分身端以管理员权限运行
+
+- `SessionAgent` 默认使用当前用户的管理员令牌启动；登录自启任务和临时启动
+  都使用 `HighestAvailable`。
+- 管理员权限启动失败时自动改用普通权限重新拉起代理，并通过托盘通知提示
+  一次；已有普通权限旧代理会在下次启动时被识别并替换。
+- 管理员权限代理的控制管道 ACL 改为只授予 `Administrators`/`SYSTEM`，并校验
+  连接客户端必须是同一用户的高完整性令牌；降级代理保留当前用户 ACL。
+
+### 改进：普通权限进程操作
+
+- `desktop_launch_process` / `desktop_kill_process` 的 `elevated=false` 继续走
+  分身代理；代理以管理员权限运行时会取当前用户令牌的 linked limited token，
+  用 `CreateProcessWithTokenW` 启动普通进程，模拟受限令牌结束普通进程。
+- 当前账户没有受限令牌（内置 Administrator 或关闭 UAC）时，如实返回
+  `elevated=true` 并附 `warning`，不再声称已经降权。
+- `elevated=true` 始终由主进程执行，不依赖代理是否降级。
+
+### 改进：提权启动返回 PID
+
+- `desktop_launch_process` 的 `elevated=true` 会在启动前后枚举同会话、同路径
+  进程并轮询新增 PID；10 秒内无法确认时返回 `processId=null` 和 `warning`。
+
+### 测试
+
+- 更新 MCP 路由测试，覆盖普通权限进程操作仍走代理、提权操作走主进程。
+
 ## [0.4.1] - 2026-12-02
 
 ### 新增：截图 RDP 通道

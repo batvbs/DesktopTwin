@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Threading;
 using System.Threading.Tasks;
 using DesktopTwin.Interop;
 using Microsoft.Win32;
@@ -128,6 +130,161 @@ public static class ChildSessionProcessLauncher
             arguments ?? string.Empty,
             effectiveWorkingDirectory,
             runAsAdministrator));
+    }
+
+    /// <summary>
+    /// 启动目标程序并尽力返回新进程的 PID。
+    ///
+    /// 计划任务只负责拉起进程，不返回 PID；这里在启动前记录同路径进程，
+    /// 启动后轮询同会话中的新 PID。短命进程可能在轮询前退出，此时返回 null，
+    /// 调用方应把启动本身视为成功。
+    /// </summary>
+    internal static async Task<int?> LaunchAndGetProcessIdAsync(
+        uint childSessionId,
+        string executablePath,
+        string arguments,
+        bool runAsAdministrator,
+        string? workingDirectory,
+        CancellationToken cancellationToken)
+    {
+        var fullPath = ValidateExecutablePath(executablePath);
+        var before = GetMatchingProcessIds(fullPath, childSessionId);
+        await LaunchAsync(
+            childSessionId,
+            fullPath,
+            arguments,
+            runAsAdministrator,
+            workingDirectory).WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        var deadline = Environment.TickCount64 + 10_000;
+        while (Environment.TickCount64 < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var after = GetMatchingProcessIds(fullPath, childSessionId);
+            var candidate = after.Where(id => !before.Contains(id))
+                .OrderByDescending(id => id)
+                .FirstOrDefault();
+            if (candidate != 0)
+            {
+                return candidate;
+            }
+
+            await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 尽力读取指定进程的完整性级别是否为 High。内置 Administrator 或关闭
+    /// UAC 时，普通计划任务也可能得到高权限令牌，返回值用于如实告知调用方。
+    /// </summary>
+    internal static bool? IsProcessElevated(int processId)
+    {
+        const uint processQueryLimitedInformation = 0x1000;
+        const int tokenQuery = 0x0008;
+        const int tokenIntegrityLevel = 25;
+        const int securityMandatoryHighRid = 0x3000;
+
+        var process = OpenProcess(processQueryLimitedInformation, false, processId);
+        if (process == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        IntPtr token = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(process, tokenQuery, out token))
+            {
+                return null;
+            }
+
+            int length;
+            _ = GetTokenInformation(token, tokenIntegrityLevel, IntPtr.Zero, 0, out length);
+            if (length <= 0)
+            {
+                return null;
+            }
+
+            var buffer = Marshal.AllocHGlobal(length);
+            try
+            {
+                if (!GetTokenInformation(token, tokenIntegrityLevel, buffer, length, out length))
+                {
+                    return null;
+                }
+
+                var label = Marshal.PtrToStructure<TokenMandatoryLabel>(buffer);
+                if (label.Label.Sid == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var countPointer = GetSidSubAuthorityCount(label.Label.Sid);
+                if (countPointer == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var count = Marshal.ReadByte(countPointer);
+                if (count == 0)
+                {
+                    return null;
+                }
+
+                var ridPointer = GetSidSubAuthority(label.Label.Sid, (uint)(count - 1));
+                return ridPointer != IntPtr.Zero
+                       && Marshal.ReadInt32(ridPointer) >= securityMandatoryHighRid;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        finally
+        {
+            if (token != IntPtr.Zero)
+            {
+                _ = CloseHandle(token);
+            }
+
+            _ = CloseHandle(process);
+        }
+    }
+
+    private static HashSet<int> GetMatchingProcessIds(
+        string executablePath,
+        uint childSessionId)
+    {
+        var result = new HashSet<int>();
+        var processName = Path.GetFileNameWithoutExtension(executablePath);
+        foreach (var process in System.Diagnostics.Process.GetProcessesByName(processName))
+        {
+            try
+            {
+                if (process.SessionId == childSessionId
+                    && string.Equals(
+                        process.MainModule?.FileName,
+                        executablePath,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Add(process.Id);
+                }
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                                                  or System.ComponentModel.Win32Exception
+                                                  or NotSupportedException)
+            {
+                // 进程已退出或无法读取路径；忽略。
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        return result;
     }
 
     private static string ValidateWorkingDirectory(string workingDirectory)
@@ -324,7 +481,10 @@ public static class ChildSessionProcessLauncher
     /// 任务名固定，因此重复安装是幂等的；覆盖前会先校验同名任务的作者与描述，
     /// 避免把用户或其他程序创建的同名任务误当成自己的。
     /// </summary>
-    internal static void CreateOrUpdateSessionAgentLogonTask(string executablePath, string arguments)
+    internal static void CreateOrUpdateSessionAgentLogonTask(
+        string executablePath,
+        string arguments,
+        bool runAsAdministrator = true)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -416,7 +576,9 @@ public static class ChildSessionProcessLauncher
             dynamic principal = principalObject;
             principal.UserId = accountName;
             principal.LogonType = TaskLogonInteractiveToken;
-            principal.RunLevel = TaskRunLevelLimited;
+            principal.RunLevel = runAsAdministrator
+                ? TaskRunLevelHighest
+                : TaskRunLevelLimited;
 
             triggersObject = taskDefinition.Triggers;
             dynamic triggers = triggersObject;
@@ -950,7 +1112,8 @@ public static class ChildSessionProcessLauncher
         DateTime expectedLogonTimeUtc,
         string executablePath,
         string arguments,
-        string taskNamePrefix)
+        string taskNamePrefix,
+        bool runAsAdministrator = true)
     {
         try
         {
@@ -959,7 +1122,7 @@ public static class ChildSessionProcessLauncher
                 executablePath,
                 arguments,
                 Path.GetDirectoryName(executablePath) ?? string.Empty,
-                runAsAdministrator: false,
+                runAsAdministrator,
                 taskNamePrefix: taskNamePrefix,
                 expectedLogonTimeUtc: expectedLogonTimeUtc);
             return true;
@@ -1212,4 +1375,49 @@ public static class ChildSessionProcessLauncher
             Marshal.FinalReleaseComObject(value);
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SidAndAttributes
+    {
+        internal IntPtr Sid;
+        internal uint Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenMandatoryLabel
+    {
+        internal SidAndAttributes Label;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(
+        uint desiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+        int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(
+        IntPtr process,
+        int desiredAccess,
+        out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(
+        IntPtr token,
+        int informationClass,
+        IntPtr information,
+        int informationLength,
+        out int returnLength);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
 }

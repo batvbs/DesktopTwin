@@ -1,0 +1,534 @@
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+
+namespace DesktopTwinSessionAgent
+{
+    /// <summary>
+    /// 分身端在管理员权限下启动普通权限进程、结束进程以及校验管道客户端
+    /// 完整性级别所需的 Win32 封装。
+    /// </summary>
+    internal static class SessionAgentTokenHelper
+    {
+        private const int TokenQuery = 0x0008;
+        private const int TokenDuplicate = 0x0002;
+        private const int MaximumAllowed = 0x02000000;
+        private const int TokenLinkedToken = 19;
+        private const int TokenIntegrityLevel = 25;
+        private const int SecurityImpersonation = 2;
+        private const int TokenPrimary = 1;
+        private const int SecurityMandatoryHighRid = 0x3000;
+        private const int LogonWithProfile = 0x00000001;
+        private const uint CreateUnicodeEnvironment = 0x00000400;
+        private const uint ProcessTerminate = 0x0001;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct StartupInfo
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX;
+            public int dwY;
+            public int dwXSize;
+            public int dwYSize;
+            public int dwXCountChars;
+            public int dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput;
+            public IntPtr hStdOutput;
+            public IntPtr hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ProcessInformation
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SidAndAttributes
+        {
+            public IntPtr Sid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TokenMandatoryLabel
+        {
+            public SidAndAttributes Label;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TokenLinkedTokenInfo
+        {
+            public IntPtr LinkedToken;
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenProcessToken(
+            IntPtr process,
+            int desiredAccess,
+            out IntPtr token);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetTokenInformation(
+            IntPtr token,
+            int informationClass,
+            IntPtr information,
+            int informationLength,
+            out int returnLength);
+
+        [DllImport("advapi32.dll")]
+        private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+
+        [DllImport("advapi32.dll")]
+        private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DuplicateTokenEx(
+            IntPtr existingToken,
+            int desiredAccess,
+            IntPtr tokenAttributes,
+            int impersonationLevel,
+            int tokenType,
+            out IntPtr newToken);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ImpersonateLoggedOnUser(IntPtr token);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetNamedPipeClientProcessId(
+            IntPtr pipe,
+            out uint clientProcessId);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RevertToSelf();
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateProcessWithTokenW(
+            IntPtr token,
+            int logonFlags,
+            string applicationName,
+            StringBuilder commandLine,
+            uint creationFlags,
+            IntPtr environment,
+            string currentDirectory,
+            ref StartupInfo startupInfo,
+            out ProcessInformation processInformation);
+
+        [DllImport("userenv.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateEnvironmentBlock(
+            out IntPtr environment,
+            IntPtr token,
+            [MarshalAs(UnmanagedType.Bool)] bool inherit);
+
+        [DllImport("userenv.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyEnvironmentBlock(IntPtr environment);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(
+            uint desiredAccess,
+            [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+            int processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        public static bool IsCurrentProcessElevated()
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                return identity != null && IsTokenHighIntegrity(identity.Token);
+            }
+        }
+
+        public static bool TryGetLinkedLimitedToken(out IntPtr linkedToken)
+        {
+            linkedToken = IntPtr.Zero;
+            IntPtr currentToken;
+            if (!OpenProcessToken(
+                    GetCurrentProcess(),
+                    TokenQuery | TokenDuplicate,
+                    out currentToken))
+            {
+                return false;
+            }
+
+            try
+            {
+                int length;
+                GetTokenInformation(
+                    currentToken,
+                    TokenLinkedToken,
+                    IntPtr.Zero,
+                    0,
+                    out length);
+                if (length <= 0)
+                {
+                    return false;
+                }
+
+                var buffer = Marshal.AllocHGlobal(length);
+                try
+                {
+                    if (!GetTokenInformation(
+                            currentToken,
+                            TokenLinkedToken,
+                            buffer,
+                            length,
+                            out length))
+                    {
+                        return false;
+                    }
+
+                    var info = (TokenLinkedTokenInfo)Marshal.PtrToStructure(
+                        buffer,
+                        typeof(TokenLinkedTokenInfo));
+                    if (info.LinkedToken == IntPtr.Zero)
+                    {
+                        return false;
+                    }
+
+                    // 普通权限进程的 linked token 是提升后的管理员令牌；
+                    // 那不是「受限令牌」，绝不能拿它冒充普通权限。
+                    if (IsTokenHighIntegrity(info.LinkedToken))
+                    {
+                        CloseHandle(info.LinkedToken);
+                        return false;
+                    }
+
+                    // TokenLinkedToken 返回的句柄权限集合由系统决定；复制成主令牌
+                    // 并请求 MAXIMUM_ALLOWED，确保 CreateProcessWithTokenW 和
+                    // ImpersonateLoggedOnUser 需要的权限都可用。
+                    IntPtr primaryToken;
+                    if (DuplicateTokenEx(
+                            info.LinkedToken,
+                            MaximumAllowed,
+                            IntPtr.Zero,
+                            SecurityImpersonation,
+                            TokenPrimary,
+                            out primaryToken))
+                    {
+                        CloseHandle(info.LinkedToken);
+                        linkedToken = primaryToken;
+                    }
+                    else
+                    {
+                        // 复制失败时仍把系统返回的句柄交给调用方，让后续 API
+                        // 给出更具体的错误，而不是在这里伪装成「没有受限令牌」。
+                        linkedToken = info.LinkedToken;
+                    }
+
+                    return true;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+            finally
+            {
+                CloseHandle(currentToken);
+            }
+        }
+
+        public static void CloseToken(IntPtr token)
+        {
+            if (token != IntPtr.Zero)
+            {
+                CloseHandle(token);
+            }
+        }
+
+        public static bool TryLaunchWithToken(
+            string target,
+            string arguments,
+            string workingDirectory,
+            IntPtr token,
+            out int processId,
+            out string error)
+        {
+            processId = 0;
+            error = null;
+            IntPtr environment = IntPtr.Zero;
+            var environmentCreated = CreateEnvironmentBlock(out environment, token, false);
+
+            var commandLine = new StringBuilder();
+            commandLine.Append('"');
+            commandLine.Append(target);
+            commandLine.Append('"');
+            if (!String.IsNullOrEmpty(arguments))
+            {
+                commandLine.Append(' ');
+                commandLine.Append(arguments);
+            }
+
+            var startup = new StartupInfo
+            {
+                cb = Marshal.SizeOf(typeof(StartupInfo)),
+                lpDesktop = "winsta0\\default"
+            };
+            ProcessInformation process;
+            var ok = CreateProcessWithTokenW(
+                token,
+                LogonWithProfile,
+                target,
+                commandLine,
+                CreateUnicodeEnvironment,
+                environmentCreated ? environment : IntPtr.Zero,
+                String.IsNullOrEmpty(workingDirectory) ? null : workingDirectory,
+                ref startup,
+                out process);
+            if (!ok)
+            {
+                var code = Marshal.GetLastWin32Error();
+                error = "CreateProcessWithTokenW 失败（Win32 " + code + "）："
+                        + new Win32Exception(code).Message;
+                if (environmentCreated)
+                {
+                    DestroyEnvironmentBlock(environment);
+                }
+
+                return false;
+            }
+
+            processId = process.dwProcessId;
+            if (process.hThread != IntPtr.Zero)
+            {
+                CloseHandle(process.hThread);
+            }
+
+            if (process.hProcess != IntPtr.Zero)
+            {
+                CloseHandle(process.hProcess);
+            }
+
+            if (environmentCreated)
+            {
+                DestroyEnvironmentBlock(environment);
+            }
+
+            return true;
+        }
+
+        public static bool TryKillWithToken(
+            int processId,
+            IntPtr token,
+            out bool terminated,
+            out string error)
+        {
+            terminated = false;
+            error = null;
+            if (!ImpersonateLoggedOnUser(token))
+            {
+                error = "无法以普通用户令牌模拟：" + new Win32Exception(Marshal.GetLastWin32Error()).Message;
+                return false;
+            }
+
+            IntPtr process = IntPtr.Zero;
+            try
+            {
+                process = OpenProcess(ProcessTerminate, false, processId);
+                if (process == IntPtr.Zero)
+                {
+                    var code = Marshal.GetLastWin32Error();
+                    error = "无法以普通用户权限打开进程（Win32 " + code + "）："
+                            + new Win32Exception(code).Message;
+                    return false;
+                }
+
+                if (!TerminateProcess(process, 1))
+                {
+                    var code = Marshal.GetLastWin32Error();
+                    error = "结束进程失败（Win32 " + code + "）："
+                            + new Win32Exception(code).Message;
+                    return false;
+                }
+
+                terminated = WaitForSingleObject(process, 3000) == 0;
+                return true;
+            }
+            finally
+            {
+                if (process != IntPtr.Zero)
+                {
+                    CloseHandle(process);
+                }
+
+                RevertToSelf();
+            }
+        }
+
+        public static bool IsClientElevatedAndSameUser(
+            IntPtr pipeHandle,
+            SecurityIdentifier expectedUser,
+            out string reason)
+        {
+            reason = null;
+            if (pipeHandle == IntPtr.Zero || expectedUser == null)
+            {
+                reason = "管道句柄或期望用户 SID 为空。";
+                return false;
+            }
+
+            uint clientProcessId;
+            if (!GetNamedPipeClientProcessId(pipeHandle, out clientProcessId)
+                || clientProcessId == 0)
+            {
+                reason = "无法读取管道客户端进程 ID：Win32 "
+                         + Marshal.GetLastWin32Error();
+                return false;
+            }
+
+            const uint processQueryLimitedInformation = 0x1000;
+            var process = OpenProcess(
+                processQueryLimitedInformation,
+                false,
+                (int)clientProcessId);
+            if (process == IntPtr.Zero)
+            {
+                reason = "无法打开管道客户端进程：Win32 "
+                         + Marshal.GetLastWin32Error();
+                return false;
+            }
+
+            IntPtr token = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(process, TokenQuery, out token))
+                {
+                    reason = "无法打开管道客户端进程令牌：Win32 "
+                             + Marshal.GetLastWin32Error();
+                    return false;
+                }
+
+                using (var identity = new WindowsIdentity(token))
+                {
+                    if (identity.User == null)
+                    {
+                        reason = "无法读取客户端用户身份。";
+                        return false;
+                    }
+
+                    if (!identity.User.Equals(expectedUser))
+                    {
+                        reason = "客户端用户 SID=" + identity.User.Value
+                                 + "，期望 " + expectedUser.Value + "。";
+                        return false;
+                    }
+
+                    if (!IsTokenHighIntegrity(token))
+                    {
+                        reason = "客户端令牌不是高完整性。";
+                        return false;
+                    }
+
+                    return true;
+                }
+            }
+            finally
+            {
+                if (token != IntPtr.Zero)
+                {
+                    CloseHandle(token);
+                }
+
+                CloseHandle(process);
+            }
+        }
+
+        private static bool IsTokenHighIntegrity(IntPtr token)
+        {
+            int length;
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                IntPtr.Zero,
+                0,
+                out length);
+            if (length <= 0)
+            {
+                return false;
+            }
+
+            var buffer = Marshal.AllocHGlobal(length);
+            try
+            {
+                if (!GetTokenInformation(
+                        token,
+                        TokenIntegrityLevel,
+                        buffer,
+                        length,
+                        out length))
+                {
+                    return false;
+                }
+
+                var label = (TokenMandatoryLabel)Marshal.PtrToStructure(
+                    buffer,
+                    typeof(TokenMandatoryLabel));
+                if (label.Label.Sid == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                var countPointer = GetSidSubAuthorityCount(label.Label.Sid);
+                if (countPointer == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                var count = Marshal.ReadByte(countPointer);
+                if (count == 0)
+                {
+                    return false;
+                }
+
+                var ridPointer = GetSidSubAuthority(
+                    label.Label.Sid,
+                    (uint)(count - 1));
+                if (ridPointer == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                return Marshal.ReadInt32(ridPointer) >= SecurityMandatoryHighRid;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+}
