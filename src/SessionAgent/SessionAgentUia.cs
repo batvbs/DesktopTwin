@@ -28,6 +28,7 @@ namespace DesktopTwinSessionAgent
         private const int DefaultMaxDepth = 6;
         private const int DefaultMaxNodes = 300;
         private const int DefaultMaxResults = 20;
+        private const int MaxFindVisits = 20000;
         private const int DefaultTextLimit = 10000;
 
         private sealed class CacheEntry
@@ -121,8 +122,17 @@ namespace DesktopTwinSessionAgent
                 stack.Push(rootChildren[index]);
             }
 
+            var visits = 0;
             while (stack.Count > 0)
             {
+                // 没有匹配项时也必须限制总访问量，否则超大 UI 树会让
+                // 唯一的控制线程长时间无法处理其他请求。
+                if (visits++ >= MaxFindVisits)
+                {
+                    truncated = true;
+                    break;
+                }
+
                 var element = stack.Pop();
                 bool childTruncated;
                 var children = GetChildren(element, out childTruncated);

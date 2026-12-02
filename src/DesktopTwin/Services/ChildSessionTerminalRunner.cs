@@ -282,7 +282,33 @@ internal static class ChildSessionTerminalRunner
             Task.Delay(CleanupDiscoveryTimeoutMilliseconds)).ConfigureAwait(false);
         if (completed != discovery)
         {
-            AppLog.Warn("枚举终端命令进程超时，跳过本次清理。");
+            // 调用方不能无限等待，但也不能放弃清理：发现稍后返回时仍在
+            // 后台按总时限终止找到的进程。
+            AppLog.Warn("枚举终端命令进程超时，转为后台继续清理。");
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var lateIds = await discovery.ConfigureAwait(false);
+                    var lateDeadline = Environment.TickCount64
+                                       + CleanupTerminationTimeoutMilliseconds;
+                    foreach (var processId in lateIds)
+                    {
+                        var remaining = (int)(lateDeadline - Environment.TickCount64);
+                        if (remaining <= 0)
+                        {
+                            AppLog.Warn("后台清理终端命令进程总超时。");
+                            break;
+                        }
+
+                        await KillProcessTreeAsync(processId, remaining).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    AppLog.Warn("后台清理终端命令进程失败。", exception);
+                }
+            });
             return;
         }
 
@@ -300,13 +326,14 @@ internal static class ChildSessionTerminalRunner
         var deadline = Environment.TickCount64 + CleanupTerminationTimeoutMilliseconds;
         foreach (var processId in processIds)
         {
-            if (Environment.TickCount64 >= deadline)
+            var remaining = (int)(deadline - Environment.TickCount64);
+            if (remaining <= 0)
             {
                 AppLog.Warn("清理终端命令进程总超时，剩余进程未处理。");
                 break;
             }
 
-            await KillProcessTreeAsync(processId).ConfigureAwait(false);
+            await KillProcessTreeAsync(processId, remaining).ConfigureAwait(false);
         }
     }
 
@@ -340,7 +367,7 @@ internal static class ChildSessionTerminalRunner
         return processIds;
     }
 
-    private static async Task KillProcessTreeAsync(int processId)
+    private static async Task KillProcessTreeAsync(int processId, int budgetMilliseconds)
     {
         try
         {
@@ -359,7 +386,9 @@ internal static class ChildSessionTerminalRunner
                 return;
             }
 
-            using var timeout = new CancellationTokenSource(3000);
+            var deadline = Environment.TickCount64 + Math.Max(1, budgetMilliseconds);
+            var wait = (int)Math.Min(3000, Math.Max(1, deadline - Environment.TickCount64));
+            using var timeout = new CancellationTokenSource(wait);
             try
             {
                 await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
@@ -378,7 +407,10 @@ internal static class ChildSessionTerminalRunner
                     AppLog.Warn($"强制结束 taskkill 进程 {process.Id} 失败。", exception);
                 }
 
-                if (!process.WaitForExit(1000))
+                var postWait = (int)Math.Min(
+                    1000,
+                    Math.Max(1, deadline - Environment.TickCount64));
+                if (!process.WaitForExit(postWait))
                 {
                     AppLog.Warn($"终止终端命令进程 {processId} 超时，taskkill 未退出。");
                     return;
