@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $taskOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $taskAssemblies = @{ baseline=(Resolve-Path -LiteralPath $BaselineAssemblyPath).Path; candidate=(Resolve-Path -LiteralPath $CandidateAssemblyPath).Path }
 $taskCommits = @{ baseline=$BaselineCommit; candidate=$CandidateCommit }
-$taskProbe = Join-Path $PSScriptRoot 'bin/Release/net10.0-windows'
+$taskProbe = Join-Path $PSScriptRoot 'bin/Release/net11.0-windows'
 $taskDriver = Join-Path $taskProbe 'DesktopTwin.Tests.dll'
 New-Item -ItemType Directory -Path $taskOutput -Force | Out-Null
 dotnet build (Join-Path $PSScriptRoot 'Probe.csproj') -c Release "-p:DesktopTwinAssemblyPath=$($taskAssemblies.baseline)" --verbosity quiet

@@ -143,7 +143,7 @@ public sealed class PresentationLifecycleTests
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name
             ?? throw new DirectoryNotFoundException("Missing test configuration directory.");
         var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
-            "DesktopTwin.NativeSmoke", "bin", configuration, "net10.0-windows", "DesktopTwin.NativeSmoke.dll"));
+            "DesktopTwin.NativeSmoke", "bin", configuration, new DirectoryInfo(AppContext.BaseDirectory).Name, "DesktopTwin.NativeSmoke.dll"));
         Assert.True(File.Exists(path), "Build the presentation probe with the test project.");
         return path;
     }

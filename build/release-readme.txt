@@ -4,9 +4,9 @@ DesktopTwin v{{VERSION}}
 DesktopTwin-{{VERSION}}.exe
   自带 .NET 运行时；仍依赖 Windows 的 RDP ActiveX、子会话能力及系统组件。
 
-DesktopTwin-{{VERSION}}-NET10.exe
-  需要 .NET 10 Desktop Runtime：
-  https://dotnet.microsoft.com/download/dotnet/10.0
+DesktopTwin-{{VERSION}}-NET11.exe
+  需要 .NET 11 Desktop Runtime：
+  https://dotnet.microsoft.com/download/dotnet/11.0
 
 两种包使用同一套功能，程序清单都要求管理员权限。
 首次连接前会说明启用系统 Child Sessions 功能。
@@ -23,7 +23,7 @@ https://github.com/crazysmile-PhD/DesktopTwin/blob/main/docs/troubleshooting.md
 SHA256
 DesktopTwin-{{VERSION}}.exe
   {{SHA256_STANDALONE}}
-DesktopTwin-{{VERSION}}-NET10.exe
+DesktopTwin-{{VERSION}}-NET11.exe
   {{SHA256_FRAMEWORK}}
 
 PowerShell 校验：

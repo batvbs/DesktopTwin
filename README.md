@@ -75,7 +75,9 @@ Framework 接收端复用连接级缓冲、原生完成事件与 OVERLAPPED；�
 
 ## 环境与限制
 
-目标运行环境为 Windows 10/11，依赖 Windows 的 RDP ActiveX、Child Session API 和任务计划程序。框架依赖产物需要 .NET 10 Desktop Runtime；自带运行时产物不需要另装它。与 BetterGI 一样以 Windows 10 或更新的 64 位系统为目标，按系统接口实际可用性连接，不另设家庭版限制；具体补丁、策略及驱动组合仍需实际验证。
+目标运行环境为 Windows 10/11，依赖 Windows 的 RDP ActiveX、Child Session API 和任务计划程序。框架依赖产物需要 .NET 11 Desktop Runtime；自带运行时产物不需要另装它。两种产物均需要支持 x86-64-v2 指令集的处理器（包括 SSE4.2 和 POPCNT），详见 [.NET 11 硬件要求](https://learn.microsoft.com/dotnet/core/whats-new/dotnet-11/runtime#updated-minimum-hardware-requirements)。与 BetterGI 一样以 Windows 10 或更新的 64 位系统为目标，按系统接口实际可用性连接，不另设家庭版限制；具体补丁、策略及驱动组合仍需实际验证。
+
+这些要求适用于当前源码；已发布的旧版本请以对应发行说明为准。
 
 “控制中心 → 相对鼠标（实验性）”默认关闭。开启后在分身会话内启动随连接存活的输入接收端，本机捕获 Raw Input 位移，经当前用户命名管道送入分身；RDP 保持绝对坐标，供普通桌面和菜单操作使用。开关直接启停游戏鼠标，不重连 RDP；未连接时保存到下次连接。启动失败后可关闭再开启重试。
 

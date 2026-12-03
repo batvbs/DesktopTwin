@@ -72,6 +72,35 @@ public sealed class RelativeInputTests
         Assert.Equal((0, 0), mouse.Read(2, 3, 65535, 0, 3840, 1080));
     }
 
+    [Theory]
+    [InlineData(0, 1080, 0, 0)]
+    [InlineData(1920, 0, 0, 0)]
+    [InlineData(1920, 1080, -1, 0)]
+    [InlineData(1920, 1080, 65536, 0)]
+    [InlineData(1920, 1080, 0, -1)]
+    [InlineData(1920, 1080, 0, 65536)]
+    public void InvalidAbsoluteMotionClearsThePreviousPosition(int width, int height, int x, int y)
+    {
+        var mouse = new RawMouseDeltas();
+        Assert.Equal((0, 0), mouse.Read(1, 1, 0, 0, 1920, 1080));
+        Assert.Equal((0, 0), mouse.Read(1, 1, x, y, width, height));
+        Assert.Equal((0, 0), mouse.Read(1, 1, 65535, 65535, 1920, 1080));
+        Assert.Equal((-1919, -1079), mouse.Read(1, 1, 0, 0, 1920, 1080));
+    }
+
+    [Theory]
+    [InlineData(2, 1, 1920, 1080)]
+    [InlineData(1, 1, 3840, 1080)]
+    [InlineData(1, 1, 1920, 2160)]
+    [InlineData(1, 3, 1920, 1080)]
+    public void AbsoluteMotionRebasesWhenOneDeviceOrDisplayPropertyChanges(int device, ushort flags, int width, int height)
+    {
+        var mouse = new RawMouseDeltas();
+        Assert.Equal((0, 0), mouse.Read(1, 1, 0, 0, 1920, 1080));
+        Assert.Equal((0, 0), mouse.Read(device, flags, 65535, 65535, width, height));
+        Assert.Equal((1 - width, 1 - height), mouse.Read(device, flags, 0, 0, width, height));
+    }
+
     [Fact]
     public void MovementCoalescesWithoutReorderingButtonTransitionsOrLosingOverflow()
     {

@@ -19,7 +19,7 @@ if (-not $version) {
 }
 
 $standaloneName = "DesktopTwin-$version.exe"
-$frameworkName = "DesktopTwin-$version-NET10.exe"
+$frameworkName = "DesktopTwin-$version-NET11.exe"
 
 foreach ($dir in @($publishRoot, $distDir)) {
     if (Test-Path $dir) {

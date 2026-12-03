@@ -2,7 +2,7 @@
 
 探针引用指定的生产 DLL，并启动该 DLL 内嵌的真实 Framework 接收端。它只交换自己的心跳和没有持有输入的 ReleasePointer 控制包，不创建 RDP 子会话，也不调用 SendInput。宿主包含睡眠驱动、续租与状态请求成本；接收端单独采样。
 
-先在两个干净检出中构建 Release，保存各自 `src/DesktopTwin/bin/Release/net10.0-windows/DesktopTwin.dll`。在 Windows x64／固定 SDK 上运行：
+先在两个干净检出中构建 Release，保存各自 `src/DesktopTwin/bin/Release/net11.0-windows/DesktopTwin.dll`。在 Windows x64／固定 SDK 上运行：
 
 ```powershell
 ./build/probes/InputCpu/Compare.ps1 -BaselineAssemblyPath <基线DLL> -CandidateAssemblyPath <候选DLL> -BaselineCommit <基线提交> -CandidateCommit <候选提交> -OutputDirectory artifacts/input-cpu
