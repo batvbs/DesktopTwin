@@ -1874,11 +1874,25 @@ public partial class MainWindowViewModel : ObservableObject
                 _settings.SaveSoon();
             }
 
+            var previousAccessToken = _mcpAccessToken;
             _mcpAccessToken = McpTokenStore.Ensure(
                 _settings.SettingsPath,
                 createIfMissing: true);
             settings.AccessToken = _mcpAccessToken;
             NotifyIfMcpTokenRotated();
+
+            // 令牌因安全修复轮换时，已运行的监听器仍持有旧令牌；
+            // 必须重建监听器，否则新配置和实际服务不一致。
+            if (!string.IsNullOrEmpty(previousAccessToken)
+                && !string.Equals(
+                    previousAccessToken,
+                    _mcpAccessToken,
+                    StringComparison.Ordinal)
+                && _mcpServer is not null)
+            {
+                _mcpServer.Dispose();
+                _mcpServer = null;
+            }
 
             // 上次停止失败会留下一个已经取消接收循环的实例：复用它只会让界面
             // 显示已启用，但实际没有新的监听。先彻底停掉旧实例，再重新创建。
