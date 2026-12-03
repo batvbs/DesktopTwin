@@ -74,7 +74,8 @@ internal static class McpTokenStore
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
-                                              or System.Security.SecurityException)
+                                              or System.Security.SecurityException
+                                              or InvalidOperationException)
         {
             AppLog.Warn("读取 MCP 令牌失败。", exception);
             return null;

@@ -711,11 +711,11 @@ internal sealed class SessionAgentService : IDisposable
     {
         var client = new SessionAgentControlClient();
         using var arguments = JsonDocument.Parse("{}");
-        for (var attempt = 0; attempt < 10; attempt++)
+        for (var attempt = 0; attempt < 6; attempt++)
         {
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
                 var result = client.ExecuteAsync(
                         controlPipe,
                         "desktop_get_info",
@@ -734,7 +734,7 @@ internal sealed class SessionAgentService : IDisposable
                 // 代理可能还在初始化；短暂等待后重试有限次数。
             }
 
-            Thread.Sleep(500);
+            Thread.Sleep(300);
         }
 
         return false;

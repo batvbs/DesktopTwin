@@ -186,6 +186,9 @@ public static class ChildSessionProcessLauncher
         CancellationToken cancellationToken)
     {
         var fullPath = ValidateExecutablePath(executablePath);
+        var effectiveWorkingDirectory = string.IsNullOrWhiteSpace(workingDirectory)
+            ? Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory
+            : ValidateWorkingDirectory(workingDirectory);
 
         // 计划任务不返回 PID，只能靠启动前后的进程差集推断。串行化这类
         // 「启动并取 PID」请求，避免两个并发请求共享基线后拿到同一个 PID。
@@ -199,7 +202,7 @@ public static class ChildSessionProcessLauncher
                 childSessionId,
                 fullPath,
                 arguments,
-                workingDirectory ?? (Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory),
+                effectiveWorkingDirectory,
                 runAsAdministrator,
                 cancellationToken).ConfigureAwait(false);
 
