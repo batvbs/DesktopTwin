@@ -218,10 +218,13 @@
     ]
   },
   "INPUT003": {
-    "description": "One UI timer owns passive cursor discovery; a missing input window cannot trigger remote queries or reset throttling, capture keeps its short lease, and a one-shot status query cannot restart periodic heartbeats.",
+    "description": "One UI timer performs a single early local recheck after each throttled passive cursor query; a missing input window cannot trigger remote queries or reset throttling, capture keeps its short lease, and a one-shot status query cannot restart periodic heartbeats.",
     "tests": [
       "DesktopTwin.Tests.RelativeInputActivityTests.ForegroundWithoutCaptureOnlyRequestsCoalescedPassiveDiscovery",
       "DesktopTwin.Tests.RelativeInputActivityTests.CaptureRenewsItsShortLeaseAndReleaseReturnsToPassiveDiscovery",
+      "DesktopTwin.Tests.RelativeInputActivityTests.PassiveDiscoveryChecksTheReplyEarlyWithoutIncreasingRequestFrequency",
+      "DesktopTwin.Tests.RelativeInputActivityTests.HiddenCursorReplyCanAuthorizeCaptureAtTheEarlyFollowUp",
+      "DesktopTwin.Tests.RelativeInputActivityTests.FollowUpDoesNotContinueWhileTheInputWindowIsMissingOrInBackground",
       "DesktopTwin.Tests.RelativeInputActivityTests.BackgroundStopsDiscoveryAndRevokesEvenCapturedOrExplicitKeyInput",
       "DesktopTwin.Tests.RelativeInputActivityTests.MissingInputWindowNeverRequestsStatusOrAuthorizesInput",
       "DesktopTwin.Tests.RelativeInputActivityTests.InputWindowRecoveryDoesNotResetDiscoveryDeadline",
