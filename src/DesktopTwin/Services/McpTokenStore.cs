@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Threading;
 
 namespace DesktopTwin.Services;
 
@@ -18,10 +19,17 @@ internal static class McpTokenStore
 {
     private const int TokenBytes = 32;
     private const string TokenFileName = "mcp-token.json";
+    private static int _tokenRotated;
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true
     };
+
+    /// <summary>
+    /// 安全修复导致令牌轮换时返回 true，并清除待通知标记。
+    /// </summary>
+    public static bool ConsumeTokenRotation() =>
+        Interlocked.Exchange(ref _tokenRotated, 0) != 0;
 
     /// <summary>默认令牌文件路径。</summary>
     public static string TokenPath => Path.Combine(
@@ -37,8 +45,16 @@ internal static class McpTokenStore
     /// <param name="createIfMissing">没有令牌时是否生成。</param>
     public static string Ensure(string settingsPath, bool createIfMissing)
     {
-        EnsureDirectorySecurity();
-        ReapplyFileSecurity();
+        var directoryRepaired = EnsureDirectorySecurity();
+        var fileTrusted = ReapplyFileSecurity();
+        if (directoryRepaired || !fileTrusted)
+        {
+            // 目录或令牌文件曾经不可信：不读取旧令牌，直接轮换。
+            var rotated = McpSecretStore.CreateBase64Url(TokenBytes);
+            Write(rotated);
+            Interlocked.Exchange(ref _tokenRotated, 1);
+            return rotated;
+        }
 
         var existing = TryReadCore();
         if (McpSecretStore.IsSafeToken(existing))
@@ -69,7 +85,11 @@ internal static class McpTokenStore
         try
         {
             EnsureDirectorySecurity();
-            ReapplyFileSecurity();
+            if (!ReapplyFileSecurity())
+            {
+                return null;
+            }
+
             return TryReadCore();
         }
         catch (Exception exception) when (exception is IOException
@@ -148,25 +168,99 @@ internal static class McpTokenStore
         }
     }
 
-    private static void EnsureDirectorySecurity()
+    /// <summary>
+    /// 确保令牌目录可信；若原先不可信则尽量修复。
+    /// </summary>
+    /// <returns>是否执行过修复。修复后必须轮换令牌。</returns>
+    private static bool EnsureDirectorySecurity()
     {
         var directory = Path.GetDirectoryName(TokenPath)
                         ?? throw new InvalidOperationException("MCP 令牌目录无效。");
-        if (Directory.Exists(directory))
+        var parent = Path.GetDirectoryName(directory)
+                     ?? throw new InvalidOperationException("MCP 令牌父目录无效。");
+        var repaired = false;
+
+        if (!Directory.Exists(parent))
         {
-            // 首次运行前普通用户可能已经预建目录和令牌文件。只要目录
-            // 是重解析点或所有者不是管理员/SYSTEM，就不采用其中的内容。
-            if (!IsTrustedPath(directory, isDirectory: true))
-            {
-                throw new InvalidOperationException(
-                    "MCP 令牌目录的来源不可信，拒绝读取或覆盖其中的令牌。");
-            }
+            Directory.CreateDirectory(parent);
         }
-        else
+        else if (!IsTrustedPath(parent, isDirectory: true))
+        {
+            RepairDirectory(parent, isParent: true);
+            repaired = true;
+        }
+
+        // 即使所有者可信，父目录也不能保留普通用户写入权限，否则
+        // Secrets 子目录仍可能在检查后被人替换。
+        ApplyParentDirectorySecurity(parent);
+
+        if (!Directory.Exists(directory))
         {
             Directory.CreateDirectory(directory);
         }
+        else if (!IsTrustedPath(directory, isDirectory: true))
+        {
+            RepairDirectory(directory, isParent: false);
+            repaired = true;
+        }
 
+        ApplyDirectorySecurity(directory);
+        return repaired;
+    }
+
+    private static void RepairDirectory(string path, bool isParent)
+    {
+        if (IsReparsePoint(path))
+        {
+            // 只删除链接本身，绝不递归删除目标内容。
+            Directory.Delete(path, recursive: false);
+        }
+
+        Directory.CreateDirectory(path);
+        if (isParent)
+        {
+            ApplyParentDirectorySecurity(path);
+        }
+        else
+        {
+            ApplyDirectorySecurity(path);
+        }
+    }
+
+    private static void ApplyParentDirectorySecurity(string path)
+    {
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        var administrators = new SecurityIdentifier(
+            WellKnownSidType.BuiltinAdministratorsSid,
+            null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        security.SetOwner(administrators);
+        security.AddAccessRule(new FileSystemAccessRule(
+            administrators,
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            system,
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        // 允许普通用户遍历父目录以读取 Agent，但不能创建/替换子目录。
+        security.AddAccessRule(new FileSystemAccessRule(
+            users,
+            FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
+            InheritanceFlags.None,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        new DirectoryInfo(path).SetAccessControl(security);
+    }
+
+    private static void ApplyDirectorySecurity(string path)
+    {
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         var administrators = new SecurityIdentifier(
@@ -186,20 +280,49 @@ internal static class McpTokenStore
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None,
             AccessControlType.Allow));
-        new DirectoryInfo(directory).SetAccessControl(security);
+        new DirectoryInfo(path).SetAccessControl(security);
     }
 
-    private static void ReapplyFileSecurity()
+    /// <returns>令牌文件是否可信；不可信时已删除，需要重新生成。</returns>
+    private static bool ReapplyFileSecurity()
     {
-        if (File.Exists(TokenPath))
+        if (!File.Exists(TokenPath))
         {
-            if (!IsTrustedPath(TokenPath, isDirectory: false))
+            return true;
+        }
+
+        if (!IsTrustedPath(TokenPath, isDirectory: false))
+        {
+            try
+            {
+                File.Delete(TokenPath);
+            }
+            catch (Exception exception) when (exception is IOException
+                                                  or UnauthorizedAccessException)
             {
                 throw new InvalidOperationException(
-                    "MCP 令牌文件的来源不可信，拒绝读取其中的令牌。");
+                    "MCP 令牌文件不可信且无法删除。", exception);
             }
 
-            ApplyFileSecurity(TokenPath);
+            return false;
+        }
+
+        ApplyFileSecurity(TokenPath);
+        return true;
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                "无法检查 MCP 令牌路径是否为重解析点：" + path,
+                exception);
         }
     }
 

@@ -626,6 +626,8 @@ internal static class Strings
         Pair("Notify.McpDisableFailed.Title", "无法完全停用 MCP 桌面控制"),
         Pair("Notify.McpDisableFailed.Message", "未能确认 MCP 监听器已经停止。"),
         Pair("Notify.McpFailed.Title", "MCP 控制启动失败"),
+        Pair("Notify.McpTokenRotated.Title", "MCP 令牌已更换"),
+        Pair("Notify.McpTokenRotated.Message", "检测到不安全的 MCP 令牌目录，已重建并生成新令牌。现有 MCP 客户端需要重新复制新令牌。"),
         Pair("Notify.McpConfigCopied.Title", "已复制 MCP 客户端配置"),
         Pair("Notify.McpConfigCopied.Message", "配置包含访问令牌，请只粘贴到你信任的客户端。"),
         Pair("Notify.AgentLimited.Title", "分身端代理降级运行"),

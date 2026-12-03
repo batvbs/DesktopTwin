@@ -224,7 +224,7 @@ namespace DesktopTwinSessionAgent
                        GenericWrite,
                        FileShareAll,
                        IntPtr.Zero,
-                       CreateAlways,
+                       OpenAlways,
                        FileAttributeNormal | FileFlagOpenReparsePoint,
                        IntPtr.Zero))
             {
@@ -235,6 +235,9 @@ namespace DesktopTwinSessionAgent
 
                 using (FileStream stream = new FileStream(handle, FileAccess.Write))
                 {
+                    // FILE_FLAG_OPEN_REPARSE_POINT 不能与 CREATE_ALWAYS 组合；
+                    // 用 OPEN_ALWAYS 打开后显式截断，保持覆盖写入语义。
+                    stream.SetLength(0);
                     byte[] bytes = encoding.GetBytes(text);
                     stream.Write(bytes, 0, bytes.Length);
                 }

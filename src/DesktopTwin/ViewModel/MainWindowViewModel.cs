@@ -289,6 +289,7 @@ public partial class MainWindowViewModel : ObservableObject
             Interval = TimeSpan.FromSeconds(5)
         };
         _notificationTimer.Tick += OnNotificationTimerTick;
+        NotifyIfMcpTokenRotated();
 
         _childSessionService.StateChanged += OnChildSessionStateChanged;
         _childSessionService.ConnectionFailed += OnChildSessionConnectionFailed;
@@ -1877,6 +1878,7 @@ public partial class MainWindowViewModel : ObservableObject
                 _settings.SettingsPath,
                 createIfMissing: true);
             settings.AccessToken = _mcpAccessToken;
+            NotifyIfMcpTokenRotated();
 
             // 上次停止失败会留下一个已经取消接收循环的实例：复用它只会让界面
             // 显示已启用，但实际没有新的监听。先彻底停掉旧实例，再重新创建。
@@ -2810,6 +2812,20 @@ public partial class MainWindowViewModel : ObservableObject
                 : Locale.Get("Notify.SoundOn.Message"),
                     InfoBarSeverity.Success);
             }));
+    }
+
+    private void NotifyIfMcpTokenRotated()
+    {
+        if (!McpTokenStore.ConsumeTokenRotation())
+        {
+            return;
+        }
+
+        ShowNotification(
+            Locale.Get("Notify.McpTokenRotated.Title"),
+            Locale.Get("Notify.McpTokenRotated.Message"),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(12));
     }
 
     private void ShowNotification(
