@@ -45,48 +45,33 @@ public sealed class SettingsService : IDisposable
         SettingsPath = Path.Combine(SettingsDirectory, "settings.json");
         RecoveryPath = SettingsPath + ".recovery";
 
-        // AccessToken 已不再序列化到 settings.json。必须在 Load/迁移写回之前
-        // 把旧文件里的令牌迁移到管理员 ACL 保护的独立文件，否则一次版本迁移
-        // 就可能先把旧令牌从设置里抹掉。
-        try
-        {
-            if (McpSecretStore.IsSafeToken(McpTokenStore.TryReadLegacyToken(SettingsPath)))
-            {
-                try
-                {
-                    _ = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
-                }
-                catch (Exception exception) when (exception is not OutOfMemoryException
-                                                      and not StackOverflowException)
-                {
-                    // 迁移失败时禁止重写 settings.json：AccessToken 带 [JsonIgnore]，
-                    // 一旦写回就会把唯一一份旧令牌永久抹掉。
-                    _legacyTokenMigrationPending = true;
-                    AppLog.Warn("迁移旧 MCP 令牌失败，暂缓重写设置文件。", exception);
-                }
-            }
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException
-                                              and not StackOverflowException)
-        {
-            if (exception is JsonException || exception.InnerException is JsonException)
-            {
-                // settings.json 已损坏，无法保留其中的旧令牌；先备份再允许
-                // 保存恢复后的默认设置，否则迁移门禁会永久阻塞所有保存。
-                BackupCorruptSettings();
-                _legacyTokenMigrationPending = false;
-                _migrated = true;
-                AppLog.Warn("设置文件内容损坏，已备份并回退到默认设置。", exception);
-            }
-            else
-            {
-                _legacyTokenMigrationPending = true;
-                AppLog.Warn("读取旧 MCP 令牌失败，暂缓重写设置文件。", exception);
-            }
-        }
-
         _saveTimer = new Timer(OnSaveTimerElapsed, state: null, Timeout.Infinite, Timeout.Infinite);
         Current = Load();
+
+        // MCP 关闭时不检查令牌目录，也不阻止设置写回；旧令牌随设置文件
+        // 一起丢弃是可接受的风险。MCP 启用时才做迁移/安全修复。
+        if (Current.Mcp.Enabled)
+        {
+            try
+            {
+                if (McpSecretStore.IsSafeToken(McpTokenStore.TryReadLegacyToken(SettingsPath)))
+                {
+                    var migrated = McpTokenStore.Ensure(
+                        SettingsPath,
+                        createIfMissing: false);
+                    if (!McpSecretStore.IsSafeToken(migrated))
+                    {
+                        _legacyTokenMigrationPending = true;
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                _legacyTokenMigrationPending = true;
+                AppLog.Warn("迁移旧 MCP 令牌失败，暂缓重写设置文件。", exception);
+            }
+        }
 
         // 上次退出时因令牌迁移失败而暂缓的设置编辑保存在独立恢复文件里。
         if (TryRestoreRecovery())
@@ -546,6 +531,13 @@ public sealed class SettingsService : IDisposable
     /// </summary>
     private bool TryCompleteLegacyTokenMigration()
     {
+        if (!Current.Mcp.Enabled)
+        {
+            // MCP 关闭时不检查令牌目录；允许直接写回设置。
+            _legacyTokenMigrationPending = false;
+            return true;
+        }
+
         try
         {
             if (!McpSecretStore.IsSafeToken(McpTokenStore.TryReadLegacyToken(SettingsPath)))
@@ -554,7 +546,15 @@ public sealed class SettingsService : IDisposable
                 return true;
             }
 
-            _ = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
+            var migrated = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
+            if (!McpSecretStore.IsSafeToken(migrated))
+            {
+                // 目录修复期间没有生成新令牌；旧令牌仍在 settings.json，
+                // 继续阻止写回，等 MCP 启用后再完成迁移。
+                _legacyTokenMigrationPending = true;
+                return false;
+            }
+
             _legacyTokenMigrationPending = false;
             return true;
         }

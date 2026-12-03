@@ -73,6 +73,13 @@ internal static class McpTokenStore
         var fileTrusted = ReapplyFileSecurity();
         if (directoryRepaired || !fileTrusted)
         {
+            // MCP 关闭时只做安全修复，不生成新令牌；等用户启用 MCP
+            // 再做轮换并通知，避免无意义的客户端凭据失效。
+            if (!createIfMissing)
+            {
+                return string.Empty;
+            }
+
             // 目录或令牌文件曾经不可信：不读取旧令牌，直接轮换。
             var rotated = McpSecretStore.CreateBase64Url(TokenBytes);
             Write(rotated);

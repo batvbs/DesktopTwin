@@ -214,15 +214,18 @@ public partial class MainWindowViewModel : ObservableObject
             settings.SaveSoon();
         }
 
-        try
+        if (_mcpEnabled)
         {
-            _mcpAccessToken = McpTokenStore.Ensure(
-                settings.SettingsPath,
-                createIfMissing: _mcpEnabled);
-        }
-        catch (Exception exception)
-        {
-            AppLog.Warn("加载 MCP 令牌失败，MCP 将无法启动。", exception);
+            try
+            {
+                _mcpAccessToken = McpTokenStore.Ensure(
+                    settings.SettingsPath,
+                    createIfMissing: true);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("加载 MCP 令牌失败，MCP 将无法启动。", exception);
+            }
         }
 
         if (!string.IsNullOrEmpty(_mcpAccessToken))
