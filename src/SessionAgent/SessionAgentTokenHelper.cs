@@ -44,6 +44,7 @@ namespace DesktopTwinSessionAgent
         private const int ErrorInsufficientBuffer = 122;
         private const int ErrorBadLength = 24;
         private const int ErrorNoSuchLogonSession = 1312;
+        private const int ErrorBadImpersonationLevel = 1346;
         private const int ErrorNotFound = 1168;
 
         /// <summary>
@@ -160,7 +161,7 @@ namespace DesktopTwinSessionAgent
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool RevertToSelf();
 
-        [StructLayout(LayoutKind.Sequential)]
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
         private struct TokenPrivileges
         {
             public int PrivilegeCount;
@@ -366,8 +367,13 @@ namespace DesktopTwinSessionAgent
                             TokenPrimary,
                             out primaryToken))
                     {
+                        var duplicateError = Marshal.GetLastWin32Error();
                         CloseHandle(info.LinkedToken);
-                        return LinkedTokenLookupResult.Error;
+                        // 无 SeTcbPrivilege 时 linked token 只有 Identification
+                        // 级别，无法复制为主令牌；按“没有可用受限令牌”回退。
+                        return duplicateError == ErrorBadImpersonationLevel
+                            ? LinkedTokenLookupResult.Absent
+                            : LinkedTokenLookupResult.Error;
                     }
 
                     CloseHandle(info.LinkedToken);
@@ -418,13 +424,17 @@ namespace DesktopTwinSessionAgent
                     Luid = luid,
                     Attributes = PrivilegeEnabled
                 };
-                AdjustTokenPrivileges(
-                    token,
-                    false,
-                    ref privileges,
-                    Marshal.SizeOf(typeof(TokenPrivileges)),
-                    IntPtr.Zero,
-                    IntPtr.Zero);
+                if (!AdjustTokenPrivileges(
+                        token,
+                        false,
+                        ref privileges,
+                        Marshal.SizeOf(typeof(TokenPrivileges)),
+                        IntPtr.Zero,
+                        IntPtr.Zero))
+                {
+                    // 特权未分配时保持原状，由 CreateProcessAsUser 返回具体错误。
+                    Marshal.GetLastWin32Error();
+                }
             }
             finally
             {

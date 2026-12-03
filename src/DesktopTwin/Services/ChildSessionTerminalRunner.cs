@@ -151,6 +151,13 @@ internal static class ChildSessionTerminalRunner
                 {
                     var cleanupConfirmed = await KillProcessesUsingScriptAsync(scriptPath)
                         .ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(taskName))
+                    {
+                        // 计划任务可能还没创建进程；取消任务不能依赖 WMI
+                        // 是否找到脚本命令。
+                        ChildSessionProcessLauncher.TryCancelTemporaryTask(taskName);
+                    }
+
                     sawExitMarker = cleanupConfirmed;
                     var partial = ReadOutput(outputPath, out var partialTruncated);
                     return new TerminalExecutionResult(
@@ -421,6 +428,13 @@ internal static class ChildSessionTerminalRunner
         catch (Exception exception)
         {
             AppLog.Warn("枚举终端命令进程失败。", exception);
+            return false;
+        }
+
+        if (processIds.Count == 0)
+        {
+            // WMI 可能没返回 CommandLine；在退出标记未写出时不能把空结果
+            // 当成已确认清理。
             return false;
         }
 

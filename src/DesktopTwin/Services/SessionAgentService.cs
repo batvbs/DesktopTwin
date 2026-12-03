@@ -917,6 +917,7 @@ internal sealed class SessionAgentService : IDisposable
 
             // 计划任务的 Highest 在账户没有管理员令牌时也会以普通权限运行；
             // 必须按实际进程完整性决定是否走降级分支，不能只凭下发成功。
+            var integrityObserved = fallbackUsed;
             if (ok && !fallbackUsed)
             {
                 for (var attempt = 0; attempt < 10; attempt++)
@@ -924,12 +925,18 @@ internal sealed class SessionAgentService : IDisposable
                     if (HasLimitedAgentProcess(identity))
                     {
                         fallbackUsed = true;
+                        integrityObserved = true;
                         break;
                     }
 
                     var presence = ProbeAgentProcess(identity);
-                    if (presence == AgentProcessPresence.Matching
-                        || presence == AgentProcessPresence.Conflict)
+                    if (presence == AgentProcessPresence.Matching)
+                    {
+                        integrityObserved = true;
+                        break;
+                    }
+
+                    if (presence == AgentProcessPresence.Conflict)
                     {
                         break;
                     }
@@ -965,10 +972,16 @@ internal sealed class SessionAgentService : IDisposable
                         "分身端无法以管理员权限启动，已降级为普通权限；"
                         + "管理员窗口的 UIA/键鼠不可用，elevated=true 的启动/结束会由主进程处理。");
                 }
-                else
+                else if (integrityObserved)
                 {
                     _acceptedLimitedFallbackIdentity = null;
                     MarkElevated();
+                }
+                else
+                {
+                    // 计划任务延迟超过检测窗口：不能把“没看到进程”当成
+                    // 已提权，否则下次检查会反复终止普通权限代理。
+                    AppLog.Warn("无法确认分身端的实际权限，暂不标记为已提权。");
                 }
 
                 NeedsRestart = false;

@@ -117,7 +117,7 @@ namespace DesktopTwinSessionAgent
 
             while (child != null)
             {
-                if (nodes.Count >= maxNodes)
+                if (nodes.Count >= maxNodes || visits >= maxNodes)
                 {
                     truncated = true;
                     return;

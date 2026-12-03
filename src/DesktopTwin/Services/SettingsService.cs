@@ -456,11 +456,10 @@ public sealed class SettingsService : IDisposable
             AppLog.Info("已从设置恢复文件载入上次退出时未保存的设置。");
             return true;
         }
-        catch (Exception exception) when (exception is IOException
-                                              or UnauthorizedAccessException
-                                              or JsonException)
+        catch (JsonException exception)
         {
-            AppLog.Warn($"读取设置恢复文件失败：{RecoveryPath}", exception);
+            // 只有确认格式损坏才隔离；暂时读不到时保留文件，下一轮重试。
+            AppLog.Warn($"设置恢复文件内容损坏，已隔离：{RecoveryPath}", exception);
             try
             {
                 File.Delete(RecoveryPath);
@@ -469,6 +468,13 @@ public sealed class SettingsService : IDisposable
             {
             }
 
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException)
+        {
+            // 共享冲突或权限问题不代表内容损坏，不能删除唯一的新设置。
+            AppLog.Warn($"暂时无法读取设置恢复文件，保留待重试：{RecoveryPath}", exception);
             return false;
         }
     }
@@ -500,6 +506,23 @@ public sealed class SettingsService : IDisposable
                 catch (Exception exception) when (exception is IOException
                                                       or UnauthorizedAccessException)
                 {
+                    // 删除失败时用当前设置覆盖恢复文件，避免下次启动
+                    // 回放已经退役的旧快照。
+                    try
+                    {
+                        File.WriteAllText(
+                            RecoveryPath,
+                            JsonSerializer.Serialize(Current, SerializerOptions));
+                        _recoveryPendingDelete = false;
+                    }
+                    catch (Exception overwriteException) when (overwriteException is IOException
+                                                                    or UnauthorizedAccessException)
+                    {
+                        AppLog.Warn(
+                            $"删除或更新设置恢复文件失败：{RecoveryPath}",
+                            overwriteException);
+                    }
+
                     AppLog.Warn($"删除设置恢复文件失败：{RecoveryPath}", exception);
                 }
             }
