@@ -50,6 +50,7 @@ public partial class MainWindowViewModel : ObservableObject
     private GlobalHotkeyService? _globalHotkey;
     private McpLoopbackServer? _mcpServer;
     private string _mcpAccessToken = string.Empty;
+    private bool _mcpTokenRotationNoticeShown;
     private Window? _hotkeyWindow;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
@@ -289,7 +290,7 @@ public partial class MainWindowViewModel : ObservableObject
             Interval = TimeSpan.FromSeconds(5)
         };
         _notificationTimer.Tick += OnNotificationTimerTick;
-        NotifyIfMcpTokenRotated();
+        _ = NotifyIfMcpTokenRotated();
 
         _childSessionService.StateChanged += OnChildSessionStateChanged;
         _childSessionService.ConnectionFailed += OnChildSessionConnectionFailed;
@@ -481,6 +482,11 @@ public partial class MainWindowViewModel : ObservableObject
         catch (OperationCanceledException)
         {
             AppLog.Info("注销分身已取消。");
+            if (!showErrors)
+            {
+                // MCP 调用方必须知道注销未完成，不能返回成功。
+                throw;
+            }
         }
         catch (Exception exception)
         {
@@ -1027,6 +1033,7 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
+        _mcpTokenRotationNoticeShown = false;
         if (!_mcpEnablementCoordinator.Enable(
                 Locale.Get("Notify.McpFailed.Title"),
                 "MCP 已启动，但分身控制通道安装失败。"))
@@ -1034,11 +1041,17 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        ShowNotification(
-            Locale.Get("Notify.McpEnabled.Title"),
-            Locale.Format("Notify.McpEnabled.Message", _mcpServer?.Port ?? _settings.Current.Mcp.Port),
-            InfoBarSeverity.Success,
-            TimeSpan.FromSeconds(7));
+        // 令牌轮换警告优先展示；否则紧随其后的成功通知会把它覆盖。
+        if (!_mcpTokenRotationNoticeShown)
+        {
+            ShowNotification(
+                Locale.Get("Notify.McpEnabled.Title"),
+                Locale.Format(
+                    "Notify.McpEnabled.Message",
+                    _mcpServer?.Port ?? _settings.Current.Mcp.Port),
+                InfoBarSeverity.Success,
+                TimeSpan.FromSeconds(7));
+        }
     }
 
     /// <summary>
@@ -1879,7 +1892,7 @@ public partial class MainWindowViewModel : ObservableObject
                 _settings.SettingsPath,
                 createIfMissing: true);
             settings.AccessToken = _mcpAccessToken;
-            NotifyIfMcpTokenRotated();
+            _mcpTokenRotationNoticeShown = NotifyIfMcpTokenRotated();
 
             // 令牌因安全修复轮换时，已运行的监听器仍持有旧令牌；
             // 必须重建监听器，否则新配置和实际服务不一致。
@@ -2828,11 +2841,11 @@ public partial class MainWindowViewModel : ObservableObject
             }));
     }
 
-    private void NotifyIfMcpTokenRotated()
+    private bool NotifyIfMcpTokenRotated()
     {
         if (!McpTokenStore.ConsumeTokenRotation())
         {
-            return;
+            return false;
         }
 
         ShowNotification(
@@ -2840,6 +2853,7 @@ public partial class MainWindowViewModel : ObservableObject
             Locale.Get("Notify.McpTokenRotated.Message"),
             InfoBarSeverity.Warning,
             TimeSpan.FromSeconds(12));
+        return true;
     }
 
     private void ShowNotification(

@@ -31,6 +31,30 @@ internal static class McpTokenStore
     public static bool ConsumeTokenRotation() =>
         Interlocked.Exchange(ref _tokenRotated, 0) != 0;
 
+    /// <summary>
+    /// 统一加固 <c>%ProgramData%\DesktopTwin</c> 父目录：
+    /// 管理员/SYSTEM 完全控制，普通用户仅可读取和遍历。
+    /// </summary>
+    internal static void HardenDesktopTwinRoot(string path)
+    {
+        if (File.Exists(path))
+        {
+            throw new IOException($"目录被同名文件占用：{path}");
+        }
+
+        if (!Directory.Exists(path))
+        {
+            Directory.CreateDirectory(path);
+        }
+
+        if (IsReparsePoint(path))
+        {
+            throw new IOException($"拒绝使用重解析点目录：{path}");
+        }
+
+        ApplyParentDirectorySecurity(path, setOwner: true);
+    }
+
     /// <summary>默认令牌文件路径。</summary>
     public static string TokenPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
@@ -56,7 +80,7 @@ internal static class McpTokenStore
             return rotated;
         }
 
-        var existing = TryReadCore();
+        var existing = TryReadCore(out var corrupted);
         if (McpSecretStore.IsSafeToken(existing))
         {
             return existing!;
@@ -76,6 +100,12 @@ internal static class McpTokenStore
 
         var token = McpSecretStore.CreateBase64Url(TokenBytes);
         Write(token);
+        if (corrupted)
+        {
+            // 内容损坏导致旧令牌被替换，现有客户端会认证失败，需要提示。
+            Interlocked.Exchange(ref _tokenRotated, 1);
+        }
+
         return token;
     }
 
@@ -90,7 +120,7 @@ internal static class McpTokenStore
                 return null;
             }
 
-            return TryReadCore();
+            return TryReadCore(out _);
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
@@ -115,9 +145,39 @@ internal static class McpTokenStore
         var payload = JsonSerializer.Serialize(
             new TokenDocument { AccessToken = token },
             SerializerOptions);
-        var temporaryPath = path + ".tmp";
-        File.WriteAllText(temporaryPath, payload);
-        File.Move(temporaryPath, path, overwrite: true);
+        var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(
+                       temporaryPath,
+                       FileMode.CreateNew,
+                       FileAccess.Write,
+                       FileShare.None))
+            using (var writer = new StreamWriter(
+                       stream,
+                       new System.Text.UTF8Encoding(false)))
+            {
+                writer.Write(payload);
+            }
+
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporaryPath))
+                {
+                    File.Delete(temporaryPath);
+                }
+            }
+            catch (Exception exception) when (exception is IOException
+                                                  or UnauthorizedAccessException)
+            {
+                AppLog.Warn($"清理 MCP 令牌临时文件失败：{temporaryPath}", exception);
+            }
+        }
+
         ApplyFileSecurity(path);
     }
 
@@ -145,8 +205,9 @@ internal static class McpTokenStore
         return McpSecretStore.IsSafeToken(value) ? value : null;
     }
 
-    private static string? TryReadCore()
+    private static string? TryReadCore(out bool corrupted)
     {
+        corrupted = false;
         var path = TokenPath;
         if (!File.Exists(path))
         {
@@ -164,6 +225,7 @@ internal static class McpTokenStore
             // 受保护令牌文件内容损坏不能等同于读取失败：视为没有可用令牌，
             // 让 Ensure 有机会从合法旧令牌迁移；访问失败仍向上抛出。
             AppLog.Warn("MCP 令牌文件内容损坏，忽略并尝试迁移旧令牌。", exception);
+            corrupted = true;
             return null;
         }
     }
@@ -213,7 +275,38 @@ internal static class McpTokenStore
         }
 
         ApplyDirectorySecurity(directory, setOwner: !directoryTrusted);
+        if (repaired)
+        {
+            CleanupTemporaryTokenFiles(directory);
+        }
+
         return repaired;
+    }
+
+    private static void CleanupTemporaryTokenFiles(string directory)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(
+                         directory,
+                         TokenFileName + "*.tmp"))
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception exception) when (exception is IOException
+                                                      or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"删除残留 MCP 令牌临时文件失败：{file}", exception);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException)
+        {
+            AppLog.Warn($"枚举 MCP 令牌临时文件失败：{directory}", exception);
+        }
     }
 
     private static void RepairDirectory(string path, bool isParent)

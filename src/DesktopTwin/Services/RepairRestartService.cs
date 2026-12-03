@@ -727,7 +727,9 @@ internal static class RepairRestartPaths
         var desktopTwin = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "DesktopTwin");
-        HardenDirectory(desktopTwin);
+        // 与 MCP 令牌目录共用同一套父目录 ACL，避免两处互相覆盖后
+        // 非管理员代理无法遍历 Agent。
+        McpTokenStore.HardenDesktopTwinRoot(desktopTwin);
         HardenDirectory(Path.Combine(desktopTwin, "repair"));
         return Root;
     }
