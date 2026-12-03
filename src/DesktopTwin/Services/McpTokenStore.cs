@@ -200,17 +200,19 @@ internal static class McpTokenStore
         // Secrets 子目录仍可能在检查后被人替换。
         ApplyParentDirectorySecurity(parent, setOwner: !parentTrusted);
 
-        if (!Directory.Exists(directory))
+        var directoryExisted = Directory.Exists(directory);
+        var directoryTrusted = directoryExisted && IsTrustedPath(directory, isDirectory: true);
+        if (!directoryExisted)
         {
             Directory.CreateDirectory(directory);
         }
-        else if (!IsTrustedPath(directory, isDirectory: true))
+        else if (!directoryTrusted)
         {
             RepairDirectory(directory, isParent: false);
             repaired = true;
         }
 
-        ApplyDirectorySecurity(directory);
+        ApplyDirectorySecurity(directory, setOwner: !directoryTrusted);
         return repaired;
     }
 
@@ -229,7 +231,7 @@ internal static class McpTokenStore
         }
         else
         {
-            ApplyDirectorySecurity(path);
+            ApplyDirectorySecurity(path, setOwner: true);
         }
     }
 
@@ -269,7 +271,7 @@ internal static class McpTokenStore
         new DirectoryInfo(path).SetAccessControl(security);
     }
 
-    private static void ApplyDirectorySecurity(string path)
+    private static void ApplyDirectorySecurity(string path, bool setOwner)
     {
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -277,7 +279,11 @@ internal static class McpTokenStore
             WellKnownSidType.BuiltinAdministratorsSid,
             null);
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        security.SetOwner(administrators);
+        if (setOwner)
+        {
+            security.SetOwner(administrators);
+        }
+
         security.AddAccessRule(new FileSystemAccessRule(
             administrators,
             FileSystemRights.FullControl,
@@ -317,7 +323,7 @@ internal static class McpTokenStore
             return false;
         }
 
-        ApplyFileSecurity(TokenPath);
+        ApplyFileSecurity(TokenPath, setOwner: false);
         return true;
     }
 
@@ -410,7 +416,7 @@ internal static class McpTokenStore
         }
     }
 
-    private static void ApplyFileSecurity(string path)
+    private static void ApplyFileSecurity(string path, bool setOwner = true)
     {
         var security = new FileSecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -418,7 +424,11 @@ internal static class McpTokenStore
             WellKnownSidType.BuiltinAdministratorsSid,
             null);
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        security.SetOwner(administrators);
+        if (setOwner)
+        {
+            security.SetOwner(administrators);
+        }
+
         security.AddAccessRule(new FileSystemAccessRule(
             administrators,
             FileSystemRights.FullControl,
