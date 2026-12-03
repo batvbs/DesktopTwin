@@ -180,11 +180,17 @@ internal static class McpTokenStore
                      ?? throw new InvalidOperationException("MCP 令牌父目录无效。");
         var repaired = false;
 
-        if (!Directory.Exists(parent))
+        var parentExisted = Directory.Exists(parent);
+        var parentTrusted = parentExisted
+                            && IsTrustedPath(
+                                parent,
+                                isDirectory: true,
+                                allowUsersReadOnly: true);
+        if (!parentExisted)
         {
             Directory.CreateDirectory(parent);
         }
-        else if (!IsTrustedPath(parent, isDirectory: true))
+        else if (!parentTrusted)
         {
             RepairDirectory(parent, isParent: true);
             repaired = true;
@@ -192,7 +198,7 @@ internal static class McpTokenStore
 
         // 即使所有者可信，父目录也不能保留普通用户写入权限，否则
         // Secrets 子目录仍可能在检查后被人替换。
-        ApplyParentDirectorySecurity(parent);
+        ApplyParentDirectorySecurity(parent, setOwner: !parentTrusted);
 
         if (!Directory.Exists(directory))
         {
@@ -219,7 +225,7 @@ internal static class McpTokenStore
         Directory.CreateDirectory(path);
         if (isParent)
         {
-            ApplyParentDirectorySecurity(path);
+            ApplyParentDirectorySecurity(path, setOwner: true);
         }
         else
         {
@@ -227,7 +233,7 @@ internal static class McpTokenStore
         }
     }
 
-    private static void ApplyParentDirectorySecurity(string path)
+    private static void ApplyParentDirectorySecurity(string path, bool setOwner)
     {
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -236,7 +242,11 @@ internal static class McpTokenStore
             null);
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
-        security.SetOwner(administrators);
+        if (setOwner)
+        {
+            security.SetOwner(administrators);
+        }
+
         security.AddAccessRule(new FileSystemAccessRule(
             administrators,
             FileSystemRights.FullControl,
@@ -291,7 +301,7 @@ internal static class McpTokenStore
             return true;
         }
 
-        if (!IsTrustedPath(TokenPath, isDirectory: false))
+        if (!IsTrustedPath(TokenPath, isDirectory: false, allowUsersReadOnly: false))
         {
             try
             {
@@ -326,7 +336,10 @@ internal static class McpTokenStore
         }
     }
 
-    private static bool IsTrustedPath(string path, bool isDirectory)
+    private static bool IsTrustedPath(
+        string path,
+        bool isDirectory,
+        bool allowUsersReadOnly = false)
     {
         try
         {
@@ -339,12 +352,54 @@ internal static class McpTokenStore
             }
 
             FileSystemSecurity security = isDirectory
-                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner)
-                : new FileInfo(path).GetAccessControl(AccessControlSections.Owner);
+                ? new DirectoryInfo(path).GetAccessControl(
+                    AccessControlSections.Owner | AccessControlSections.Access)
+                : new FileInfo(path).GetAccessControl(
+                    AccessControlSections.Owner | AccessControlSections.Access);
             var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-            return owner != null
-                   && (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
-                       || owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
+            if (owner == null
+                || (!owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+                    && !owner.IsWellKnown(WellKnownSidType.LocalSystemSid)))
+            {
+                return false;
+            }
+
+            foreach (FileSystemAccessRule rule in security.GetAccessRules(
+                         includeExplicit: true,
+                         includeInherited: true,
+                         targetType: typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow)
+                {
+                    continue;
+                }
+
+                var sid = rule.IdentityReference as SecurityIdentifier;
+                if (sid != null
+                    && (sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+                        || sid.IsWellKnown(WellKnownSidType.LocalSystemSid)))
+                {
+                    continue;
+                }
+
+                if (!allowUsersReadOnly)
+                {
+                    // 令牌目录/文件不允许任何非管理员 Allow 规则。
+                    return false;
+                }
+
+                var writeRights = FileSystemRights.Write
+                                  | FileSystemRights.Modify
+                                  | FileSystemRights.FullControl
+                                  | FileSystemRights.TakeOwnership
+                                  | FileSystemRights.ChangePermissions;
+                if ((rule.FileSystemRights & writeRights) != 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
