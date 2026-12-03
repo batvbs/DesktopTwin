@@ -29,6 +29,7 @@ public sealed class SettingsService : IDisposable
     private bool _disposed;
     private bool _migrated;
     private bool _legacyTokenMigrationPending;
+    private bool _recoveryPendingDelete;
 
     /// <summary>
     /// 创建设置服务并立即加载已有配置。
@@ -451,6 +452,7 @@ public sealed class SettingsService : IDisposable
 
             _migrated |= Migrate(recovered);
             Current = recovered;
+            _recoveryPendingDelete = true;
             AppLog.Info("已从设置恢复文件载入上次退出时未保存的设置。");
             return true;
         }
@@ -488,6 +490,20 @@ public sealed class SettingsService : IDisposable
             var temporaryPath = SettingsPath + ".tmp";
             File.WriteAllText(temporaryPath, JsonSerializer.Serialize(Current, SerializerOptions));
             File.Move(temporaryPath, SettingsPath, overwrite: true);
+            if (_recoveryPendingDelete)
+            {
+                try
+                {
+                    File.Delete(RecoveryPath);
+                    _recoveryPendingDelete = false;
+                }
+                catch (Exception exception) when (exception is IOException
+                                                      or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"删除设置恢复文件失败：{RecoveryPath}", exception);
+                }
+            }
+
             return true;
         }
         catch (Exception exception) when (exception is IOException

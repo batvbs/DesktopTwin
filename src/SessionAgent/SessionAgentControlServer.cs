@@ -529,7 +529,18 @@ namespace DesktopTwinSessionAgent
                 CancellationToken.None,
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default);
-            if (!task.Wait(TimeSpan.FromSeconds(10)))
+            bool completed;
+            try
+            {
+                completed = task.Wait(TimeSpan.FromSeconds(10));
+            }
+            catch (AggregateException)
+            {
+                // 任务已结束但抛出了业务异常；交给下面解包。
+                completed = true;
+            }
+
+            if (!completed)
             {
                 throw new AgentOperationException(
                     "uia_timeout",
