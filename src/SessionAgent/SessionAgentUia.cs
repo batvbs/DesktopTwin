@@ -251,24 +251,6 @@ namespace DesktopTwinSessionAgent
                 return;
             }
 
-            if (depth == MaxFindDepth)
-            {
-                // 到达深度边界时不再枚举这一层的子节点；否则大量兄弟
-                // 节点会绕过 visits 预算。
-                try
-                {
-                    if (TreeWalker.RawViewWalker.GetFirstChild(element) != null)
-                    {
-                        truncated = true;
-                    }
-                }
-                catch (Exception)
-                {
-                }
-
-                return;
-            }
-
             visits++;
             if (Matches(element, name, automationId, className, controlType))
             {
@@ -282,6 +264,24 @@ namespace DesktopTwinSessionAgent
             if (results.Count >= maxResults)
             {
                 truncated = true;
+                return;
+            }
+
+            if (depth == MaxFindDepth)
+            {
+                // 当前层节点仍参与匹配，但不再枚举它的子节点；否则大量
+                // 兄弟会绕过 visits 预算。
+                try
+                {
+                    if (TreeWalker.RawViewWalker.GetFirstChild(element) != null)
+                    {
+                        truncated = true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
                 return;
             }
 
