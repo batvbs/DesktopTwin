@@ -28,6 +28,8 @@ namespace DesktopTwinSessionAgent
     {
         private const int TokenQuery = 0x0008;
         private const int TokenDuplicate = 0x0002;
+        private const int TokenAdjustPrivileges = 0x0020;
+        private const int PrivilegeEnabled = 0x00000002;
         private const int MaximumAllowed = 0x02000000;
         private const int TokenLinkedToken = 19;
         private const int TokenIntegrityLevel = 25;
@@ -155,6 +157,46 @@ namespace DesktopTwinSessionAgent
         [DllImport("advapi32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool RevertToSelf();
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TokenPrivileges
+        {
+            public int PrivilegeCount;
+            public long Luid;
+            public int Attributes;
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateProcessAsUserW(
+            IntPtr token,
+            string applicationName,
+            StringBuilder commandLine,
+            IntPtr processAttributes,
+            IntPtr threadAttributes,
+            [MarshalAs(UnmanagedType.Bool)] bool inheritHandles,
+            uint creationFlags,
+            IntPtr environment,
+            string currentDirectory,
+            ref StartupInfo startupInfo,
+            out ProcessInformation processInformation);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LookupPrivilegeValue(
+            string systemName,
+            string name,
+            out long luid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AdjustTokenPrivileges(
+            IntPtr token,
+            [MarshalAs(UnmanagedType.Bool)] bool disableAllPrivileges,
+            ref TokenPrivileges newState,
+            int bufferLength,
+            IntPtr previousState,
+            IntPtr returnLength);
 
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -340,6 +382,45 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        private static void TryEnablePrivilege(string name)
+        {
+            IntPtr token;
+            if (!OpenProcessToken(
+                    GetCurrentProcess(),
+                    TokenAdjustPrivileges | TokenQuery,
+                    out token))
+            {
+                return;
+            }
+
+            try
+            {
+                long luid;
+                if (!LookupPrivilegeValue(null, name, out luid))
+                {
+                    return;
+                }
+
+                var privileges = new TokenPrivileges
+                {
+                    PrivilegeCount = 1,
+                    Luid = luid,
+                    Attributes = PrivilegeEnabled
+                };
+                AdjustTokenPrivileges(
+                    token,
+                    false,
+                    ref privileges,
+                    Marshal.SizeOf(typeof(TokenPrivileges)),
+                    IntPtr.Zero,
+                    IntPtr.Zero);
+            }
+            finally
+            {
+                CloseHandle(token);
+            }
+        }
+
         public static bool TryLaunchWithToken(
             string target,
             string arguments,
@@ -369,16 +450,39 @@ namespace DesktopTwinSessionAgent
                 lpDesktop = "winsta0\\default"
             };
             ProcessInformation process;
-            var ok = CreateProcessWithTokenW(
-                token,
-                LogonWithProfile,
-                null,
-                commandLine,
-                CreateUnicodeEnvironment,
-                environmentCreated ? environment : IntPtr.Zero,
-                String.IsNullOrEmpty(workingDirectory) ? null : workingDirectory,
-                ref startup,
-                out process);
+            bool ok;
+            if (commandLine.Length > 1024)
+            {
+                // CreateProcessWithTokenW 的文档上限是 1024 字符；
+                // 长命令行改用 CreateProcessAsUserW，保留普通权限令牌边界。
+                TryEnablePrivilege("SeAssignPrimaryTokenPrivilege");
+                TryEnablePrivilege("SeIncreaseQuotaPrivilege");
+                ok = CreateProcessAsUserW(
+                    token,
+                    null,
+                    commandLine,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    false,
+                    CreateUnicodeEnvironment,
+                    environmentCreated ? environment : IntPtr.Zero,
+                    String.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
+                    ref startup,
+                    out process);
+            }
+            else
+            {
+                ok = CreateProcessWithTokenW(
+                    token,
+                    LogonWithProfile,
+                    null,
+                    commandLine,
+                    CreateUnicodeEnvironment,
+                    environmentCreated ? environment : IntPtr.Zero,
+                    String.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
+                    ref startup,
+                    out process);
+            }
             if (!ok)
             {
                 var code = Marshal.GetLastWin32Error();
@@ -464,6 +568,10 @@ namespace DesktopTwinSessionAgent
                     success = false;
                     error = "结束进程后无法恢复代理身份：" +
                             new Win32Exception(Marshal.GetLastWin32Error()).Message;
+
+                    // 代理已无法恢复自身身份，继续存活只会让宿主误判在线。
+                    // 立即退出，由宿主重新拉起一个干净实例。
+                    Environment.Exit(1);
                 }
             }
 

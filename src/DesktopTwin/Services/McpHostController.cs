@@ -250,14 +250,11 @@ internal sealed class McpHostController : IMcpHostController
                 "参数 width 与 height 必须是整数。");
         }
 
+        bool applying;
         try
         {
-            await OnUiAsync(
-                () =>
-                {
-                    _session.SetDesktopSize(width, height);
-                    return true;
-                },
+            applying = await OnUiAsync(
+                () => _session.SetDesktopSize(width, height),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (ArgumentOutOfRangeException exception)
@@ -266,7 +263,7 @@ internal sealed class McpHostController : IMcpHostController
         }
 
         var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
-        status["applying"] = true;
+        status["applying"] = applying;
         return McpHostResult.Success(status);
     }
 
@@ -411,11 +408,14 @@ internal sealed class McpHostController : IMcpHostController
         var actualElevated = processId is { } launchedPid
             ? ChildSessionProcessLauncher.IsProcessElevated(launchedPid)
             : null;
-        var effectiveElevated = actualElevated ?? elevated;
         string? warning = null;
         if (processId is null)
         {
             warning = "程序已启动，但未能在 10 秒内确认 PID；请用 desktop_list_processes 查找。";
+        }
+        else if (actualElevated is null)
+        {
+            warning = "程序已启动，但无法确认实际权限；请勿把请求权限当作已确认结果。";
         }
         else if (!elevated && actualElevated == true)
         {
@@ -427,7 +427,7 @@ internal sealed class McpHostController : IMcpHostController
         {
             ["started"] = true,
             ["processId"] = processId is { } pid ? pid : null,
-            ["elevated"] = effectiveElevated,
+            ["elevated"] = actualElevated,
             ["requestedElevated"] = elevated,
             ["target"] = target,
             ["workingDirectory"] = workingDirectory,
@@ -488,7 +488,10 @@ internal sealed class McpHostController : IMcpHostController
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                // 已发出结束请求；进程可能正在退出。
+                // 只发出结束请求不等于确认退出；不能报告 terminated=true。
+                return McpHostResult.Failure(
+                    "terminate_timeout",
+                    "已发出结束进程请求，但 5 秒内未确认进程退出。");
             }
 
             return McpHostResult.Success(new JsonObject

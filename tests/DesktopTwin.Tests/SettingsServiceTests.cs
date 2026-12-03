@@ -56,6 +56,35 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void 损坏的设置文件会备份并允许保存默认设置()
+    {
+        var path = Path.Combine(_directory, "settings.json");
+        File.WriteAllText(path, "{");
+
+        using var service = new SettingsService(_directory);
+        service.Current.Session.DesktopWidth = 1280;
+
+        Assert.True(service.Flush());
+        Assert.True(File.Exists(path));
+        Assert.NotEmpty(Directory.GetFiles(_directory, "settings.json.corrupt-*"));
+    }
+
+    [Fact]
+    public void 退出恢复文件会覆盖上次未保存的设置编辑()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            "{\"SettingsVersion\":" + AppSettings.CurrentVersion + ",\"Session\":{\"DesktopWidth\":1920}}");
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json.recovery"),
+            "{\"SettingsVersion\":" + AppSettings.CurrentVersion + ",\"Session\":{\"DesktopWidth\":1280}}");
+
+        using var service = new SettingsService(_directory);
+
+        Assert.Equal(1280, service.Current.Session.DesktopWidth);
+    }
+
+    [Fact]
     public void 旧单目标设置迁移为启动列表()
     {
         File.WriteAllText(

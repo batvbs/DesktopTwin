@@ -19,7 +19,8 @@ public sealed class ChildSessionTerminalRunnerTests
             @"C:\temp\output.txt",
             @"C:\temp\exit.txt");
 
-        Assert.Contains("cmd /d /s /c", script);
+        Assert.Contains("cmd.exe", script);
+        Assert.Contains("/d /s /c", script);
         Assert.Contains(@"command.cmd", script);
         Assert.Contains(@"exit.txt.tmp", script);
         Assert.Contains("move /y", script);

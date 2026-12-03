@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -41,6 +42,7 @@ public sealed class SettingsService : IDisposable
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "DesktopTwin");
         SettingsPath = Path.Combine(SettingsDirectory, "settings.json");
+        RecoveryPath = SettingsPath + ".recovery";
 
         // AccessToken 已不再序列化到 settings.json。必须在 Load/迁移写回之前
         // 把旧文件里的令牌迁移到管理员 ACL 保护的独立文件，否则一次版本迁移
@@ -66,12 +68,30 @@ public sealed class SettingsService : IDisposable
         catch (Exception exception) when (exception is not OutOfMemoryException
                                               and not StackOverflowException)
         {
-            _legacyTokenMigrationPending = true;
-            AppLog.Warn("读取旧 MCP 令牌失败，暂缓重写设置文件。", exception);
+            if (exception is JsonException || exception.InnerException is JsonException)
+            {
+                // settings.json 已损坏，无法保留其中的旧令牌；先备份再允许
+                // 保存恢复后的默认设置，否则迁移门禁会永久阻塞所有保存。
+                BackupCorruptSettings();
+                _legacyTokenMigrationPending = false;
+                _migrated = true;
+                AppLog.Warn("设置文件内容损坏，已备份并回退到默认设置。", exception);
+            }
+            else
+            {
+                _legacyTokenMigrationPending = true;
+                AppLog.Warn("读取旧 MCP 令牌失败，暂缓重写设置文件。", exception);
+            }
         }
 
         _saveTimer = new Timer(OnSaveTimerElapsed, state: null, Timeout.Infinite, Timeout.Infinite);
         Current = Load();
+
+        // 上次退出时因令牌迁移失败而暂缓的设置编辑保存在独立恢复文件里。
+        if (TryRestoreRecovery())
+        {
+            SaveSoon();
+        }
 
         // 迁移过就立刻写回，否则每次启动都要再迁一遍，而且用户看到的是被临时改过的值。
         if (_migrated)
@@ -83,7 +103,7 @@ public sealed class SettingsService : IDisposable
     /// <summary>
     /// 当前生效的设置对象。界面直接改它的属性，然后调用 <see cref="SaveSoon"/>。
     /// </summary>
-    public AppSettings Current { get; }
+    public AppSettings Current { get; private set; }
 
     /// <summary>
     /// 设置文件所在目录。
@@ -94,6 +114,9 @@ public sealed class SettingsService : IDisposable
     /// 设置文件完整路径。
     /// </summary>
     public string SettingsPath { get; }
+
+    /// <summary>令牌迁移暂缓时保存本次运行设置的恢复文件。</summary>
+    private string RecoveryPath { get; }
 
     /// <summary>
     /// 标记有改动，稍后合并写盘。
@@ -135,7 +158,7 @@ public sealed class SettingsService : IDisposable
     /// <summary>
     /// 立即写盘，用于「改完马上就要被别的进程读到」的场景。
     /// </summary>
-    public void Flush()
+    public bool Flush()
     {
         lock (_syncRoot)
         {
@@ -146,6 +169,8 @@ public sealed class SettingsService : IDisposable
             {
                 _saveTimer.Change(DeferredSaveRetryDelay, Timeout.InfiniteTimeSpan);
             }
+
+            return written;
         }
     }
 
@@ -169,15 +194,19 @@ public sealed class SettingsService : IDisposable
                 {
                     if (!WriteToDisk())
                     {
-                        // 迁移暂缓或写盘失败时不能静默丢掉改动；这里没有
-                        // 重试机会，只能明确记录，避免误以为已经保存。
-                        AppLog.Warn($"退出时保存设置未完成：{SettingsPath}");
+                        // 旧令牌迁移暂缓时不能重写 settings.json；把不含令牌
+                        // 的当前设置写入独立恢复文件，下次启动时补写。
+                        if (!TryWriteRecovery())
+                        {
+                            AppLog.Warn($"退出时保存设置未完成：{SettingsPath}");
+                        }
                     }
                 }
                 catch (Exception exception) when (exception is not OutOfMemoryException
                                                       and not StackOverflowException)
                 {
                     AppLog.Warn($"退出时保存设置失败：{SettingsPath}", exception);
+                    _ = TryWriteRecovery();
                 }
 
                 _savePending = false;
@@ -239,6 +268,13 @@ public sealed class SettingsService : IDisposable
                                               or UnauthorizedAccessException
                                               or JsonException)
         {
+            if (exception is JsonException)
+            {
+                BackupCorruptSettings();
+                _legacyTokenMigrationPending = false;
+                _migrated = true;
+            }
+
             AppLog.Warn($"读取设置失败，已回退到默认设置：{SettingsPath}", exception);
             return new AppSettings { SettingsVersion = AppSettings.CurrentVersion };
         }
@@ -352,6 +388,87 @@ public sealed class SettingsService : IDisposable
 
         settings.SettingsVersion = AppSettings.CurrentVersion;
         return true;
+    }
+
+    private void BackupCorruptSettings()
+    {
+        try
+        {
+            if (!File.Exists(SettingsPath))
+            {
+                return;
+            }
+
+            var backup = SettingsPath + ".corrupt-"
+                         + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+            File.Move(SettingsPath, backup);
+            AppLog.Warn($"设置文件已损坏，已备份为 {backup}。");
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException)
+        {
+            AppLog.Warn("备份损坏的设置文件失败。", exception);
+        }
+    }
+
+    private bool TryWriteRecovery()
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsDirectory);
+            var temporaryPath = RecoveryPath + ".tmp";
+            File.WriteAllText(
+                temporaryPath,
+                JsonSerializer.Serialize(Current, SerializerOptions));
+            File.Move(temporaryPath, RecoveryPath, overwrite: true);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or InvalidOperationException)
+        {
+            AppLog.Warn($"写入设置恢复文件失败：{RecoveryPath}", exception);
+            return false;
+        }
+    }
+
+    private bool TryRestoreRecovery()
+    {
+        if (!File.Exists(RecoveryPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var json = File.ReadAllText(RecoveryPath);
+            var recovered = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions);
+            if (recovered is null)
+            {
+                File.Delete(RecoveryPath);
+                return false;
+            }
+
+            _migrated |= Migrate(recovered);
+            Current = recovered;
+            AppLog.Info("已从设置恢复文件载入上次退出时未保存的设置。");
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or JsonException)
+        {
+            AppLog.Warn($"读取设置恢复文件失败：{RecoveryPath}", exception);
+            try
+            {
+                File.Delete(RecoveryPath);
+            }
+            catch
+            {
+            }
+
+            return false;
+        }
     }
 
     private bool WriteToDisk()

@@ -1495,7 +1495,7 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>
     /// 切换分身桌面分辨率。需要重连 RDP 才生效。
     /// </summary>
-    public void SetDesktopSize(int width, int height)
+    public bool SetDesktopSize(int width, int height)
     {
         ThrowIfDisposed();
         if (!SessionSettings.IsValidDesktopSize(width, height))
@@ -1521,12 +1521,12 @@ public sealed class ChildSessionService : IDisposable
         if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
         {
             RefreshState(Locale.Format("Svc.Status.ResolutionSetNext", width, height));
-            return;
+            return false;
         }
 
         // 走和音频/快捷键同一套「带重试的设置重连」：单独直连一次失败就直接判死，
         // 还会把诊断面板弹到用户脸上——而实际只是重连的时机太早，重试一次就好。
-        ReconnectForRdpSettingChange(
+        return ReconnectForRdpSettingChange(
             window,
             RdpSettingChange.Resolution,
             Locale.Format("Svc.Status.ResolutionApplied", width, height));
@@ -1765,8 +1765,11 @@ public sealed class ChildSessionService : IDisposable
                 RdpWgcCapture.Reset(hwnd);
             }
 
+            var scaleKey = (host.IsSmartSizingActive ? "smart" : "one")
+                           + ":" + desktopSize.Width + "x" + desktopSize.Height
+                           + ":" + hostWidth + "x" + hostHeight;
             var capture = await RdpWgcCapture
-                .CaptureAsync(hwnd, crop, cancellationToken)
+                .CaptureAsync(hwnd, crop, scaleKey, cancellationToken)
                 .ConfigureAwait(true);
             if (!capture.Success)
             {
@@ -1818,7 +1821,8 @@ public sealed class ChildSessionService : IDisposable
             window.MaxHeight = savedMaxHeight;
 
             // 只恢复“可见性”，不恢复尺寸/位置；隐藏和最小化是用户预期状态。
-            if (wasHidden)
+            // 如果等待期间用户主动 ShowWindow，必须保持用户要求的可见状态。
+            if (wasHidden && _windowHiddenByUser)
             {
                 window.Hide();
             }
@@ -3047,7 +3051,11 @@ public sealed class ChildSessionService : IDisposable
             var childSessionId = GetRequiredChildSessionId();
 
             // 目标程序可能读取同一个程序目录下的配置，启动前先把设置刷到磁盘。
-            _settings.Flush();
+            if (!_settings.Flush())
+            {
+                AppLog.Warn("设置暂未保存到磁盘，已取消本次程序启动。");
+                return false;
+            }
 
             var fileName = Path.GetFileName(executablePath);
             RefreshState(isAutomatic

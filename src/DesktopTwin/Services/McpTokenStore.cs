@@ -151,7 +151,17 @@ internal static class McpTokenStore
     {
         var directory = Path.GetDirectoryName(TokenPath)
                         ?? throw new InvalidOperationException("MCP 令牌目录无效。");
-        if (!Directory.Exists(directory))
+        if (Directory.Exists(directory))
+        {
+            // 首次运行前普通用户可能已经预建目录和令牌文件。只要目录
+            // 是重解析点或所有者不是管理员/SYSTEM，就不采用其中的内容。
+            if (!IsTrustedPath(directory, isDirectory: true))
+            {
+                throw new InvalidOperationException(
+                    "MCP 令牌目录的来源不可信，拒绝读取或覆盖其中的令牌。");
+            }
+        }
+        else
         {
             Directory.CreateDirectory(directory);
         }
@@ -182,7 +192,42 @@ internal static class McpTokenStore
     {
         if (File.Exists(TokenPath))
         {
+            if (!IsTrustedPath(TokenPath, isDirectory: false))
+            {
+                throw new InvalidOperationException(
+                    "MCP 令牌文件的来源不可信，拒绝读取其中的令牌。");
+            }
+
             ApplyFileSecurity(TokenPath);
+        }
+    }
+
+    private static bool IsTrustedPath(string path, bool isDirectory)
+    {
+        try
+        {
+            FileSystemInfo info = isDirectory
+                ? new DirectoryInfo(path)
+                : new FileInfo(path);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            FileSystemSecurity security = isDirectory
+                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner)
+                : new FileInfo(path).GetAccessControl(AccessControlSections.Owner);
+            var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            return owner != null
+                   && (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+                       || owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or System.Security.SecurityException)
+        {
+            AppLog.Warn($"无法验证 MCP 令牌路径的来源：{path}", exception);
+            return false;
         }
     }
 

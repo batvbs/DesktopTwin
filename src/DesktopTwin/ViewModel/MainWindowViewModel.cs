@@ -793,19 +793,15 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// MCP 无人值守启动时不能弹首启提示，但仍要记录用户已被告知系统级改动，
-    /// 避免之后从界面启动时再弹一次。
+    /// MCP 无人值守启动时不能弹首启提示，也不能替用户确认已经看到提示；
+    /// 保留未告知状态，让后续从界面启动时仍会显示系统级改动说明。
     /// </summary>
     private void AcceptSystemChangeNoticeSilently()
     {
-        if (_settings.Current.ChildSessionNoticeAccepted)
+        if (!_settings.Current.ChildSessionNoticeAccepted)
         {
-            return;
+            AppLog.Info("MCP 首次启动：保留系统级设置告知，等待用户从界面启动时显示。");
         }
-
-        _settings.Current.ChildSessionNoticeAccepted = true;
-        _settings.SaveSoon();
-        AppLog.Info("MCP 首次启动：已记录系统级设置告知。");
     }
 
     /// <summary>
@@ -2007,7 +2003,15 @@ public partial class MainWindowViewModel : ObservableObject
         try
         {
             _childSessionService.VerifyWatchModeIsolation();
-            AppLog.Info("MCP 已开启，观看模式已自动启用并验证主桌面输入隔离。");
+            if (_childSessionService.WatchModeVerified)
+            {
+                AppLog.Info("MCP 已开启，观看模式已自动启用并验证主桌面输入隔离。");
+            }
+            else
+            {
+                // 尚未连接时只记录了期望状态，不能宣称已经验证。
+                AppLog.Info("MCP 已开启，观看模式已记录；当前尚未连接，登录后再验证输入隔离。");
+            }
         }
         catch (Exception exception)
         {

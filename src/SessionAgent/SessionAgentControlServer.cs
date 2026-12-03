@@ -503,20 +503,40 @@ namespace DesktopTwinSessionAgent
                 case "desktop_clipboard_write":
                     return DesktopOperations.ClipboardWrite(args);
                 case "desktop_uia_tree":
-                    return UiaOperations.Tree(args);
+                    return RunUiaWithTimeout(() => UiaOperations.Tree(args));
                 case "desktop_uia_find":
-                    return UiaOperations.Find(args);
+                    return RunUiaWithTimeout(() => UiaOperations.Find(args));
                 case "desktop_uia_get":
-                    return UiaOperations.Get(args);
+                    return RunUiaWithTimeout(() => UiaOperations.Get(args));
                 case "desktop_uia_invoke":
-                    return UiaOperations.Invoke(args);
+                    return RunUiaWithTimeout(() => UiaOperations.Invoke(args));
                 case "desktop_uia_set_value":
-                    return UiaOperations.SetValue(args);
+                    return RunUiaWithTimeout(() => UiaOperations.SetValue(args));
                 case "desktop_uia_get_text":
-                    return UiaOperations.GetText(args);
+                    return RunUiaWithTimeout(() => UiaOperations.GetText(args));
                 default:
                     throw new AgentOperationException("unknown_operation", "未知控制操作: " + operation);
             }
+        }
+
+        private static object RunUiaWithTimeout(Func<object> action)
+        {
+            // UIA 提供程序可能在 Invoke() 里打开模态窗口并无限等待。
+            // 把调用隔离到独立线程，管道线程只做有界等待，超时后仍能
+            // 处理后续键鼠请求。超时的操作不自动重试。
+            var task = Task.Factory.StartNew(
+                action,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+            if (!task.Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new AgentOperationException(
+                    "uia_timeout",
+                    "UIA 操作在 10 秒内未返回；已停止等待，请勿自动重试可能已生效的操作。");
+            }
+
+            return task.GetAwaiter().GetResult();
         }
 
         private static string GetString(Dictionary<string, object> values, string name, bool required)
@@ -733,11 +753,18 @@ namespace DesktopTwinSessionAgent
             var flags = GetButtonFlags(button);
             MoveMouse(x, y);
             Thread.Sleep(15);
-            if (validateBeforeMouseDown != null && !validateBeforeMouseDown())
+            if (validateBeforeMouseDown != null)
             {
-                throw new AgentOperationException(
-                    "element_not_clickable",
-                    "指针移动后目标元素已被遮挡或失效。");
+                if (!validateBeforeMouseDown())
+                {
+                    throw new AgentOperationException(
+                        "element_not_clickable",
+                        "指针移动后目标元素已被遮挡或失效。");
+                }
+
+                // 校验通过后把指针重新钉到同一坐标，再立即按下，避免校验
+                // 与按下之间光标被移走。
+                MoveMouse(x, y);
             }
 
             for (var i = 0; i < clicks; i++)

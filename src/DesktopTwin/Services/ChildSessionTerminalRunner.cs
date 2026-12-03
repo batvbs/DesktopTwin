@@ -48,6 +48,21 @@ internal static class ChildSessionTerminalRunner
 
     private const uint CpOem = 1;
     private const uint MbPrecomposed = 0;
+    private const int ErrorInvalidParameter = 87;
+    private const int ErrorNotFound = 1168;
+
+    private enum ProcessVerification
+    {
+        Match,
+        NoMatch,
+        Unknown
+    }
+
+    static ChildSessionTerminalRunner()
+    {
+        // .NET 只内置 UTF-8/UTF-16/ASCII；OEM 代码页需要显式注册提供器。
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    }
 
     public static async Task<TerminalExecutionResult> ExecuteAsync(
         string command,
@@ -60,6 +75,14 @@ internal static class ChildSessionTerminalRunner
         if (sessionId is null)
         {
             throw new InvalidOperationException("当前没有已登录的分身会话。");
+        }
+
+        // 会话号会被系统复用；必须把请求时的登录时间一起绑定到任务，
+        // 否则任务可能落到重新登录后的同号会话里。
+        var logonTimeUtc = ChildSessionNativeMethods.TryGetSessionLogonTime(sessionId.Value);
+        if (logonTimeUtc is null)
+        {
+            throw new InvalidOperationException("无法确认分身会话的登录身份，已拒绝执行终端命令。");
         }
 
         var effectiveWorkingDirectory = ResolveWorkingDirectory(workingDirectory);
@@ -96,6 +119,7 @@ internal static class ChildSessionTerminalRunner
                     cancellationToken.ThrowIfCancellationRequested();
                     return ChildSessionProcessLauncher.RunCommandInSession(
                         sessionId.Value,
+                        logonTimeUtc.Value,
                         cmdPath,
                         arguments,
                         elevated);
@@ -239,6 +263,9 @@ internal static class ChildSessionTerminalRunner
     {
         // 用户命令在独立 command.cmd 里执行；父脚本只负责调用、保存退出码
         // 并原子发布完成标记。exit.tmp 写完后重命名，避免主机读到半个文件。
+        var systemCmd = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "cmd.exe");
         return "@echo off\r\n"
                + "setlocal EnableExtensions\r\n"
                + "set \"ERRORLEVEL=\"\r\n"
@@ -249,7 +276,8 @@ internal static class ChildSessionTerminalRunner
                + EscapeBatchLiteral(exitPath) + "\" >nul\r\n"
                + "exit /b 0\r\n"
                + ")\r\n"
-               + "cmd /d /s /c \"\"" + EscapeBatchLiteral(commandPath) + "\"\" > \""
+               + "\"" + EscapeBatchLiteral(systemCmd) + "\" /d /s /c \"\""
+               + EscapeBatchLiteral(commandPath) + "\"\" > \""
                + EscapeBatchLiteral(outputPath) + "\" 2>&1\r\n"
                + "set \"DT_EXIT=%ERRORLEVEL%\"\r\n"
                + "> \"" + EscapeBatchLiteral(exitPath) + ".tmp\" echo %DT_EXIT%\r\n"
@@ -467,20 +495,29 @@ internal static class ChildSessionTerminalRunner
                 processId);
             if (processHandle.IsInvalid)
             {
-                // 进程已经退出或无法打开。
-                return true;
+                // 只有明确的「进程不存在」才算清理成功；访问被拒绝或其它
+                // 错误说明无法确认，必须保留未确认状态。
+                var error = Marshal.GetLastWin32Error();
+                return error == ErrorInvalidParameter || error == ErrorNotFound;
             }
 
             // 持有目标进程句柄期间 PID 不会被系统复用；此时再按 PID
             // 核对命令行，避免发现结果过期后误杀复用 PID 的无关进程。
-            if (!await IsProcessUsingScriptAsync(
+            var verification = await IsProcessUsingScriptAsync(
                     processId,
                     scriptPath,
-                    deadline).ConfigureAwait(false))
+                    deadline).ConfigureAwait(false);
+            if (verification == ProcessVerification.NoMatch)
             {
                 AppLog.Info(
                     $"终端命令进程 {processId} 已退出或 PID 已复用，跳过清理。");
                 return true;
+            }
+
+            if (verification == ProcessVerification.Unknown)
+            {
+                AppLog.Warn($"无法核验终端命令进程 {processId} 的身份，清理结果未确认。");
+                return false;
             }
 
             if (Environment.TickCount64 >= deadline)
@@ -569,7 +606,7 @@ internal static class ChildSessionTerminalRunner
         }
     }
 
-    private static async Task<bool> IsProcessUsingScriptAsync(
+    private static async Task<ProcessVerification> IsProcessUsingScriptAsync(
         int processId,
         string scriptPath,
         long deadline)
@@ -590,17 +627,17 @@ internal static class ChildSessionTerminalRunner
                 if (commandLine != null
                     && commandLine.IndexOf(scriptPath, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    return true;
+                    return ProcessVerification.Match;
                 }
             }
 
-            return false;
+            return ProcessVerification.NoMatch;
         });
 
         var remaining = deadline - Environment.TickCount64;
         if (remaining <= 0)
         {
-            return false;
+            return ProcessVerification.Unknown;
         }
 
         var completed = await Task.WhenAny(
@@ -608,8 +645,8 @@ internal static class ChildSessionTerminalRunner
             Task.Delay((int)Math.Min(1000, remaining))).ConfigureAwait(false);
         if (completed != query)
         {
-            AppLog.Warn($"核对终端命令进程 {processId} 身份超时，跳过清理。");
-            return false;
+            AppLog.Warn($"核对终端命令进程 {processId} 身份超时，清理结果未确认。");
+            return ProcessVerification.Unknown;
         }
 
         try
@@ -619,7 +656,7 @@ internal static class ChildSessionTerminalRunner
         catch (Exception exception)
         {
             AppLog.Warn($"核对终端命令进程 {processId} 身份失败。", exception);
-            return false;
+            return ProcessVerification.Unknown;
         }
     }
 
@@ -645,8 +682,11 @@ internal static class ChildSessionTerminalRunner
     {
         try
         {
+            // 必须与 DecodeOem 使用同一个系统 OEM 代码页；不能用
+            // CurrentCulture 推断，否则含非 ASCII 的路径会被子 cmd.exe
+            // 按另一个代码页解释。
             var encoding = Encoding.GetEncoding(
-                CultureInfo.CurrentCulture.TextInfo.OEMCodePage,
+                (int)CpOem,
                 EncoderFallback.ExceptionFallback,
                 DecoderFallback.ExceptionFallback);
             return encoding.GetBytes(text);

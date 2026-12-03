@@ -88,6 +88,7 @@ internal static class RdpWgcCapture
         public byte[]? LastPng;
         public int LastWidth;
         public int LastHeight;
+        public string? LastScaleKey;
         public Rectangle? ControlCrop;
 
         private int _references;
@@ -212,6 +213,7 @@ internal static class RdpWgcCapture
     public static async Task<CaptureResult> CaptureAsync(
         IntPtr topLevelWindow,
         Rectangle? crop,
+        string? scaleKey,
         CancellationToken cancellationToken)
     {
         if (topLevelWindow == IntPtr.Zero)
@@ -263,8 +265,9 @@ internal static class RdpWgcCapture
 
                     if (contentWidth > bitmap.PixelWidth || contentHeight > bitmap.PixelHeight)
                     {
-                        // 内容比 pool 还大：窗口在会话建立后变大了。不要在这里
-                        // 释放仍被 frame 引用的会话；下一次调用会按新窗口尺寸重建。
+                        // 内容比 pool 还大：窗口在会话建立后变大了。淘汰当前
+                        // 帧池（引用计数会延迟释放），下一次调用按新尺寸重建。
+                        Reset(topLevelWindow);
                         return new CaptureResult(
                             false,
                             null,
@@ -304,10 +307,15 @@ internal static class RdpWgcCapture
                 session.LastPng = fullPng;
                 session.LastWidth = fullWidth;
                 session.LastHeight = fullHeight;
+                session.LastScaleKey = scaleKey;
             }
             else
             {
-                if (session.LastPng is null)
+                if (session.LastPng is null
+                    || !string.Equals(
+                        session.LastScaleKey,
+                        scaleKey,
+                        StringComparison.Ordinal))
                 {
                     return new CaptureResult(
                         false,
@@ -315,7 +323,7 @@ internal static class RdpWgcCapture
                         0,
                         0,
                         false,
-                        "窗口没有产生可捕获的帧；窗口可能已最小化、隐藏或没有渲染。");
+                        "窗口可用帧的缩放状态已变化，不能沿用旧坐标，请重试截图。");
                 }
 
                 fullPng = session.LastPng;

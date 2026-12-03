@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Windows.Threading;
 using DesktopTwin.Interop;
@@ -138,6 +139,7 @@ internal sealed class SessionAgentService : IDisposable
     private DateTime _lastRequestSeen = DateTime.MinValue;
     private long _lastLaunchTickCount = -1;
     private ChildSessionIdentity? _lastLaunchIdentity;
+    private ChildSessionIdentity? _acceptedLimitedFallbackIdentity;
     private string? _hotkeyArgument;
     private string? _controlPipeArgument;
 
@@ -705,6 +707,39 @@ internal sealed class SessionAgentService : IDisposable
         }
     }
 
+    private static bool TryProbeControlPipe(string controlPipe)
+    {
+        var client = new SessionAgentControlClient();
+        using var arguments = JsonDocument.Parse("{}");
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var result = client.ExecuteAsync(
+                        controlPipe,
+                        "desktop_get_info",
+                        arguments.RootElement,
+                        timeout.Token)
+                    .GetAwaiter()
+                    .GetResult();
+                if (result.Ok)
+                {
+                    return true;
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                // 代理可能还在初始化；短暂等待后重试有限次数。
+            }
+
+            Thread.Sleep(500);
+        }
+
+        return false;
+    }
+
     private void MarkElevated()
     {
         _elevationFallbackNotified = false;
@@ -765,6 +800,9 @@ internal sealed class SessionAgentService : IDisposable
 
             if (NeedsRestart)
             {
+                // 参数或代理文件变了，之前接受的低权限回退不再适用。
+                _acceptedLimitedFallbackIdentity = null;
+
                 // 参数或代理文件变过：不能相信 HasLiveAgentProcess 的缓存，必须重新
                 // 枚举当前子会话。只有精确匹配 AgentPath 的旧进程才允许被终止；
                 // 任何身份/路径不可读或不匹配都失败关闭，不能再拉起重复进程。
@@ -798,6 +836,14 @@ internal sealed class SessionAgentService : IDisposable
                     {
                         // 同参数代理已在运行，继续复用；只有 NeedsRestart 才进入替换流程。
                         AppLog.Info("分身端已在运行，跳过本次拉起。");
+                        return false;
+                    }
+
+                    if (_acceptedLimitedFallbackIdentity == identity)
+                    {
+                        // 同一个登录身份已经接受过普通权限回退，不能每次启动检查
+                        // 都把它终止再重试提权，否则热键和 MCP 会周期性中断。
+                        AppLog.Info("继续复用已接受普通权限回退的分身端。");
                         return false;
                     }
 
@@ -842,6 +888,7 @@ internal sealed class SessionAgentService : IDisposable
                 BuildManagedAgentArguments(identity),
                 taskNamePrefix: "DesktopTwin-SessionAgent-",
                 runAsAdministrator: true);
+            var fallbackUsed = false;
             if (!ok)
             {
                 AppLog.Warn("以管理员权限拉起分身端失败，尝试降级为普通权限。");
@@ -852,16 +899,7 @@ internal sealed class SessionAgentService : IDisposable
                     BuildManagedAgentArguments(identity),
                     taskNamePrefix: "DesktopTwin-SessionAgent-",
                     runAsAdministrator: false);
-                if (ok)
-                {
-                    ReportElevationFallback(
-                        "分身端无法以管理员权限启动，已降级为普通权限；"
-                        + "管理员窗口的 UIA/键鼠不可用，elevated=true 的启动/结束会由主进程处理。");
-                }
-            }
-            else
-            {
-                MarkElevated();
+                fallbackUsed = ok;
             }
 
             // 启动器在登记任务前复核会话号与登录时间；分身端进程启动后还会
@@ -877,12 +915,39 @@ internal sealed class SessionAgentService : IDisposable
                 return false;
             }
 
+            // MCP 启用时，任务下发成功不等于控制通道可用。必须等当前登录
+            // 身份对应的管道握手成功，否则停止本次实例，不能把没有控制
+            // 通道的代理报告为在线。
+            if (ok
+                && !string.IsNullOrWhiteSpace(_controlPipeArgument)
+                && !TryProbeControlPipe(_controlPipeArgument))
+            {
+                AppLog.Warn("分身端控制管道未能完成握手，停止本次启动的代理。");
+                TryStopExistingAgentProcess(identity, out _);
+                return false;
+            }
+
             AppLog.Info(ok
                 ? Locale.Format("Agent.Started", identity.SessionId)
                 : Locale.Format("Agent.StartFailed", identity.SessionId));
 
             if (ok)
             {
+                if (fallbackUsed)
+                {
+                    // 通知必须等身份和控制通道都确认后再发布，避免过期会话
+                    // 的通知抑制新身份的通知。
+                    _acceptedLimitedFallbackIdentity = identity;
+                    ReportElevationFallback(
+                        "分身端无法以管理员权限启动，已降级为普通权限；"
+                        + "管理员窗口的 UIA/键鼠不可用，elevated=true 的启动/结束会由主进程处理。");
+                }
+                else
+                {
+                    _acceptedLimitedFallbackIdentity = null;
+                    MarkElevated();
+                }
+
                 NeedsRestart = false;
                 // 进入启动宽限期：这段时间内即使没有心跳也按「在线」处理。
                 // 宽限必须绑定到本次下发任务的登录身份：会话号可能被复用，

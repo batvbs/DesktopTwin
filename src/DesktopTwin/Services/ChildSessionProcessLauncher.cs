@@ -116,23 +116,58 @@ public static class ChildSessionProcessLauncher
     /// <param name="executablePath">目标程序完整路径。</param>
     /// <param name="arguments">命令行参数。</param>
     /// <param name="runAsAdministrator">是否以管理员权限运行。</param>
-    public static Task LaunchAsync(
+    public static async Task LaunchAsync(
         uint childSessionId,
         string executablePath,
         string arguments,
         bool runAsAdministrator,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        CancellationToken cancellationToken = default)
     {
         var fullPath = ValidateExecutablePath(executablePath);
         var effectiveWorkingDirectory = string.IsNullOrWhiteSpace(workingDirectory)
             ? Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory
             : ValidateWorkingDirectory(workingDirectory);
-        return Task.Run(() => LaunchWithTemporaryTask(
-            childSessionId,
-            fullPath,
-            arguments ?? string.Empty,
-            effectiveWorkingDirectory,
-            runAsAdministrator));
+
+        // 菜单启动也必须与 MCP 的「启动并取 PID」串行化：否则两者同时
+        // 启动同一路径时，PID 差集会认领错进程。
+        await PidLaunchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await LaunchCoreAsync(
+                childSessionId,
+                fullPath,
+                arguments ?? string.Empty,
+                effectiveWorkingDirectory,
+                runAsAdministrator,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            PidLaunchGate.Release();
+        }
+    }
+
+    private static Task LaunchCoreAsync(
+        uint childSessionId,
+        string executablePath,
+        string arguments,
+        string workingDirectory,
+        bool runAsAdministrator,
+        CancellationToken cancellationToken)
+    {
+        return Task.Run(
+            () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                LaunchWithTemporaryTask(
+                    childSessionId,
+                    executablePath,
+                    arguments,
+                    workingDirectory,
+                    runAsAdministrator);
+            },
+            cancellationToken);
     }
 
     /// <summary>
@@ -160,12 +195,13 @@ public static class ChildSessionProcessLauncher
             // 入队前检查取消，避免调用方已经取消、任务却仍然被注册。
             cancellationToken.ThrowIfCancellationRequested();
             var before = GetMatchingProcessIds(fullPath, childSessionId);
-            await LaunchAsync(
+            await LaunchCoreAsync(
                 childSessionId,
                 fullPath,
                 arguments,
+                workingDirectory ?? (Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory),
                 runAsAdministrator,
-                workingDirectory).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
 
             // 计划任务一旦下发，即使调用方取消，进程仍可能稍后才出现。
             // 此时不能立刻放行下一个请求，否则它会把这一个迟到的进程
@@ -1179,6 +1215,7 @@ public static class ChildSessionProcessLauncher
     /// </summary>
     internal static string RunCommandInSession(
         uint sessionId,
+        DateTime expectedLogonTimeUtc,
         string executablePath,
         string arguments,
         bool runAsAdministrator)
@@ -1188,7 +1225,8 @@ public static class ChildSessionProcessLauncher
             executablePath,
             arguments,
             Path.GetDirectoryName(executablePath) ?? string.Empty,
-            runAsAdministrator);
+            runAsAdministrator,
+            expectedLogonTimeUtc: expectedLogonTimeUtc);
     }
 
     /// <summary>

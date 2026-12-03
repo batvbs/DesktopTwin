@@ -24,12 +24,21 @@ namespace DesktopTwinSessionAgent
         private static int _nextElementId = 1;
         private static DateTime _lastCacheCleanupUtc = DateTime.MinValue;
 
+        // 元素 ID 必须带本次代理实例的代次，否则代理重启后 ID 1 可能被
+        // 新实例分配给另一个元素，旧请求会写错目标。
+        private static readonly int InstanceTag =
+            (new Random(Guid.NewGuid().GetHashCode()).Next(1, 0x7FF)) << 20;
+
+        private const int ElementTagMask = 0x7FF00000;
+        private const int ElementSequenceMask = 0x000FFFFF;
+
         private const int MaxCacheEntries = 5000;
 
         private const int DefaultMaxDepth = 6;
         private const int DefaultMaxNodes = 300;
         private const int DefaultMaxResults = 20;
         private const int MaxFindVisits = 20000;
+        private const int MaxFindDepth = 128;
         private const int DefaultTextLimit = 10000;
 
         private sealed class CacheEntry
@@ -46,7 +55,8 @@ namespace DesktopTwinSessionAgent
 
             var nodes = new List<object>();
             var truncated = false;
-            VisitTree(root, 0, maxDepth, maxNodes, nodes, ref truncated);
+            var visits = 0;
+            VisitTree(root, 0, maxDepth, maxNodes, nodes, ref visits, ref truncated);
 
             return new Dictionary<string, object>
             {
@@ -62,13 +72,18 @@ namespace DesktopTwinSessionAgent
             int maxDepth,
             int maxNodes,
             List<object> nodes,
+            ref int visits,
             ref bool truncated)
         {
-            if (nodes.Count >= maxNodes)
+            // 访问预算必须独立于结果数量：Describe 失败的节点不会增加
+            // nodes.Count，不能因此扫描整棵宽树。
+            if (visits >= maxNodes)
             {
                 truncated = true;
                 return;
             }
+
+            visits++;
 
             var described = Describe(element, depth, includePatterns: false);
             if (described != null)
@@ -104,7 +119,14 @@ namespace DesktopTwinSessionAgent
                     return;
                 }
 
-                VisitTree(child, depth + 1, maxDepth, maxNodes, nodes, ref truncated);
+                VisitTree(
+                    child,
+                    depth + 1,
+                    maxDepth,
+                    maxNodes,
+                    nodes,
+                    ref visits,
+                    ref truncated);
                 try
                 {
                     child = TreeWalker.RawViewWalker.GetNextSibling(child);
@@ -174,9 +196,16 @@ namespace DesktopTwinSessionAgent
                     controlType,
                     maxResults,
                     results,
+                    0,
                     ref visits,
                     ref truncated);
                 if (results.Count >= maxResults)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                if (visits >= MaxFindVisits)
                 {
                     truncated = true;
                     break;
@@ -208,10 +237,11 @@ namespace DesktopTwinSessionAgent
             ControlType controlType,
             int maxResults,
             List<object> results,
+            int depth,
             ref int visits,
             ref bool truncated)
         {
-            if (visits >= MaxFindVisits)
+            if (visits >= MaxFindVisits || depth > MaxFindDepth)
             {
                 truncated = true;
                 return;
@@ -259,6 +289,7 @@ namespace DesktopTwinSessionAgent
                     controlType,
                     maxResults,
                     results,
+                    depth + 1,
                     ref visits,
                     ref truncated);
                 if (results.Count >= maxResults)
@@ -354,7 +385,8 @@ namespace DesktopTwinSessionAgent
 
             try
             {
-                switch (action.ToLowerInvariant())
+                var normalizedAction = action.ToLowerInvariant();
+                switch (normalizedAction)
                 {
                     case "invoke":
                         InvokePattern invoke;
@@ -388,7 +420,7 @@ namespace DesktopTwinSessionAgent
                         ExpandCollapsePattern expand;
                         if (TryGetPattern(element, ExpandCollapsePattern.Pattern, out expand))
                         {
-                            if (action == "expand")
+                            if (normalizedAction == "expand")
                             {
                                 expand.Expand();
                             }
@@ -547,6 +579,14 @@ namespace DesktopTwinSessionAgent
                 throw new AgentOperationException("invalid_arguments", "缺少参数: elementId");
             }
 
+            // 旧代理实例的 ID 即使数值相同也不能解析到本实例的新元素。
+            if ((elementId & ElementTagMask) != InstanceTag)
+            {
+                throw new AgentOperationException(
+                    "element_not_found",
+                    "元素标识来自旧的代理实例，请重新读取 UIA 树。");
+            }
+
             lock (Sync)
             {
                 CleanupExpired(DateTime.UtcNow, evictForCapacity: false);
@@ -690,10 +730,12 @@ namespace DesktopTwinSessionAgent
 
             // GetClickablePoint 可能只是边界中心；若该点被其他窗口覆盖，
             // 直接点击会点到覆盖窗口却报告原元素成功。命中测试后再点。
+            // 命中测试和最终点击必须使用同一个取整后的像素坐标。
+            var pixel = new System.Windows.Point((int)point.X, (int)point.Y);
             AutomationElement hit;
             try
             {
-                hit = AutomationElement.FromPoint(point);
+                hit = AutomationElement.FromPoint(pixel);
             }
             catch (Exception)
             {
@@ -712,8 +754,8 @@ namespace DesktopTwinSessionAgent
             DesktopOperations.MouseClick(
                 new Dictionary<string, object>
                 {
-                    { "x", (int)point.X },
-                    { "y", (int)point.Y },
+                    { "x", (int)pixel.X },
+                    { "y", (int)pixel.Y },
                     { "button", "left" },
                     { "clicks", 1 }
                 },
@@ -724,7 +766,7 @@ namespace DesktopTwinSessionAgent
                     try
                     {
                         return IsSameOrDescendant(
-                            AutomationElement.FromPoint(point),
+                            AutomationElement.FromPoint(pixel),
                             element);
                     }
                     catch (Exception)
@@ -820,12 +862,13 @@ namespace DesktopTwinSessionAgent
                     _lastCacheCleanupUtc = now;
                 }
 
-                var elementId = _nextElementId++;
-                if (_nextElementId <= 0)
+                _nextElementId++;
+                if (_nextElementId > ElementSequenceMask)
                 {
                     _nextElementId = 1;
                 }
 
+                var elementId = InstanceTag | _nextElementId;
                 ElementCache[elementId] = new CacheEntry
                 {
                     Element = element,
