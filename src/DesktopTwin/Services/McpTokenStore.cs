@@ -20,6 +20,7 @@ internal static class McpTokenStore
     private const int TokenBytes = 32;
     private const string TokenFileName = "mcp-token.json";
     private static int _tokenRotated;
+    private static int _rotationRequired;
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true
@@ -73,14 +74,25 @@ internal static class McpTokenStore
         var fileTrusted = ReapplyFileSecurity();
         if (directoryRepaired || !fileTrusted)
         {
-            // MCP 关闭时只做安全修复，不生成新令牌；等用户启用 MCP
-            // 再做轮换并通知，避免无意义的客户端凭据失效。
+            // 记住必须轮换；MCP 关闭时先不生成令牌，等启用后再换。
+            Interlocked.Exchange(ref _rotationRequired, 1);
             if (!createIfMissing)
             {
                 return string.Empty;
             }
 
             // 目录或令牌文件曾经不可信：不读取旧令牌，直接轮换。
+            var rotated = McpSecretStore.CreateBase64Url(TokenBytes);
+            Write(rotated);
+            Interlocked.Exchange(ref _rotationRequired, 0);
+            Interlocked.Exchange(ref _tokenRotated, 1);
+            return rotated;
+        }
+
+        if (Interlocked.Exchange(ref _rotationRequired, 0) != 0)
+        {
+            // 上次因 MCP 关闭只做了目录修复，没有生成令牌；现在启用
+            // MCP，必须轮换，而不能把旧令牌重新迁回。
             var rotated = McpSecretStore.CreateBase64Url(TokenBytes);
             Write(rotated);
             Interlocked.Exchange(ref _tokenRotated, 1);
