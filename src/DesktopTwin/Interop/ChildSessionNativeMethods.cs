@@ -141,6 +141,13 @@ internal static class ChildSessionNativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRectNative(IntPtr window, out NativeRect rect);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(
+        IntPtr window,
+        int attribute,
+        out NativeRect value,
+        int valueSize);
+
     [DllImport("user32.dll", EntryPoint = "IsIconic")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconicNative(IntPtr window);
@@ -821,6 +828,47 @@ internal static class ChildSessionNativeMethods
         width = rect.Right - rect.Left;
         height = rect.Bottom - rect.Top;
         return width > 0 && height > 0;
+    }
+
+    /// <summary>
+    /// 取窗口对 WGC 可见的边界。普通可调整大小窗口的 GetWindowRect
+    /// 会把左侧不可见边框算进去，直接用会导致截图裁剪原点偏移。
+    /// </summary>
+    internal static bool TryGetWindowVisibleRect(
+        IntPtr window,
+        out int left,
+        out int top,
+        out int width,
+        out int height)
+    {
+        left = 0;
+        top = 0;
+        width = 0;
+        height = 0;
+        if (window == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        const int dwmwaExtendedFrameBounds = 9;
+        NativeRect rect;
+        if (DwmGetWindowAttribute(
+                window,
+                dwmwaExtendedFrameBounds,
+                out rect,
+                Marshal.SizeOf(typeof(NativeRect))) == 0)
+        {
+            left = rect.Left;
+            top = rect.Top;
+            width = rect.Right - rect.Left;
+            height = rect.Bottom - rect.Top;
+            if (width > 0 && height > 0)
+            {
+                return true;
+            }
+        }
+
+        return TryGetWindowRect(window, out left, out top, out width, out height);
     }
 
     internal static bool TryGetClientRect(

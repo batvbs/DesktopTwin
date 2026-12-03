@@ -915,6 +915,29 @@ internal sealed class SessionAgentService : IDisposable
                 return false;
             }
 
+            // 计划任务的 Highest 在账户没有管理员令牌时也会以普通权限运行；
+            // 必须按实际进程完整性决定是否走降级分支，不能只凭下发成功。
+            if (ok && !fallbackUsed)
+            {
+                for (var attempt = 0; attempt < 10; attempt++)
+                {
+                    if (HasLimitedAgentProcess(identity))
+                    {
+                        fallbackUsed = true;
+                        break;
+                    }
+
+                    var presence = ProbeAgentProcess(identity);
+                    if (presence == AgentProcessPresence.Matching
+                        || presence == AgentProcessPresence.Conflict)
+                    {
+                        break;
+                    }
+
+                    Thread.Sleep(300);
+                }
+            }
+
             // MCP 启用时，任务下发成功不等于控制通道可用。必须等当前登录
             // 身份对应的管道握手成功，否则停止本次实例，不能把没有控制
             // 通道的代理报告为在线。

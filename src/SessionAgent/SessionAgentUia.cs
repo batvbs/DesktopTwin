@@ -26,8 +26,7 @@ namespace DesktopTwinSessionAgent
 
         // 元素 ID 必须带本次代理实例的代次，否则代理重启后 ID 1 可能被
         // 新实例分配给另一个元素，旧请求会写错目标。
-        private static readonly int InstanceTag =
-            (new Random(Guid.NewGuid().GetHashCode()).Next(1, 0x7FF)) << 20;
+        private static int _instanceTag = NewInstanceTag();
 
         private const int ElementTagMask = 0x7FF00000;
         private const int ElementSequenceMask = 0x000FFFFF;
@@ -40,6 +39,11 @@ namespace DesktopTwinSessionAgent
         private const int MaxFindVisits = 20000;
         private const int MaxFindDepth = 128;
         private const int DefaultTextLimit = 10000;
+
+        private static int NewInstanceTag()
+        {
+            return (new Random(Guid.NewGuid().GetHashCode()).Next(1, 0x7FF)) << 20;
+        }
 
         private sealed class CacheEntry
         {
@@ -244,6 +248,24 @@ namespace DesktopTwinSessionAgent
             if (visits >= MaxFindVisits || depth > MaxFindDepth)
             {
                 truncated = true;
+                return;
+            }
+
+            if (depth == MaxFindDepth)
+            {
+                // 到达深度边界时不再枚举这一层的子节点；否则大量兄弟
+                // 节点会绕过 visits 预算。
+                try
+                {
+                    if (TreeWalker.RawViewWalker.GetFirstChild(element) != null)
+                    {
+                        truncated = true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
                 return;
             }
 
@@ -580,7 +602,7 @@ namespace DesktopTwinSessionAgent
             }
 
             // 旧代理实例的 ID 即使数值相同也不能解析到本实例的新元素。
-            if ((elementId & ElementTagMask) != InstanceTag)
+            if ((elementId & ElementTagMask) != _instanceTag)
             {
                 throw new AgentOperationException(
                     "element_not_found",
@@ -865,10 +887,20 @@ namespace DesktopTwinSessionAgent
                 _nextElementId++;
                 if (_nextElementId > ElementSequenceMask)
                 {
+                    // 序号耗尽后不能复用同一标签下的旧 ID；换一个实例标签
+                    // 并清空缓存，让所有旧 ID 都解析失败。
+                    var previousTag = _instanceTag;
+                    do
+                    {
+                        _instanceTag = NewInstanceTag();
+                    }
+                    while (_instanceTag == previousTag);
+
+                    ElementCache.Clear();
                     _nextElementId = 1;
                 }
 
-                var elementId = InstanceTag | _nextElementId;
+                var elementId = _instanceTag | _nextElementId;
                 ElementCache[elementId] = new CacheEntry
                 {
                     Element = element,

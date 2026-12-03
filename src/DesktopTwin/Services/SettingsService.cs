@@ -510,9 +510,10 @@ public sealed class SettingsService : IDisposable
                                               or UnauthorizedAccessException
                                               or InvalidOperationException)
         {
-            // 真正的写盘失败只记录，不无限重试。
+            // 写盘失败必须让调用方知道；Flush/Dispose 据此保留待写状态，
+            // 启动流程也不会让目标程序读到旧设置。
             AppLog.Warn($"保存设置失败：{SettingsPath}", exception);
-            return true;
+            return false;
         }
     }
 

@@ -39,6 +39,8 @@ namespace DesktopTwinSessionAgent
         private const int LogonWithProfile = 0x00000001;
         private const uint CreateUnicodeEnvironment = 0x00000400;
         private const uint ProcessTerminate = 0x0001;
+        private const uint ProcessQueryLimitedInformation = 0x1000;
+        private const uint Synchronize = 0x00100000;
         private const int ErrorInsufficientBuffer = 122;
         private const int ErrorBadLength = 24;
         private const int ErrorNoSuchLogonSession = 1312;
@@ -234,6 +236,15 @@ namespace DesktopTwinSessionAgent
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetProcessTimes(
+            IntPtr process,
+            out long creationTime,
+            out long exitTime,
+            out long kernelTime,
+            out long userTime);
 
         public static SessionAgentElevationState GetElevationState()
         {
@@ -517,6 +528,7 @@ namespace DesktopTwinSessionAgent
 
         public static bool TryKillWithToken(
             int processId,
+            DateTime expectedCreationTimeUtc,
             IntPtr token,
             out bool terminated,
             out string error)
@@ -533,12 +545,19 @@ namespace DesktopTwinSessionAgent
             IntPtr process = IntPtr.Zero;
             try
             {
-                process = OpenProcess(ProcessTerminate, false, processId);
+                process = OpenProcess(
+                    ProcessTerminate | ProcessQueryLimitedInformation | Synchronize,
+                    false,
+                    processId);
                 if (process == IntPtr.Zero)
                 {
                     var code = Marshal.GetLastWin32Error();
                     error = "无法以普通用户权限打开进程（Win32 " + code + "）："
                             + new Win32Exception(code).Message;
+                }
+                else if (!MatchesCreationTime(process, expectedCreationTimeUtc))
+                {
+                    error = "进程在打开句柄前已经退出并被复用，拒绝终止。";
                 }
                 else if (!TerminateProcess(process, 1))
                 {
@@ -576,6 +595,33 @@ namespace DesktopTwinSessionAgent
             }
 
             return success;
+        }
+
+        private static bool MatchesCreationTime(IntPtr process, DateTime expectedUtc)
+        {
+            long creationTime;
+            long exitTime;
+            long kernelTime;
+            long userTime;
+            if (!GetProcessTimes(
+                    process,
+                    out creationTime,
+                    out exitTime,
+                    out kernelTime,
+                    out userTime))
+            {
+                return false;
+            }
+
+            try
+            {
+                var actual = DateTime.FromFileTimeUtc(creationTime);
+                return Math.Abs((actual - expectedUtc).TotalSeconds) < 2;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return false;
+            }
         }
 
         public static bool IsClientElevatedAndSameUser(

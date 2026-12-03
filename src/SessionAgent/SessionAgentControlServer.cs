@@ -33,6 +33,8 @@ namespace DesktopTwinSessionAgent
         private const int ChallengeBytes = 32;
         private const int HandshakeTimeoutMilliseconds = 15000;
         private const int FrameTimeoutMilliseconds = 15000;
+        private const int MaxPendingUiaTasks = 2;
+        private static int _pendingUiaTasks;
         private readonly string _pipeName;
         private readonly int _hostSessionId;
         private readonly Action<string> _log;
@@ -524,10 +526,33 @@ namespace DesktopTwinSessionAgent
             // UIA 提供程序可能在 Invoke() 里打开模态窗口并无限等待。
             // 把调用隔离到独立线程，管道线程只做有界等待，超时后仍能
             // 处理后续键鼠请求。超时的操作不自动重试。
-            var task = Task.Factory.StartNew(
-                action,
+            if (Interlocked.Increment(ref _pendingUiaTasks) > MaxPendingUiaTasks)
+            {
+                Interlocked.Decrement(ref _pendingUiaTasks);
+                throw new AgentOperationException(
+                    "uia_busy",
+                    "UIA 工作已满，请等待之前的操作结束。");
+            }
+
+            Task<object> task;
+            try
+            {
+                task = Task.Factory.StartNew(
+                    action,
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default);
+            }
+            catch
+            {
+                Interlocked.Decrement(ref _pendingUiaTasks);
+                throw;
+            }
+
+            task.ContinueWith(
+                finished => Interlocked.Decrement(ref _pendingUiaTasks),
                 CancellationToken.None,
-                TaskCreationOptions.LongRunning,
+                TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
             bool completed;
             try
@@ -1402,6 +1427,18 @@ namespace DesktopTwinSessionAgent
                     }
 
                     var name = process.ProcessName;
+                    DateTime creationTimeUtc;
+                    try
+                    {
+                        creationTimeUtc = process.StartTime.ToUniversalTime();
+                    }
+                    catch (Exception)
+                    {
+                        throw new AgentOperationException(
+                            "invalid_process",
+                            "无法确认目标进程的创建时间，拒绝结束进程。");
+                    }
+
                     if (!requestedElevated)
                     {
                         IntPtr limitedToken;
@@ -1422,6 +1459,7 @@ namespace DesktopTwinSessionAgent
                                 string error;
                                 if (!SessionAgentTokenHelper.TryKillWithToken(
                                         processId,
+                                        creationTimeUtc,
                                         limitedToken,
                                         out terminated,
                                         out error))

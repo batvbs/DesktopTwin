@@ -682,11 +682,16 @@ internal static class ChildSessionTerminalRunner
     {
         try
         {
-            // 必须与 DecodeOem 使用同一个系统 OEM 代码页；不能用
-            // CurrentCulture 推断，否则含非 ASCII 的路径会被子 cmd.exe
-            // 按另一个代码页解释。
+            // 必须与子 cmd.exe 使用同一个系统 OEM 代码页；CP_OEMCP(1)
+            // 只是 Win32 别名，不能直接传给 Encoding.GetEncoding。
+            var codePage = (int)GetOEMCP();
+            if (codePage <= 0)
+            {
+                throw new InvalidOperationException("无法读取系统 OEM 代码页。");
+            }
+
             var encoding = Encoding.GetEncoding(
-                (int)CpOem,
+                codePage,
                 EncoderFallback.ExceptionFallback,
                 DecoderFallback.ExceptionFallback);
             return encoding.GetBytes(text);
@@ -731,18 +736,8 @@ internal static class ChildSessionTerminalRunner
         return new string(characters);
     }
 
-    // 必须显式指定 Unicode：默认 ANSI 封送会把托管字符串先转成 ANSI 字节，
-    // 而 WideCharToMultiByte 会把这些字节当成 UTF-16 再读一遍，生成的脚本是乱码。
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern int WideCharToMultiByte(
-        uint codePage,
-        uint flags,
-        string wideCharString,
-        int wideCharCount,
-        byte[]? multiByteString,
-        int multiByteCount,
-        IntPtr defaultChar,
-        IntPtr usedDefaultChar);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetOEMCP();
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int MultiByteToWideChar(

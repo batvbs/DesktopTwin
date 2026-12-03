@@ -2002,7 +2002,7 @@ public sealed class ChildSessionService : IDisposable
         out DrawingRectangle crop)
     {
         crop = default;
-        if (!ChildSessionNativeMethods.TryGetWindowRect(
+        if (!ChildSessionNativeMethods.TryGetWindowVisibleRect(
                 hwnd,
                 out var windowLeft,
                 out var windowTop,

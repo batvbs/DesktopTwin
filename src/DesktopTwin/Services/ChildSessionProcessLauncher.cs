@@ -1274,7 +1274,7 @@ public static class ChildSessionProcessLauncher
             dynamic task = taskObject;
             try
             {
-                task.Stop(null);
+                task.Stop(0);
             }
             catch (Exception exception)
             {
