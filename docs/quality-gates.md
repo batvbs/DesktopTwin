@@ -4,7 +4,7 @@
 
 ## 自动阻断的检查
 
-- `global.json` 固定 .NET SDK 11.0.100，禁止自动滚动；升级时一起更新 SDK、锁文件并验证发布。
+- `global.json` 固定 .NET SDK 的具体版本，禁止自动滚动；升级时验证锁定还原与发布。
 - 所有 SDK 项目启用 .NET 11 recommended 分析器、可空性与警告即错误。独立 Framework 代理由固定 SDK 的 Csc 任务引用系统 Framework 程序集编译，使用警告等级 4、警告即错误与确定性输出；不将其等同于主项目完整的分析器检查。
 - CA1502 的方法圈复杂度上限为 25，CA1505 的可维护性指数下限为 20。CA1506 的类型耦合上限为 95、方法为 35，配置集中在 `build/CodeMetricsConfig.txt`。指标不能证明设计良好。
 - 三个项目提交 NuGet 锁文件，CI 以 locked mode 还原并审计直接和传递依赖。普通还原就纳入单文件分析器，避免发布时额外引入未锁定的 ILLink 依赖。
@@ -15,7 +15,7 @@
 - 原生桌面、ActiveX 与可见进程夹具使用 `WindowsDesktopTestGroup` 定义的同一集合，隔离共享桌面和 WinForms 状态；保留原有断言与截止时间。纯会话状态、协议和设置测试仍按 xUnit 默认并行执行。[集合并行规则](https://xunit.net/docs/running-tests-in-parallel)
 - `build/coverage-policy.json` 对核心组件分别要求 90–95% 行覆盖率、80–90% 分支覆盖率。SessionConnection 与 DesktopSessionHost 要求 95% 行、90% 分支覆盖率。测试进程运行器另以真实隔离进程验证输出、退出、超时和进程树清理，不宣称已覆盖所有操作系统错误分支。上传的 Cobertura 保留全应用结果。
 - 保留 XAML 绑定、资源、常量唯一来源检查。图标改为真实枚举成员精确匹配，程序集不存在时失败。
-- Actions 固定提交 SHA，Dependabot 每周检查 NuGet 和 Actions 更新。两种单文件包都接受锁定还原与分析器检查。
+- Actions 固定提交 SHA，Dependabot 每天检查 NuGet、Actions 和 .NET SDK 更新。两种单文件包都接受锁定还原与分析器检查。
 
 ## 本次修正
 

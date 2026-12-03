@@ -27,6 +27,7 @@
 
 	<ItemGroup>
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+		<PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="11.0.0" PrivateAssets="all" />
 		<PackageReference Include="Microsoft.Xaml.Behaviors.Wpf" Version="1.1.161" />
 		<PackageReference Include="WPF-UI" Version="4.3.0" />
 	</ItemGroup>
@@ -44,7 +45,7 @@
 		<Compile Include="..\Shared\InputLease.cs" Link="Input\InputLease.cs" />
 	</ItemGroup>
 
-	<Target Name="PrepareSessionPrograms">
+	<Target Name="PrepareSessionPrograms" Condition="'$(DEPENDABOT)' == '' Or $([MSBuild]::IsOSPlatform('Windows'))">
 		<PropertyGroup>
 			<SessionFrameworkDirectory>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</SessionFrameworkDirectory>
 			<SessionFrameworkDirectory Condition="!Exists('$(SessionFrameworkDirectory)\mscorlib.dll')">$(WINDIR)\Microsoft.NET\Framework\v4.0.30319</SessionFrameworkDirectory>
@@ -71,6 +72,7 @@
 	</Target>
 
 	<Target Name="CompileSessionPrograms" BeforeTargets="PrepareForBuild" DependsOnTargets="PrepareSessionPrograms"
+	        Condition="'$(DEPENDABOT)' == '' Or $([MSBuild]::IsOSPlatform('Windows'))"
 	        Inputs="%(SessionProgram.Sources);%(SessionProgram.Icon);$(SessionProgramManifest);$(MSBuildProjectFullPath);$(RoslynTargetsPath)\bincore\csc.dll;@(SessionFrameworkReference)"
 	        Outputs="%(SessionProgram.BinaryPath)">
 		<MakeDir Directories="$(IntermediateOutputPath)" />

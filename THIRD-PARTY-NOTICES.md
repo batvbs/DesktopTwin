@@ -23,11 +23,13 @@
 
 ## 运行时依赖（NuGet）
 
-| 包 | 版本 | 许可证 | 用途 |
-| --- | --- | --- | --- |
-| [WPF-UI](https://github.com/lepoco/wpfui) | 4.2.0 | MIT | Fluent 风格窗口、标题栏、图标、通知条 |
-| [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) | 8.4.0 | MIT | `ObservableProperty` / `RelayCommand` 源生成器 |
-| [Microsoft.Xaml.Behaviors.Wpf](https://github.com/microsoft/XamlBehaviorsWpf) | 1.1.135 | MIT | XAML 行为（拖拽、宽高比、尺寸记忆） |
+当前版本见 [项目文件](src/DesktopTwin/DesktopTwin.csproj)和锁文件。
+
+| 包 | 许可证 | 用途 |
+| --- | --- | --- |
+| [WPF-UI](https://github.com/lepoco/wpfui) | MIT | Fluent 风格窗口、标题栏、图标、通知条 |
+| [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) | MIT | `ObservableProperty` / `RelayCommand` 源生成器 |
+| [Microsoft.Xaml.Behaviors.Wpf](https://github.com/microsoft/XamlBehaviorsWpf) | MIT | XAML 行为（拖拽、宽高比、尺寸记忆） |
 
 ## 系统组件
 

@@ -4,6 +4,23 @@
 
 本仓库延续 [batvbs/DesktopTwin](https://github.com/batvbs/DesktopTwin) 的实现；桌面分身代码最初来自 [BetterGI](https://github.com/babalae/better-genshin-impact)。许可证为 GPL-3.0，第三方说明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
+## 当前工具与依赖版本
+
+以下版本读取 `main` 分支的 [SDK 配置](global.json)、[程序项目](src/DesktopTwin/DesktopTwin.csproj)和[测试项目](tests/DesktopTwin.Tests/DesktopTwin.Tests.csproj)，依赖更新后自动刷新；徽章可能有短暂缓存。
+
+| 类型 | 工具或依赖 | 当前版本 |
+| --- | --- | --- |
+| 构建工具 | .NET SDK | ![.NET SDK 版本](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Fglobal.json&query=%24.sdk.version&label=version) |
+| 程序依赖 | CommunityToolkit.Mvvm | ![CommunityToolkit.Mvvm 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Fsrc%2FDesktopTwin%2FDesktopTwin.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27CommunityToolkit.Mvvm%27%5D%2F%40Version&label=version) |
+| 程序依赖 | Microsoft.Xaml.Behaviors.Wpf | ![Microsoft.Xaml.Behaviors.Wpf 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Fsrc%2FDesktopTwin%2FDesktopTwin.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27Microsoft.Xaml.Behaviors.Wpf%27%5D%2F%40Version&label=version) |
+| 程序依赖 | WPF-UI | ![WPF-UI 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Fsrc%2FDesktopTwin%2FDesktopTwin.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27WPF-UI%27%5D%2F%40Version&label=version) |
+| 构建依赖 | Microsoft.NET.ILLink.Tasks | ![Microsoft.NET.ILLink.Tasks 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Fsrc%2FDesktopTwin%2FDesktopTwin.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27Microsoft.NET.ILLink.Tasks%27%5D%2F%40Version&label=version) |
+| 测试依赖 | coverlet.collector | ![coverlet.collector 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Ftests%2FDesktopTwin.Tests%2FDesktopTwin.Tests.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27coverlet.collector%27%5D%2F%40Version&label=version) |
+| 测试依赖 | Microsoft.NET.Test.Sdk | ![Microsoft.NET.Test.Sdk 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Ftests%2FDesktopTwin.Tests%2FDesktopTwin.Tests.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27Microsoft.NET.Test.Sdk%27%5D%2F%40Version&label=version) |
+| 测试依赖 | NetArchTest.Rules | ![NetArchTest.Rules 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Ftests%2FDesktopTwin.Tests%2FDesktopTwin.Tests.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27NetArchTest.Rules%27%5D%2F%40Version&label=version) |
+| 测试依赖 | xunit | ![xunit 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Ftests%2FDesktopTwin.Tests%2FDesktopTwin.Tests.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27xunit%27%5D%2F%40Version&label=version) |
+| 测试依赖 | xunit.runner.visualstudio | ![xunit.runner.visualstudio 版本](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcrazysmile-PhD%2FDesktopTwin%2Fmain%2Ftests%2FDesktopTwin.Tests%2FDesktopTwin.Tests.csproj&query=%2F%2FPackageReference%5B%40Include%3D%27xunit.runner.visualstudio%27%5D%2F%40Version&label=version) |
+
 ## 工作方式
 
 程序调用 Windows Child Session API，并用系统的 RDP ActiveX 控件显示子会话。它有另一套桌面、窗口和应用进程，仍使用本机 CPU、GPU、内存与当前账户可访问的文件。它不提供虚拟机或沙盒隔离，也不保证软件能双开。
