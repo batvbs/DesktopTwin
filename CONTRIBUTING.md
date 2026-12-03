@@ -29,7 +29,7 @@ dotnet run --project tests/DesktopTwin.NativeSmoke/DesktopTwin.NativeSmoke.cspro
 
 `main` 要求通过 PR 合并、通过 `build` 与 `release-gate` 检查、保持分支与目标分支同步并解决审查对话；禁止强制推送和删除，管理员也遵守规则。不要求额外审批人数，仓库维护者可合并通过检查的 PR。
 
-Dependabot 每天检查 NuGet、GitHub Actions 和 .NET SDK，SDK 新版本不等待冷却期。安装 Renovate 后，它也会检查 NuGet 并沿项目引用关系更新受影响项目的锁文件；完成切换后可移除 Dependabot 的 NuGet 配置，避免重复 PR。依赖 PR（包括主版本更新）在上述分支保护条件满足后自动合并；失败的检查需要修复，不能绕过。自动合并要求仓库设置启用 auto-merge。单文件分析器 `Microsoft.NET.ILLink.Tasks` 显式锁定并由 NuGet 更新，以免 SDK 自动升级时其隐式版本造成锁定还原失败。Linux 上允许还原 Windows 目标框架；实际 Windows 构建始终编译和嵌入代理。
+Dependabot 每天检查 NuGet、GitHub Actions 和 .NET SDK，SDK 新版本不等待冷却期。更新程序依赖时，其还原过程会同步测试和原生冒烟项目的锁文件；普通建置不执行该步骤。依赖 PR（包括主版本更新）在上述分支保护条件满足后自动合并；失败的检查需要修复，不能绕过。自动合并要求仓库设置启用 auto-merge。单文件分析器 `Microsoft.NET.ILLink.Tasks` 显式锁定并由 NuGet 更新，以免 SDK 自动升级时其隐式版本造成锁定还原失败。Linux 上允许还原 Windows 目标框架；实际 Windows 构建始终编译和嵌入代理。
 
 每修复一项架构问题，在 `build/release-gates.json` 登记对应的必需测试；删除、跳过或缺少这些测试都会阻断打包和发行。规则不得通过新增豁免绕过；确需修改契约时在 PR 中说明行为变化与替代证据。
 

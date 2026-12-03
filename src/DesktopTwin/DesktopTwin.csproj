@@ -45,6 +45,12 @@
 		<Compile Include="..\Shared\InputLease.cs" Link="Input\InputLease.cs" />
 	</ItemGroup>
 
+	<!-- Dependabot may update this project's lock file without refreshing projects that reference it. -->
+	<Target Name="SyncDependabotLocks" AfterTargets="Restore"
+	        Condition="'$(DEPENDABOT)' != '' And '$(SkipDependabotLockSync)' != 'true'">
+		<Exec Command="dotnet restore &quot;$(MSBuildProjectDirectory)/../../tests/DesktopTwin.Tests/DesktopTwin.Tests.csproj&quot; --disable-build-servers -m:1 -p:SkipDependabotLockSync=true -p:RestoreLockedMode=false" />
+	</Target>
+
 	<Target Name="PrepareSessionPrograms" Condition="'$(DEPENDABOT)' == '' Or $([MSBuild]::IsOSPlatform('Windows'))">
 		<PropertyGroup>
 			<SessionFrameworkDirectory>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</SessionFrameworkDirectory>

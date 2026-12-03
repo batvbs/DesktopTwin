@@ -134,10 +134,8 @@ jobs:
       - name: 以锁定模式还原 Windows 目标框架
         run: dotnet restore DesktopTwin.sln --locked-mode
 
-      - name: 模拟依赖机器人重建项目引用链的锁文件
-        run: |
-          dotnet restore tests/DesktopTwin.Tests/DesktopTwin.Tests.csproj --force-evaluate
-          dotnet restore DesktopTwin.sln --locked-mode
+      - name: 验证 Dependabot 同步项目引用链的锁文件
+        run: bash build/test-dependabot-lock-sync.sh
 
   release-gate:
     if: ${{ always() }}

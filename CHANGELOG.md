@@ -5,7 +5,7 @@
 ## [Unreleased]
 
 - 主程序、测试与性能探针升级到 .NET 11，更新 NuGet 依赖及 GitHub Actions；框架依赖发行版改为 `NET11`，需要 .NET 11 Desktop Runtime。
-- Dependabot 每天检查 NuGet、GitHub Actions 与 .NET SDK；SDK 新版本不等待冷却期。增加 Renovate 配置，安装后可自动更新 NuGet 和受影响项目的锁文件。依赖 PR 在主分支保护要求的检查通过后自动合并。
+- Dependabot 每天检查 NuGet、GitHub Actions 与 .NET SDK；更新程序依赖时同步相关项目的锁文件。SDK 新版本不等待冷却期，依赖 PR 在主分支保护要求的检查通过后自动合并。
 - 前台未捕获时，在每次被动光标状态请求后用现有计时器提前复查一次回复；计时器略早于截止时间触发时按余量等待，减少光标隐藏后恢复鼠标捕获的等待。远端查询仍最多每 250ms 一次，后台和输入窗口缺失时不增加查询。
 
 ## [0.4.1] - 2026-11-29

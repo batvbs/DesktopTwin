@@ -8,6 +8,14 @@ updates:
       minor-and-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+  # Temporary: exercise a real update on an isolated branch, then remove.
+  - package-ecosystem: nuget
+    directory: /
+    target-branch: codex/dependabot-lock-check
+    schedule:
+      interval: daily
+    allow:
+      - dependency-name: CommunityToolkit.Mvvm
   - package-ecosystem: github-actions
     directory: /
     schedule:

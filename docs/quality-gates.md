@@ -15,7 +15,7 @@
 - 原生桌面、ActiveX 与可见进程夹具使用 `WindowsDesktopTestGroup` 定义的同一集合，隔离共享桌面和 WinForms 状态；保留原有断言与截止时间。纯会话状态、协议和设置测试仍按 xUnit 默认并行执行。[集合并行规则](https://xunit.net/docs/running-tests-in-parallel)
 - `build/coverage-policy.json` 对核心组件分别要求 90–95% 行覆盖率、80–90% 分支覆盖率。SessionConnection 与 DesktopSessionHost 要求 95% 行、90% 分支覆盖率。测试进程运行器另以真实隔离进程验证输出、退出、超时和进程树清理，不宣称已覆盖所有操作系统错误分支。上传的 Cobertura 保留全应用结果。
 - 保留 XAML 绑定、资源、常量唯一来源检查。图标改为真实枚举成员精确匹配，程序集不存在时失败。
-- Actions 固定提交 SHA，Dependabot 每天检查 NuGet、Actions 和 .NET SDK 更新。安装 Renovate 后，它也会更新 NuGet 及受影响的项目锁文件。两种单文件包都接受锁定还原与分析器检查。
+- Actions 固定提交 SHA，Dependabot 每天检查 NuGet、Actions 和 .NET SDK 更新。CI 模拟程序依赖更新，验证 Dependabot 同步下游锁文件后可锁定还原；两种单文件包都接受锁定还原与分析器检查。
 
 ## 本次修正
 
