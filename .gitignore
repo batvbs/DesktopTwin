@@ -21,6 +21,7 @@ coverage*.json
 coverage*.xml
 *.coverage
 *.coveragexml
+!build/coverage-policy.json
 
 ## 打包
 *.nupkg
