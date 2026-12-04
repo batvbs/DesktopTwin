@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DesktopTwin.Interop;
 using DesktopTwin.Models;
 using DesktopTwin.Services;
 
@@ -64,10 +65,216 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(17, tools.Count);
+        Assert.Equal(32, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_keyboard_hotkey");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_clipboard_write");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_start");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_set_resolution");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_tree");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_invoke");
+    }
+
+    [Fact]
+    public async Task 会话工具由主进程处理且不需要分身代理在线()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => null, host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_session_status","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_session_status", host.LastToolName);
+        Assert.Null(bridge.LastOperation);
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("connected", response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task 会话工具失败返回工具错误而不是协议错误()
+    {
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Failure("no_session", "当前没有可重连的分身会话。")
+        };
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => null, host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_session_reconnect","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("no_session", response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task rdp截图由主进程处理并返回图片内容()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Success(new JsonObject
+            {
+                ["data"] = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                ["mimeType"] = "image/png",
+                ["width"] = 1,
+                ["height"] = 1
+            })
+        };
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"rdp","scale":"native"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_screenshot", host.LastToolName);
+        Assert.Null(bridge.LastOperation);
+        Assert.Equal("image", response!["result"]!["content"]![0]!["type"]!.GetValue<string>());
+        Assert.False(response["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task auto截图在代理返回纯黑时回退rdp()
+    {
+        var black = CreateSolidPng(System.Drawing.Color.Black);
+        var red = CreateSolidPng(System.Drawing.Color.Red);
+        var bridge = new RecordingBridge
+        {
+            ResultOverride = JsonSerializer.SerializeToElement(new
+            {
+                data = black,
+                mimeType = "image/png",
+                width = 4,
+                height = 4
+            })
+        };
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Success(new JsonObject
+            {
+                ["data"] = red,
+                ["mimeType"] = "image/png",
+                ["width"] = 4,
+                ["height"] = 4
+            })
+        };
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"auto","scale":"native"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_screenshot", bridge.LastOperation);
+        Assert.Equal("desktop_screenshot", host.LastToolName);
+        Assert.Equal("image", response!["result"]!["content"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task auto视口截图纯黑时不回退rdp()
+    {
+        var black = CreateSolidPng(System.Drawing.Color.Black);
+        var bridge = new RecordingBridge
+        {
+            ResultOverride = JsonSerializer.SerializeToElement(new
+            {
+                data = black,
+                mimeType = "image/png",
+                width = 4,
+                height = 4
+            })
+        };
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"auto","scale":"viewport"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_screenshot", bridge.LastOperation);
+        Assert.Null(host.LastToolName);
+        Assert.Equal("image", response!["result"]!["content"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task 普通结束进程失败时不回退主进程()
+    {
+        var bridge = new RecordingBridge { FailureCode = "access_denied" };
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_kill_process","arguments":{"processId":1234}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_kill_process", bridge.LastOperation);
+        Assert.Null(host.LastToolName);
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    private static string CreateSolidPng(System.Drawing.Color color)
+    {
+        using var bitmap = new System.Drawing.Bitmap(4, 4);
+        using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+        {
+            graphics.Clear(color);
+        }
+
+        using var stream = new MemoryStream();
+        bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+        return Convert.ToBase64String(stream.ToArray());
+    }
+
+    [Fact]
+    public async Task 提权启动和结束时走主进程()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        var launch = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_launch_process","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","elevated":true}}}
+            """), CancellationToken.None);
+        Assert.Equal("desktop_launch_process", host.LastToolName);
+        Assert.Null(bridge.LastOperation);
+
+        host.Result = McpHostResult.Success(new JsonObject { ["terminated"] = true });
+        var kill = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_kill_process","arguments":{"processId":1234,"elevated":true}}}
+            """), CancellationToken.None);
+        Assert.Equal("desktop_kill_process", host.LastToolName);
+        Assert.False(launch!["result"]!["isError"]!.GetValue<bool>());
+        Assert.False(kill!["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task 普通启动仍走分身代理()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+
+        await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_launch_process","arguments":{"target":"C:\\Windows\\System32\\notepad.exe"}}}
+            """), CancellationToken.None);
+
+        Assert.Equal("desktop_launch_process", bridge.LastOperation);
+        Assert.Null(host.LastToolName);
+    }
+
+    [Fact]
+    public async Task 会话分辨率参数在分发前校验边界()
+    {
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => null, host);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_session_set_resolution","arguments":{"width":100,"height":1080}}}
+            """), CancellationToken.None);
+
+        Assert.Equal(-32602, response!["error"]!["code"]!.GetValue<int>());
+        Assert.Null(host.LastToolName);
     }
 
     [Fact]
@@ -380,6 +587,34 @@ public sealed class McpProtocolHandlerTests
         return new McpProtocolHandler(new RecordingBridge(), () => null);
     }
 
+    private sealed class RecordingHostController : IMcpHostController
+    {
+        public string? LastToolName { get; private set; }
+
+        public JsonObject LastArguments { get; private set; } = new();
+
+        public McpHostResult Result { get; set; } = McpHostResult.Success(new JsonObject
+        {
+            ["connected"] = true,
+            ["sessionId"] = 3
+        });
+
+        public bool Handles(string toolName) =>
+            toolName.StartsWith("desktop_session_", StringComparison.Ordinal)
+            || McpHostController.ScreenshotTools.Contains(toolName)
+            || McpHostController.ElevatableTools.Contains(toolName);
+
+        public Task<McpHostResult> ExecuteAsync(
+            string toolName,
+            JsonObject arguments,
+            CancellationToken cancellationToken)
+        {
+            LastToolName = toolName;
+            LastArguments = (JsonObject)arguments.DeepClone();
+            return Task.FromResult(Result);
+        }
+    }
+
     private sealed class RecordingBridge : IMcpAgentBridge
     {
         public string? LastPipeName { get; private set; }
@@ -387,6 +622,10 @@ public sealed class McpProtocolHandlerTests
         public string? LastOperation { get; private set; }
 
         public JsonElement LastArguments { get; private set; }
+
+        public string? FailureCode { get; set; }
+
+        public JsonElement? ResultOverride { get; set; }
 
         public Task<McpAgentResult> ExecuteAsync(
             string pipeName,
@@ -397,9 +636,99 @@ public sealed class McpProtocolHandlerTests
             LastPipeName = pipeName;
             LastOperation = operation;
             LastArguments = arguments.Clone();
-            return Task.FromResult(McpAgentResult.Success(
-                JsonSerializer.SerializeToElement(new { ok = true })));
+            if (ResultOverride is { } result)
+            {
+                return Task.FromResult(McpAgentResult.Success(result));
+            }
+
+            return Task.FromResult(FailureCode is { } code
+                ? McpAgentResult.Failure(code, "代理路径失败。")
+                : McpAgentResult.Success(JsonSerializer.SerializeToElement(new { ok = true })));
         }
+    }
+}
+
+public sealed class RdpKeyDataTests
+{
+    [Fact]
+    public void RDP按键数据按WM键消息布局()
+    {
+        Assert.Equal(
+            0x001E0001,
+            RdpActiveXHost.CreateRdpKeyData(0x1E, extended: false, isKeyUp: false));
+        Assert.Equal(
+            unchecked((int)0xC01E0001),
+            RdpActiveXHost.CreateRdpKeyData(0x1E, extended: false, isKeyUp: true));
+        Assert.Equal(
+            0x014B0001,
+            RdpActiveXHost.CreateRdpKeyData(0x4B, extended: true, isKeyUp: false));
+    }
+}
+
+public sealed class McpTokenStoreTests
+{
+    [Fact]
+    public void 旧设置中的令牌可被读取用于迁移()
+    {
+        var token = McpSecretStore.CreateBase64Url(32);
+        var path = Path.Combine(Path.GetTempPath(), "desktop-twin-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(
+            path,
+            "{\"Mcp\":{\"Enabled\":true,\"AccessToken\":\"" + token + "\"}}");
+        try
+        {
+            Assert.Equal(token, McpTokenStore.TryReadLegacyToken(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void 旧设置Mcp为null时不视为存在令牌()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "desktop-twin-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, "{\"Mcp\":null}");
+        try
+        {
+            Assert.Null(McpTokenStore.TryReadLegacyToken(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void 旧设置JSON损坏时抛出让迁移保护保持开启()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "desktop-twin-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, "{");
+        try
+        {
+            // 读取失败不能伪装成「没有旧令牌」，否则下一次写设置会丢掉
+            // 用户现有的 MCP 凭据。
+            Assert.ThrowsAny<JsonException>(
+                () => McpTokenStore.TryReadLegacyToken(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void 设置序列化不再包含访问令牌()
+    {
+        var settings = new AppSettings();
+        settings.Mcp.AccessToken = McpSecretStore.CreateBase64Url(32);
+        var json = JsonSerializer.Serialize(settings);
+        Assert.DoesNotContain("AccessToken", json);
     }
 }
 

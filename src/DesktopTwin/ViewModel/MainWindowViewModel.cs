@@ -49,6 +49,8 @@ public partial class MainWindowViewModel : ObservableObject
     private int _sessionAgentOnlineSessionId = -1;
     private GlobalHotkeyService? _globalHotkey;
     private McpLoopbackServer? _mcpServer;
+    private string _mcpAccessToken = string.Empty;
+    private bool _mcpTokenRotationNoticeShown;
     private Window? _hotkeyWindow;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
@@ -206,16 +208,36 @@ public partial class MainWindowViewModel : ObservableObject
         _hasAutoLoginPassword = childSessionService.AutoLogin?.HasStoredPassword == true;
         _mcpEnabled = settings.Current.Mcp.Enabled;
 
-        // 只在用户主动开启时新生成机密；关闭状态下保留已有配置，供下次开启继续使用。
-        if (_mcpEnabled && McpSecretStore.Ensure(settings.Current.Mcp))
+        // 管道名/端口仍保存在设置里；访问令牌改放管理员 ACL 保护的独立文件。
+        if (McpSecretStore.Ensure(settings.Current.Mcp))
         {
             settings.SaveSoon();
+        }
+
+        if (_mcpEnabled)
+        {
+            try
+            {
+                _mcpAccessToken = McpTokenStore.Ensure(
+                    settings.SettingsPath,
+                    createIfMissing: true);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("加载 MCP 令牌失败，MCP 将无法启动。", exception);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(_mcpAccessToken))
+        {
+            settings.Current.Mcp.AccessToken = _mcpAccessToken;
         }
 
         // 分身内的热键代理：Console 侧的热键在焦点进分身画面后会失效，
         // 必须由分身会话里的这个代理接住，再回头通知主端执行切换。
         _sessionAgent = new SessionAgentService(Dispatcher.CurrentDispatcher);
         _sessionAgent.SwitchRequested += OnSessionAgentSwitchRequested;
+        _sessionAgent.ElevationFallback += OnSessionAgentElevationFallback;
 
         // 切换后串流端被自动恢复成功时告诉用户一声，免得用户以为得手动重连。
         _uuViewSwitchService.StreamerRecovered += OnStreamerRecovered;
@@ -271,6 +293,7 @@ public partial class MainWindowViewModel : ObservableObject
             Interval = TimeSpan.FromSeconds(5)
         };
         _notificationTimer.Tick += OnNotificationTimerTick;
+        _ = NotifyIfMcpTokenRotated();
 
         _childSessionService.StateChanged += OnChildSessionStateChanged;
         _childSessionService.ConnectionFailed += OnChildSessionConnectionFailed;
@@ -409,8 +432,24 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
     /// </summary>
-    public async Task LogoffAndHideAsync()
+    public Task LogoffAndHideAsync() =>
+        LogoffAndHideCoreAsync(showErrors: true, CancellationToken.None);
+
+    /// <summary>
+    /// MCP 调用入口：注销流程与界面按钮一致，但失败只写日志，不弹提示。
+    /// </summary>
+    internal Task LogoffFromMcpAsync(CancellationToken cancellationToken) =>
+        InvokeOnUiAsync(
+            async () =>
+            {
+                await LogoffAndHideCoreAsync(showErrors: false, cancellationToken);
+                return true;
+            },
+            cancellationToken);
+
+    private async Task LogoffAndHideCoreAsync(bool showErrors, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (IsSessionClosing)
         {
             return;
@@ -423,6 +462,7 @@ public partial class MainWindowViewModel : ObservableObject
         {
             // 先让「正在关闭」状态完成渲染，再执行可能耗时的注销操作。
             await Dispatcher.Yield(DispatcherPriority.Render);
+            cancellationToken.ThrowIfCancellationRequested();
             await _childSessionService.LogoffAndHideAsync();
 
             // 注销分身会触发 UU 服务重启串流端：视角在主机时这次重启会进入僵尸态
@@ -442,9 +482,28 @@ public partial class MainWindowViewModel : ObservableObject
                 }
             }
         }
+        catch (OperationCanceledException)
+        {
+            AppLog.Info("注销分身已取消。");
+            if (!showErrors)
+            {
+                // MCP 调用方必须知道注销未完成，不能返回成功。
+                throw;
+            }
+        }
         catch (Exception exception)
         {
-            ShowError(exception);
+            if (showErrors)
+            {
+                ShowError(exception);
+            }
+            else
+            {
+                AppLog.Warn("MCP 注销分身失败。", exception);
+                // 让 McpHostController 得到真实失败，而不是把仍在运行的会话
+                // 报告为注销成功。界面路径仍只显示错误，不向外抛。
+                throw;
+            }
         }
         finally
         {
@@ -648,9 +707,24 @@ public partial class MainWindowViewModel : ObservableObject
     /// <see cref="OnChildSessionConnectionFailed"/> 自动弹出。
     /// </summary>
     [RelayCommand]
-    private async Task StartAsync()
+    private Task StartAsync() =>
+        StartSessionCoreAsync(CancellationToken.None, showErrors: true, disclose: true);
+
+    /// <summary>
+    /// MCP 调用入口：走与「启动并连接」完全相同的流程，但错误只写日志。
+    /// 调用方可能在 HTTP 线程上，这里先切回 UI 线程再执行。
+    /// </summary>
+    internal Task<bool> StartFromMcpAsync(CancellationToken cancellationToken) =>
+        InvokeOnUiAsync(
+            () => StartSessionCoreAsync(cancellationToken, showErrors: false, disclose: false),
+            cancellationToken);
+
+    private async Task<bool> StartSessionCoreAsync(
+        CancellationToken cancellationToken,
+        bool showErrors,
+        bool disclose)
     {
-        using var operation = _childSessionService.BeginSessionOperation();
+        using var operation = _childSessionService.BeginSessionOperation(cancellationToken);
 
         // 上次异常退出可能留下尚未恢复的启动项。恢复失败只记录日志，
         // 不阻止用户启动；恢复流程会在后续连接/退出时继续尝试。
@@ -684,30 +758,79 @@ public partial class MainWindowViewModel : ObservableObject
         {
             // 注销/取消不是错误：安静结束本次启动，不再弹失败提示。
             AppLog.Info("连接前准备已取消，跳过本次启动。");
-            return;
+            return false;
         }
 
         _startRequested = true;
         IsConnectionPromptVisible = false;
         try
         {
-            DiscloseSystemChangeOnce();
+            if (disclose)
+            {
+                DiscloseSystemChangeOnce();
+            }
+            else
+            {
+                AcceptSystemChangeNoticeSilently();
+            }
+
             operation.Token.ThrowIfCancellationRequested();
-            await _childSessionService.StartAsync(operation.Token, background: false);
+            return await _childSessionService.StartAsync(operation.Token, background: false);
         }
         catch (OperationCanceledException)
         {
             // 注销或退出取消整次启动，不再显示成连接故障。
+            return false;
         }
         catch (Exception exception)
         {
-            ShowError(exception);
+            if (showErrors)
+            {
+                ShowError(exception);
+            }
+            else
+            {
+                AppLog.Warn("MCP 启动分身失败。", exception);
+            }
+
+            return false;
         }
         finally
         {
             _startRequested = false;
             UpdateConnectionStatus();
         }
+    }
+
+    /// <summary>
+    /// MCP 无人值守启动时不能弹首启提示，也不能替用户确认已经看到提示；
+    /// 保留未告知状态，让后续从界面启动时仍会显示系统级改动说明。
+    /// </summary>
+    private void AcceptSystemChangeNoticeSilently()
+    {
+        if (!_settings.Current.ChildSessionNoticeAccepted)
+        {
+            AppLog.Info("MCP 首次启动：保留系统级设置告知，等待用户从界面启动时显示。");
+        }
+    }
+
+    /// <summary>
+    /// 把异步操作切到 UI 线程执行；已经在 UI 线程时直接运行。
+    /// </summary>
+    private static Task<T> InvokeOnUiAsync<T>(
+        Func<Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            return action();
+        }
+
+        return dispatcher
+            .InvokeAsync(action, DispatcherPriority.Normal, cancellationToken)
+            .Task
+            .Unwrap();
     }
 
     /// <summary>
@@ -913,6 +1036,7 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
+        _mcpTokenRotationNoticeShown = false;
         if (!_mcpEnablementCoordinator.Enable(
                 Locale.Get("Notify.McpFailed.Title"),
                 "MCP 已启动，但分身控制通道安装失败。"))
@@ -920,11 +1044,17 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        ShowNotification(
-            Locale.Get("Notify.McpEnabled.Title"),
-            Locale.Format("Notify.McpEnabled.Message", _mcpServer?.Port ?? _settings.Current.Mcp.Port),
-            InfoBarSeverity.Success,
-            TimeSpan.FromSeconds(7));
+        // 令牌轮换警告优先展示；否则紧随其后的成功通知会把它覆盖。
+        if (!_mcpTokenRotationNoticeShown)
+        {
+            ShowNotification(
+                Locale.Get("Notify.McpEnabled.Title"),
+                Locale.Format(
+                    "Notify.McpEnabled.Message",
+                    _mcpServer?.Port ?? _settings.Current.Mcp.Port),
+                InfoBarSeverity.Success,
+                TimeSpan.FromSeconds(7));
+        }
     }
 
     /// <summary>
@@ -950,7 +1080,7 @@ public partial class MainWindowViewModel : ObservableObject
                         ["url"] = _mcpServer.Endpoint,
                         ["headers"] = new Dictionary<string, string>
                         {
-                            ["Authorization"] = "Bearer " + _settings.Current.Mcp.AccessToken
+                            ["Authorization"] = "Bearer " + _mcpAccessToken
                         }
                     }
                 }
@@ -1043,6 +1173,7 @@ public partial class MainWindowViewModel : ObservableObject
         _globalHotkey?.Dispose();
         _globalHotkey = null;
         _sessionAgent.SwitchRequested -= OnSessionAgentSwitchRequested;
+        _sessionAgent.ElevationFallback -= OnSessionAgentElevationFallback;
         _sessionAgent.Dispose();
         _uuViewSwitchService.StreamerRecovered -= OnStreamerRecovered;
         _uuViewLockService.MonitoringFailed -= OnUuViewLockMonitoringFailed;
@@ -1759,6 +1890,26 @@ public partial class MainWindowViewModel : ObservableObject
                 _settings.SaveSoon();
             }
 
+            var previousAccessToken = _mcpAccessToken;
+            _mcpAccessToken = McpTokenStore.Ensure(
+                _settings.SettingsPath,
+                createIfMissing: true);
+            settings.AccessToken = _mcpAccessToken;
+            _mcpTokenRotationNoticeShown = NotifyIfMcpTokenRotated();
+
+            // 令牌因安全修复轮换时，已运行的监听器仍持有旧令牌；
+            // 必须重建监听器，否则新配置和实际服务不一致。
+            if (!string.IsNullOrEmpty(previousAccessToken)
+                && !string.Equals(
+                    previousAccessToken,
+                    _mcpAccessToken,
+                    StringComparison.Ordinal)
+                && _mcpServer is not null)
+            {
+                _mcpServer.Dispose();
+                _mcpServer = null;
+            }
+
             // 上次停止失败会留下一个已经取消接收循环的实例：复用它只会让界面
             // 显示已启用，但实际没有新的监听。先彻底停掉旧实例，再重新创建。
             if (_mcpServer is { IsListening: false } stale)
@@ -1772,10 +1923,18 @@ public partial class MainWindowViewModel : ObservableObject
 
             if (_mcpServer is null)
             {
+                // 会话管理工具在主进程执行；启动/注销复用本 ViewModel 的完整流程，
+                // 与界面按钮保持一致。
+                var hostController = new McpHostController(
+                    _childSessionService,
+                    StartFromMcpAsync,
+                    LogoffFromMcpAsync,
+                    Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
                 _mcpServer = new McpLoopbackServer(
-                    settings.AccessToken,
+                    _mcpAccessToken,
                     settings.Port,
-                    () => _settings.Current.Mcp.PipeName);
+                    () => _settings.Current.Mcp.PipeName,
+                    hostController: hostController);
                 _mcpServer.Start();
             }
 
@@ -1835,7 +1994,7 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// MCP 启动时先切到观看模式，避免启动瞬间本机键鼠与 MCP 抢输入；
     /// 启动完成后允许在观看/控制模式之间运行时切换，MCP 服务不重启。
-    /// 失败时由 MCP 启动流程关闭服务。
+    /// 观看模式无法确认时只记录日志，不阻止 MCP 启动。
     /// </summary>
     private void EnsureMcpWatchMode()
     {
@@ -1853,18 +2012,43 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (!_childSessionService.WatchModeEnabled)
         {
-            _childSessionService.SetWatchModeEnabled(true);
+            try
+            {
+                _childSessionService.SetWatchModeEnabled(true);
+            }
+            catch (Exception exception)
+            {
+                // 观看模式是隔离增强，不是 MCP 的硬前置条件；失败只记录。
+                AppLog.Warn("MCP 无法启用观看模式，继续启动：" + exception.Message, exception);
+            }
         }
 
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         if (!IsWatchModeEnabled)
         {
-            throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
+            AppLog.Warn("MCP 将在控制模式下启动：观看模式未能确认。");
+            return;
         }
 
-        // 设置里的布尔值可能是上次留下的，必须对当前 RDP 输入窗口重新读回。
-        _childSessionService.VerifyWatchModeIsolation();
-        AppLog.Info("MCP 已开启，观看模式已自动启用并验证主桌面输入隔离。");
+        // 设置里的布尔值可能是上次留下的，必须对当前 RDP 输入窗口重新读回；
+        // 读回失败也只记录，不关闭 MCP。
+        try
+        {
+            _childSessionService.VerifyWatchModeIsolation();
+            if (_childSessionService.WatchModeVerified)
+            {
+                AppLog.Info("MCP 已开启，观看模式已自动启用并验证主桌面输入隔离。");
+            }
+            else
+            {
+                // 尚未连接时只记录了期望状态，不能宣称已经验证。
+                AppLog.Info("MCP 已开启，观看模式已记录；当前尚未连接，登录后再验证输入隔离。");
+            }
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("MCP 观看模式隔离未能确认，继续启动：" + exception.Message, exception);
+        }
     }
 
     private void StopMcpService()
@@ -1945,6 +2129,24 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         _ = TriggerUuViewSwitchAsync();
+    }
+
+    private void OnSessionAgentElevationFallback(object? sender, string reason)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            _ = dispatcher.BeginInvoke(
+                DispatcherPriority.Normal,
+                new Action(() => OnSessionAgentElevationFallback(sender, reason)));
+            return;
+        }
+
+        ShowNotification(
+            Locale.Get("Notify.AgentLimited.Title"),
+            Locale.Format("Notify.AgentLimited.Message", reason),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
     }
 
     private void OnUuHotkeyPressed(object? sender, EventArgs e)
@@ -2537,15 +2739,8 @@ public partial class MainWindowViewModel : ObservableObject
                 var isolationMessage = string.IsNullOrWhiteSpace(e.Message)
                     ? "输入或启动项隔离失败。"
                     : e.Message;
-                AppLog.Error("输入或启动项隔离失败，开始关闭 MCP 并注销子会话：" + isolationMessage);
-
-                // 不按 McpEnabled 门控：开关可能已被写成 false，但 listener 引用或监听
-                // 仍因上一次 stop 失败而残留。统一路径会尽力 stop 两次，并无条件
-                // 持久化 false、关闭 UI、刷新状态，且只发一条含端口残留告警的通知。
-                _mcpEnablementCoordinator.DisableForIsolationFailure(
-                    Locale.Get("Notify.IsolationFailed.Title"),
-                    isolationMessage,
-                    notifyUser: true);
+                // 隔离失败不再关闭 MCP；保持监听和开关状态，只记录日志。
+                AppLog.Warn("输入或启动项隔离失败，MCP 保持运行：" + isolationMessage);
             }));
     }
 
@@ -2647,6 +2842,21 @@ public partial class MainWindowViewModel : ObservableObject
                 : Locale.Get("Notify.SoundOn.Message"),
                     InfoBarSeverity.Success);
             }));
+    }
+
+    private bool NotifyIfMcpTokenRotated()
+    {
+        if (!McpTokenStore.ConsumeTokenRotation())
+        {
+            return false;
+        }
+
+        ShowNotification(
+            Locale.Get("Notify.McpTokenRotated.Title"),
+            Locale.Get("Notify.McpTokenRotated.Message"),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(12));
+        return true;
     }
 
     private void ShowNotification(

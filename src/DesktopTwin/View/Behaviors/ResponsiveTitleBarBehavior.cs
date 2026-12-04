@@ -118,7 +118,10 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
 
         CacheElementWidths();
         _window.SizeChanged += OnWindowSizeChanged;
+        _window.ContentRendered += OnWindowContentRendered;
         _window.Closed += OnWindowClosed;
+        _titleBar.SizeChanged += OnTitleBarSizeChanged;
+        AssociatedObject.SizeChanged += OnAssociatedObjectSizeChanged;
         ScheduleUpdate();
     }
 
@@ -127,9 +130,16 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
         if (_window is not null)
         {
             _window.SizeChanged -= OnWindowSizeChanged;
+            _window.ContentRendered -= OnWindowContentRendered;
             _window.Closed -= OnWindowClosed;
         }
 
+        if (_titleBar is not null)
+        {
+            _titleBar.SizeChanged -= OnTitleBarSizeChanged;
+        }
+
+        AssociatedObject.SizeChanged -= OnAssociatedObjectSizeChanged;
         _window = null;
         _titleBar = null;
         _rightReservedWidth = null;
@@ -139,6 +149,26 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
     }
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ScheduleUpdate();
+    }
+
+    private void OnWindowContentRendered(object? sender, EventArgs e)
+    {
+        // 首次渲染完成前 TitleBar 模板可能还没测量完；如果只在 Loaded 时算一次，
+        // 窄屏首次打开会保留错误的展开状态，直到用户手动拖拽窗口触发 SizeChanged。
+        // 同时清掉预布局阶段可能测到的错误“历史最大值”，按真实布局重算一次。
+        _rightReservedWidth = null;
+        _headerRight = null;
+        ScheduleUpdate();
+    }
+
+    private void OnTitleBarSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ScheduleUpdate();
+    }
+
+    private void OnAssociatedObjectSizeChanged(object sender, SizeChangedEventArgs e)
     {
         ScheduleUpdate();
     }
@@ -193,7 +223,7 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
             return;
         }
 
-        CacheMissingElementWidths();
+        RefreshElementWidths();
         var availableWidth = CalculateAvailableWidth();
         // 需求按「每个按钮都可能显示」算，包括此刻因状态而隐藏的：
         // 例如「更多」下拉在启动按钮可见时是收起的，但一折叠启动按钮它就会露出来。
@@ -271,19 +301,21 @@ public sealed class ResponsiveTitleBarBehavior : Behavior<Panel>
         return total;
     }
 
-    private void CacheMissingElementWidths()
+    private void RefreshElementWidths()
     {
         foreach (var element in AssociatedObject.Children.OfType<FrameworkElement>())
         {
-            if (_elementWidths.ContainsKey(element))
-            {
-                continue;
-            }
-
             var width = double.IsNaN(element.Width)
                 ? element.DesiredSize.Width
                 : element.Width;
-            _elementWidths[element] = Math.Max(0, width + element.Margin.Left + element.Margin.Right);
+            var measured = Math.Max(0, width + element.Margin.Left + element.Margin.Right);
+
+            // 保留历史最大值：折叠/展开会改变 ActualWidth，不能因为某次折叠后
+            // 变小就把所需宽度算少，否则下一次布局又会把系统按钮顶出可视区。
+            if (!_elementWidths.TryGetValue(element, out var cached) || measured > cached)
+            {
+                _elementWidths[element] = measured;
+            }
         }
     }
 

@@ -10,6 +10,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using DesktopTwin.Interop;
 using DesktopTwin.Models;
@@ -75,6 +77,11 @@ public sealed class ChildSessionService : IDisposable
     private readonly AutoLoginService? _autoLogin;
     private readonly DispatcherTimer _statusTimer;
     private readonly SemaphoreSlim _launchSemaphore = new(1, 1);
+    /// <summary>
+    /// RDP 截图会临时改写窗口尺寸/可见性；Dispatcher 只保证线程亲和，
+    /// 不保证跨 await 的独占，必须用独立闸门串行化。
+    /// </summary>
+    private readonly SemaphoreSlim _rdpScreenshotGate = new(1, 1);
 
     private readonly SessionOperations _operations = new();
     private readonly CancellationTokenSource _disposeCancellationTokenSource = new();
@@ -141,6 +148,7 @@ public sealed class ChildSessionService : IDisposable
     private int _settingsReconnectGeneration;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
+    private bool _watchModeVerified;
     private bool _statusTickInProgress;
     private bool _disposed;
     private string? _lastOperationMessage;
@@ -333,6 +341,15 @@ public sealed class ChildSessionService : IDisposable
     /// 是否处于观看模式。
     /// </summary>
     public bool WatchModeEnabled => _settings.Current.Session.WatchMode;
+
+    /// <summary>
+    /// 观看模式是否已经对当前连接实际生效。设置里的布尔值不等于已验证的
+    /// 输入阻断状态，状态查询应使用这个值。
+    /// </summary>
+    public bool WatchModeVerified =>
+        WatchModeEnabled
+        && _watchModeVerified
+        && _desktopWindow?.RdpHost.ConnectedState == 1;
 
     /// <summary>
     /// 当前已连接的会话是否按 MCP 要求关闭了 RDP 剪贴板重定向。
@@ -571,7 +588,7 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 已连接控制但本轮 Explorer/输入隔离验证可能仍在进行时，等待验证结果，
+    /// 已连接控制但本轮登录完成事件可能仍在处理时，等待会话建立结果，
     /// 不能把 ConnectedState==1 直接当成启动成功。
     /// </summary>
     private async Task<bool> WaitForEstablishedSessionAsync(CancellationToken cancellationToken)
@@ -610,6 +627,7 @@ public sealed class ChildSessionService : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         _connectionAttemptGeneration++;
         _controlRecreatedForAttempt = false;
+        RdpWgcCapture.ResetAll();
         RefreshState();
         if (ConnectedState == 1)
         {
@@ -1050,7 +1068,7 @@ public sealed class ChildSessionService : IDisposable
         if (window.RdpHost.ConnectedState != 1 || !sessionUsable)
         {
             // 这次要重新建立连接：旧会话的「登录验证完成」标记失效，
-            // 必须等本轮 Explorer/输入隔离验证通过后才能返回成功。
+            // 必须等本轮登录完成事件处理完才能返回成功。
             Volatile.Write(ref _sessionEstablished, 0);
             if (!ChildSessionNativeMethods.TryQueryChildSessionId(out var sessionId))
             {
@@ -1378,6 +1396,10 @@ public sealed class ChildSessionService : IDisposable
             _settings.Current.Session,
             _settings.SaveSoon,
             RefreshState);
+
+        // 连接存在时上面的调用只有在实际施加成功后才返回；
+        // 未连接时只记录期望状态，不能视为已验证。
+        _watchModeVerified = enabled && connection?.IsConnected == true;
     }
 
     /// <summary>
@@ -1405,7 +1427,7 @@ public sealed class ChildSessionService : IDisposable
         else if (enabled)
         {
             // 尚未创建 RDP 控件时只记录期望状态；真正登录后 OnRdpLoginCompleted
-            // 会重新施加并验证，未验证通过就终止本次连接。
+            // 会重新施加并记录验证结果。
             result = RdpInputWindowApplyResult.WindowMissing;
         }
 
@@ -1457,19 +1479,23 @@ public sealed class ChildSessionService : IDisposable
         {
             // 未连接时不存在可接收本机输入的 RDP 输入窗口；登录完成回调会再次
             // 施加并验证，失败时直接断开，因此这里不能把“尚未连接”当成失败。
+            _watchModeVerified = false;
             return;
         }
 
         if (host.SetInputBlocked(true) != RdpInputWindowApplyResult.Applied)
         {
+            _watchModeVerified = false;
             throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
         }
+
+        _watchModeVerified = true;
     }
 
     /// <summary>
     /// 切换分身桌面分辨率。需要重连 RDP 才生效。
     /// </summary>
-    public void SetDesktopSize(int width, int height)
+    public bool SetDesktopSize(int width, int height)
     {
         ThrowIfDisposed();
         if (!SessionSettings.IsValidDesktopSize(width, height))
@@ -1495,16 +1521,510 @@ public sealed class ChildSessionService : IDisposable
         if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
         {
             RefreshState(Locale.Format("Svc.Status.ResolutionSetNext", width, height));
-            return;
+            return false;
         }
 
         // 走和音频/快捷键同一套「带重试的设置重连」：单独直连一次失败就直接判死，
         // 还会把诊断面板弹到用户脸上——而实际只是重连的时机太早，重试一次就好。
-        ReconnectForRdpSettingChange(
+        return ReconnectForRdpSettingChange(
             window,
             RdpSettingChange.Resolution,
             Locale.Format("Svc.Status.ResolutionApplied", width, height));
     }
+
+    /// <summary>
+    /// 通过 Windows.Graphics.Capture 捕获 RDP 控件画面。
+    ///
+    /// WGC 只能捕获顶层窗口，因此这里捕获主窗口并裁剪 RDP 控件区域。
+    /// <paramref name="native"/> 为 true 时会临时把窗口调整到分身分辨率，
+    /// 让控件以 1:1 渲染；窗口大于屏幕时 WGC 仍能拿到完整表面。
+    /// </summary>
+    internal async Task<RdpScreenshotOutcome> CaptureRdpScreenshotAsync(
+        int? left,
+        int? top,
+        int? width,
+        int? height,
+        bool native,
+        CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        await _rdpScreenshotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_dispatcher.CheckAccess())
+            {
+                return await _dispatcher
+                    .InvokeAsync(
+                        () => CaptureRdpScreenshotCoreAsync(
+                            left,
+                            top,
+                            width,
+                            height,
+                            native,
+                            cancellationToken),
+                        DispatcherPriority.Normal,
+                        cancellationToken)
+                    .Task
+                    .Unwrap()
+                    .ConfigureAwait(false);
+            }
+
+            return await CaptureRdpScreenshotCoreAsync(
+                left,
+                top,
+                width,
+                height,
+                native,
+                cancellationToken).ConfigureAwait(true);
+        }
+        finally
+        {
+            _rdpScreenshotGate.Release();
+        }
+    }
+
+    private async Task<RdpScreenshotOutcome> CaptureRdpScreenshotCoreAsync(
+        int? left,
+        int? top,
+        int? width,
+        int? height,
+        bool native,
+        CancellationToken cancellationToken)
+    {
+        var window = _desktopWindow;
+        if (window is null || window.RdpHost.ConnectedState != 1)
+        {
+            return ScreenshotFailure("分身桌面尚未连接。");
+        }
+
+        var host = window.RdpHost;
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero)
+        {
+            return ScreenshotFailure("主窗口句柄不可用。");
+        }
+
+        var desktopSize = DesktopSize;
+        var regionLeft = left ?? 0;
+        var regionTop = top ?? 0;
+        var regionWidth = width ?? desktopSize.Width;
+        var regionHeight = height ?? desktopSize.Height;
+        if (regionLeft < 0
+            || regionTop < 0
+            || regionWidth <= 0
+            || regionHeight <= 0
+            || (long)regionLeft + regionWidth > desktopSize.Width
+            || (long)regionTop + regionHeight > desktopSize.Height)
+        {
+            return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
+        }
+
+        var savedState = window.WindowState;
+        var savedLeft = window.Left;
+        var savedTop = window.Top;
+        var savedWidth = window.Width;
+        var savedHeight = window.Height;
+        var savedMaxWidth = window.MaxWidth;
+        var savedMaxHeight = window.MaxHeight;
+        ChildSessionNativeMethods.TryGetWindowRect(
+            hwnd,
+            out var savedWindowLeft,
+            out var savedWindowTop,
+            out var savedWindowWidth,
+            out var savedWindowHeight);
+
+        var wasMinimized = savedState == WindowState.Minimized
+                           || ChildSessionNativeMethods.IsMinimized(hwnd);
+        // 以 Win32 可见性为准：WPF 的 IsVisible 在外部 ShowWindow 后
+        // 可能仍为 false，但 HWND 已经可见且可以被 WGC 捕获。
+        var wasHidden = !ChildSessionNativeMethods.IsVisibleWindow(hwnd);
+        var hasCaptureSession = RdpWgcCapture.HasSession(hwnd);
+        var cachedControlCrop = RdpWgcCapture.GetControlCrop(hwnd);
+        // 已建立的 WGC 会话在窗口最小化/隐藏后仍能继续取帧，viewport
+        // 捕获无需把窗口拉到前台；native 需要改尺寸，仍要临时显示。
+        var canCaptureWhileHidden = (wasMinimized || wasHidden)
+                                    && hasCaptureSession
+                                    && cachedControlCrop is not null
+                                    && !native;
+        var temporarilyShown = (wasMinimized || wasHidden) && !canCaptureWhileHidden;
+        var nativeApplied = false;
+        string? warning = null;
+
+        try
+        {
+            if (!canCaptureWhileHidden)
+            {
+                if (wasMinimized)
+                {
+                    window.WindowState = WindowState.Normal;
+                }
+
+                if (wasHidden)
+                {
+                    // 窗口可能被 Win32 ShowWindow(SW_HIDE) 隐藏，而 WPF 仍认为
+                    // IsVisible=true。先 Hide 再 Show，强制 WPF 重新显示。
+                    window.Hide();
+                    window.Show();
+                    window.WindowState = WindowState.Normal;
+                }
+
+                if (temporarilyShown || wasMinimized)
+                {
+                    _ = ChildSessionNativeMethods.ForceShowWindowForCapture(hwnd);
+                    await Task.Delay(500, cancellationToken).ConfigureAwait(true);
+                    if (!ChildSessionNativeMethods.IsVisibleWindow(hwnd)
+                        || ChildSessionNativeMethods.IsMinimized(hwnd))
+                    {
+                        return ScreenshotFailure("窗口处于隐藏或最小化状态，且无法临时恢复。");
+                    }
+                }
+            }
+
+            window.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.Render);
+
+            if (native)
+            {
+                window.MaxWidth = double.PositiveInfinity;
+                window.MaxHeight = double.PositiveInfinity;
+                nativeApplied = await TryResizeForNativeCaptureAsync(
+                    window,
+                    host,
+                    hwnd,
+                    desktopSize,
+                    cancellationToken).ConfigureAwait(true);
+                if (!nativeApplied)
+                {
+                    warning = "无法把窗口调整到分身分辨率，已返回当前视口画面。";
+                }
+            }
+
+            window.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.Render);
+
+            DrawingRectangle controlCrop;
+            if (canCaptureWhileHidden)
+            {
+                if (cachedControlCrop is not { } hiddenCrop)
+                {
+                    return ScreenshotFailure("窗口最小化/隐藏，且没有缓存的 RDP 控件区域。");
+                }
+
+                controlCrop = hiddenCrop;
+            }
+            else
+            {
+                if (!TryGetRdpControlCrop(host, hwnd, out controlCrop))
+                {
+                    return ScreenshotFailure("无法读取窗口或 RDP 控件的位置。");
+                }
+
+                RdpWgcCapture.SetControlCrop(hwnd, controlCrop);
+            }
+
+            var hostWidth = controlCrop.Width;
+            var hostHeight = controlCrop.Height;
+            if (hostWidth <= 0 || hostHeight <= 0)
+            {
+                return ScreenshotFailure("RDP 控件没有可捕获的尺寸。");
+            }
+
+            var cropX = controlCrop.X;
+            var cropY = controlCrop.Y;
+
+            if (!TryMapScreenshotRegion(
+                    host.IsSmartSizingActive,
+                    desktopSize.Width,
+                    desktopSize.Height,
+                    hostWidth,
+                    hostHeight,
+                    regionLeft,
+                    regionTop,
+                    regionWidth,
+                    regionHeight,
+                    out var mappedRegion,
+                    out var viewportOnly,
+                    out var mapError))
+            {
+                return ScreenshotFailure(mapError!);
+            }
+
+            if (viewportOnly)
+            {
+                warning = "当前为 1:1 显示，仅返回可见视口画面。";
+            }
+
+            var crop = new DrawingRectangle(
+                cropX + mappedRegion.X,
+                cropY + mappedRegion.Y,
+                mappedRegion.Width,
+                mappedRegion.Height);
+            if (native && nativeApplied)
+            {
+                // 窗口尺寸已变化，旧 frame pool 的尺寸不再匹配。
+                RdpWgcCapture.Reset(hwnd);
+            }
+
+            var scaleKey = (host.IsSmartSizingActive ? "smart" : "one")
+                           + ":" + desktopSize.Width + "x" + desktopSize.Height
+                           + ":" + hostWidth + "x" + hostHeight;
+            var capture = await RdpWgcCapture
+                .CaptureAsync(hwnd, crop, scaleKey, cancellationToken)
+                .ConfigureAwait(true);
+            if (!capture.Success)
+            {
+                return ScreenshotFailure(capture.Error ?? "Windows.Graphics.Capture 没有返回画面。");
+            }
+
+            if (capture.UsedCachedFrame)
+            {
+                warning = string.IsNullOrWhiteSpace(warning)
+                    ? "窗口当前没有新帧，返回最后一帧画面。"
+                    : warning + " 窗口当前没有新帧，返回最后一帧画面。";
+            }
+
+            return new RdpScreenshotOutcome(
+                true,
+                capture.PngBytes,
+                capture.Width,
+                capture.Height,
+                temporarilyShown,
+                nativeApplied,
+                capture.UsedCachedFrame,
+                warning,
+                null);
+        }
+        finally
+        {
+            // native 成功调整到 1:1 后保留新窗口尺寸，不回滚，避免用户看到
+            // 一次“放大再缩回”的闪烁。只有调整失败时才恢复原尺寸/位置。
+            if ((!native || !nativeApplied)
+                && savedWindowWidth > 0
+                && savedWindowHeight > 0)
+            {
+                _ = ChildSessionNativeMethods.TrySetWindowRect(
+                    hwnd,
+                    savedWindowLeft,
+                    savedWindowTop,
+                    savedWindowWidth,
+                    savedWindowHeight);
+                if (!wasHidden)
+                {
+                    window.Left = savedLeft;
+                    window.Top = savedTop;
+                    window.Width = savedWidth;
+                    window.Height = savedHeight;
+                }
+            }
+
+            window.MaxWidth = savedMaxWidth;
+            window.MaxHeight = savedMaxHeight;
+
+            // 只恢复“可见性”，不恢复尺寸/位置；隐藏和最小化是用户预期状态。
+            // 如果等待期间用户主动 ShowWindow，必须保持用户要求的可见状态。
+            if (wasHidden && _windowHiddenByUser)
+            {
+                window.Hide();
+            }
+            else if (wasMinimized)
+            {
+                window.WindowState = WindowState.Minimized;
+            }
+            else if (!nativeApplied && savedState != WindowState.Normal)
+            {
+                window.WindowState = savedState;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 把分身桌面坐标映射到 RDP 控件的像素坐标。
+    ///
+    /// 自适应缩放时按比例映射；1:1 显示时桌面像素与控件像素一一对应，
+    /// 按比例会把区域映射错位。1:1 且窗口小于桌面时，全桌面请求退化为
+    /// 可见视口；其他超出视口的区域直接拒绝，避免返回错误位置。
+    /// </summary>
+    internal static bool TryMapScreenshotRegion(
+        bool smartSizing,
+        int desktopWidth,
+        int desktopHeight,
+        int hostWidth,
+        int hostHeight,
+        int left,
+        int top,
+        int width,
+        int height,
+        out DrawingRectangle region,
+        out bool viewportOnly,
+        out string? error)
+    {
+        region = default;
+        viewportOnly = false;
+        error = null;
+
+        if (desktopWidth <= 0
+            || desktopHeight <= 0
+            || hostWidth <= 0
+            || hostHeight <= 0
+            || width <= 0
+            || height <= 0)
+        {
+            error = "截图区域或控件尺寸无效。";
+            return false;
+        }
+
+        int mappedLeft;
+        int mappedTop;
+        int mappedWidth;
+        int mappedHeight;
+        if (smartSizing)
+        {
+            mappedLeft = (int)((long)left * hostWidth / desktopWidth);
+            mappedTop = (int)((long)top * hostHeight / desktopHeight);
+            mappedWidth = Math.Max(
+                1,
+                (int)((long)width * hostWidth / desktopWidth));
+            mappedHeight = Math.Max(
+                1,
+                (int)((long)height * hostHeight / desktopHeight));
+        }
+        else
+        {
+            mappedLeft = left;
+            mappedTop = top;
+            mappedWidth = width;
+            mappedHeight = height;
+
+            var fullDesktop = left == 0
+                              && top == 0
+                              && width == desktopWidth
+                              && height == desktopHeight;
+            if (fullDesktop
+                && (width > hostWidth || height > hostHeight))
+            {
+                mappedLeft = 0;
+                mappedTop = 0;
+                mappedWidth = hostWidth;
+                mappedHeight = hostHeight;
+                viewportOnly = true;
+            }
+            else if ((long)mappedLeft + mappedWidth > hostWidth
+                     || (long)mappedTop + mappedHeight > hostHeight)
+            {
+                error = "当前为 1:1 显示，截图区域超出可见视口；"
+                        + "请缩小区域，或切换到自适应缩放后再截取。";
+                return false;
+            }
+        }
+
+        mappedLeft = Math.Max(0, mappedLeft);
+        mappedTop = Math.Max(0, mappedTop);
+        mappedWidth = Math.Min(mappedWidth, hostWidth - mappedLeft);
+        mappedHeight = Math.Min(mappedHeight, hostHeight - mappedTop);
+        if (mappedWidth <= 0 || mappedHeight <= 0)
+        {
+            error = "截图区域映射后没有可见像素。";
+            return false;
+        }
+
+        region = new DrawingRectangle(mappedLeft, mappedTop, mappedWidth, mappedHeight);
+        return true;
+    }
+
+    private async Task<bool> TryResizeForNativeCaptureAsync(
+        Window window,
+        RdpActiveXHost host,
+        IntPtr hwnd,
+        DrawingSize desktopSize,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            window.UpdateLayout();
+            var physicalWidth = host.Width;
+            var physicalHeight = host.Height;
+            if (Math.Abs(physicalWidth - desktopSize.Width) <= 1
+                && Math.Abs(physicalHeight - desktopSize.Height) <= 1)
+            {
+                return true;
+            }
+
+            if (!ChildSessionNativeMethods.TryGetWindowRect(
+                    hwnd,
+                    out var windowLeft,
+                    out var windowTop,
+                    out var windowWidth,
+                    out var windowHeight)
+                || !ChildSessionNativeMethods.TryGetClientRect(hwnd, out var clientWidth, out var clientHeight)
+                || !ChildSessionNativeMethods.TryGetClientOrigin(hwnd, out var clientLeft, out var clientTop))
+            {
+                return false;
+            }
+
+            var hostScreen = host.PointToScreen(System.Drawing.Point.Empty);
+            var hostLeft = hostScreen.X - clientLeft;
+            var hostTop = hostScreen.Y - clientTop;
+            var hostRight = clientWidth - hostLeft - physicalWidth;
+            var hostBottom = clientHeight - hostTop - physicalHeight;
+            var desiredClientWidth = desktopSize.Width + Math.Max(0, hostLeft) + Math.Max(0, hostRight);
+            var desiredClientHeight = desktopSize.Height + Math.Max(0, hostTop) + Math.Max(0, hostBottom);
+            var desiredWindowWidth = desiredClientWidth + (windowWidth - clientWidth);
+            var desiredWindowHeight = desiredClientHeight + (windowHeight - clientHeight);
+            if (desiredWindowWidth <= 0
+                || desiredWindowHeight <= 0
+                || desiredWindowWidth > 16384
+                || desiredWindowHeight > 16384)
+            {
+                return false;
+            }
+
+            if (!ChildSessionNativeMethods.TrySetWindowRect(
+                    hwnd,
+                    windowLeft,
+                    windowTop,
+                    desiredWindowWidth,
+                    desiredWindowHeight))
+            {
+                return false;
+            }
+
+            await Task.Delay(200, cancellationToken).ConfigureAwait(true);
+        }
+
+        window.UpdateLayout();
+        return Math.Abs(host.Width - desktopSize.Width) <= 2
+               && Math.Abs(host.Height - desktopSize.Height) <= 2;
+    }
+
+    private static bool TryGetRdpControlCrop(
+        RdpActiveXHost host,
+        IntPtr hwnd,
+        out DrawingRectangle crop)
+    {
+        crop = default;
+        if (!ChildSessionNativeMethods.TryGetWindowVisibleRect(
+                hwnd,
+                out var windowLeft,
+                out var windowTop,
+                out _,
+                out _)
+            || host.Width <= 0
+            || host.Height <= 0)
+        {
+            return false;
+        }
+
+        var hostOrigin = host.PointToScreen(System.Drawing.Point.Empty);
+        crop = new DrawingRectangle(
+            hostOrigin.X - windowLeft,
+            hostOrigin.Y - windowTop,
+            host.Width,
+            host.Height);
+        return true;
+    }
+
+    private static RdpScreenshotOutcome ScreenshotFailure(string error) =>
+        new(false, null, 0, 0, false, false, false, null, error);
 
     /// <summary>
     /// 在分身中启动一条已配置的目标程序。
@@ -1674,7 +2194,7 @@ public sealed class ChildSessionService : IDisposable
         {
             AppLog.Warn("准备启动项隔离时出错。", exception);
             result = StartupSnoozeResult.Fail(
-                "准备启动项隔离时出错，已取消连接：" + exception.Message);
+                "准备启动项隔离时出错，继续连接：" + exception.Message);
         }
 
         if (!result.Success && suppress && service.IsSnoozed)
@@ -1751,14 +2271,13 @@ public sealed class ChildSessionService : IDisposable
                 previous.Dispose();
             }
         }
-        catch (Exception exception) when (exception is ArgumentException or IOException
-                                              or InvalidOperationException
-                                              or System.Security.SecurityException)
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
         {
-            // 守卫没有起来就无法保证子会话不会再启动本机启动项。
-            // 让 StartCoreAsync 的统一失败路径恢复隔离并取消连接。
-            throw new InvalidOperationException(
-                "启动子会话启动项守卫失败，已取消连接：" + exception.Message,
+            // 守卫只是兜底手段，构造失败不应阻止用户启动分身；继续连接，
+            // 启动项隔离仍按本次已写入的日志在断开/退出时恢复。
+            AppLog.Warn(
+                "启动子会话启动项守卫失败，继续连接：" + exception.Message,
                 exception);
         }
     }
@@ -2186,6 +2705,7 @@ public sealed class ChildSessionService : IDisposable
         _disposed = true;
         _startGeneration++;
         Volatile.Write(ref _sessionEstablished, 0);
+        RdpWgcCapture.ResetAll();
         _operations.Dispose();
         _statusTimer.Stop();
         _statusTimer.Tick -= OnStatusTimerTick;
@@ -2346,15 +2866,28 @@ public sealed class ChildSessionService : IDisposable
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
         AttachRdpHost(_desktopWindow);
 
-        // 控件刚创建时还没有 Input Capture Window，但必须先写入观看模式的期望状态；
-        // MCP 开启期间如果无法确认输入隔离，失败关闭窗口，不能带着未隔离状态继续连接。
-        if (WatchModeEnabled
-            && _desktopWindow.RdpHost.SetInputBlocked(true) == RdpInputWindowApplyResult.Failed)
+        // 控件刚创建时还没有 Input Capture Window，但必须先写入观看模式的期望状态。
+        // 隔离失败只记录日志，不阻止用户启动分身；后续登录完成时还会再次尝试。
+        if (WatchModeEnabled)
         {
-            _desktopWindow.AllowClose = true;
-            _desktopWindow.Close();
-            _desktopWindow = null;
-            throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
+            try
+            {
+                if (_desktopWindow.RdpHost.SetInputBlocked(true)
+                    == RdpInputWindowApplyResult.Failed)
+                {
+                    _watchModeVerified = false;
+                    AppLog.Warn("观看模式输入隔离未能确认，继续启动分身。");
+                }
+                else
+                {
+                    _watchModeVerified = true;
+                }
+            }
+            catch (Exception exception)
+            {
+                _watchModeVerified = false;
+                AppLog.Warn("观看模式输入隔离出错，继续启动分身。", exception);
+            }
         }
         return _desktopWindow;
     }
@@ -2518,7 +3051,11 @@ public sealed class ChildSessionService : IDisposable
             var childSessionId = GetRequiredChildSessionId();
 
             // 目标程序可能读取同一个程序目录下的配置，启动前先把设置刷到磁盘。
-            _settings.Flush();
+            if (!_settings.Flush())
+            {
+                AppLog.Warn("设置暂未保存到磁盘，已取消本次程序启动。");
+                return false;
+            }
 
             var fileName = Path.GetFileName(executablePath);
             RefreshState(isAutomatic
@@ -2882,207 +3419,6 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 登录事件可能早于替代 shell 进程创建。短暂轮询并绑定当前子会话身份，
-    /// 只有确认门卫仍在该会话中运行才允许继续；超时交由统一隔离失败路径注销。
-    /// </summary>
-    private static async Task<(bool Confirmed, string Error)> WaitForShellGateAsync()
-    {
-        var error = "未能在分身中确认外壳门卫。";
-        const int attempts = 40;
-        for (var attempt = 0; attempt < attempts; attempt++)
-        {
-            if (SessionAgentService.TryConfirmShellGateProcess(out error))
-            {
-                return (true, string.Empty);
-            }
-
-            if (attempt + 1 < attempts)
-            {
-                await Task.Delay(250).ConfigureAwait(true);
-            }
-        }
-
-        return (false, error);
-    }
-
-    /// <summary>
-    /// 登录事件之后确认真正的可见桌面已经启动。只接受本次子会话中路径严格等于
-    /// <c>%WINDIR%\explorer.exe</c> 的进程，并在返回成功前再次复核会话身份和
-    /// 进程创建时间，避免 PID 复用或旧会话事件造成误判。
-    /// </summary>
-    private static async Task<(bool Confirmed, string Error)> WaitForExplorerAsync()
-    {
-        const int attempts = 41;
-        var genericError = "未能在分身中确认可见的 Explorer 桌面。";
-        if (!SessionAgentService.TryCaptureChildSessionIdentity(out var identity, out var identityError))
-        {
-            return (false, genericError + identityError);
-        }
-
-        if (!TryGetExpectedExplorerPath(out var expectedExplorerPath))
-        {
-            return (false, genericError + "无法确定 Windows Explorer 的标准路径。");
-        }
-
-        var candidate = default(ProcessNativeMethods.ProcessIdentitySnapshot);
-        var lastError = string.Empty;
-        for (var attempt = 0; attempt < attempts; attempt++)
-        {
-            if (candidate.IsComplete)
-            {
-                if (TryConfirmExplorerCandidate(identity, expectedExplorerPath, candidate, out var confirmError))
-                {
-                    return (true, string.Empty);
-                }
-
-                lastError = confirmError;
-                candidate = default;
-            }
-
-            if (TryFindExplorerInSession(identity, expectedExplorerPath, out var found, out var findError))
-            {
-                candidate = found;
-                lastError = string.Empty;
-            }
-            else
-            {
-                lastError = findError;
-            }
-
-            if (attempt + 1 < attempts)
-            {
-                await Task.Delay(250).ConfigureAwait(true);
-            }
-        }
-
-        // 第 41 次探测可能刚找到候选，但循环随即结束。返回失败前再做一次
-        // 完整的会话与进程身份复核，避免把最后一次成功探测误报为失败。
-        if (candidate.IsComplete)
-        {
-            if (TryConfirmExplorerCandidate(
-                    identity,
-                    expectedExplorerPath,
-                    candidate,
-                    out var finalError))
-            {
-                return (true, string.Empty);
-            }
-
-            lastError = finalError;
-        }
-
-        return (false, string.IsNullOrWhiteSpace(lastError)
-            ? genericError
-            : genericError + lastError);
-    }
-
-    private static bool TryFindExplorerInSession(
-        SessionAgentService.ChildSessionIdentity identity,
-        string expectedExplorerPath,
-        out ProcessNativeMethods.ProcessIdentitySnapshot snapshot,
-        out string error)
-    {
-        snapshot = default;
-        Process[] processes;
-        try
-        {
-            processes = Process.GetProcessesByName("explorer");
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-                                              or Win32Exception or NotSupportedException)
-        {
-            error = "枚举 Explorer 进程失败：" + exception.Message;
-            return false;
-        }
-
-        try
-        {
-            foreach (var process in processes)
-            {
-                int processId;
-                try
-                {
-                    processId = process.Id;
-                }
-                catch (InvalidOperationException)
-                {
-                    continue;
-                }
-
-                if (!ProcessNativeMethods.TryGetProcessIdentity(
-                        processId,
-                        out var current,
-                        out _)
-                    || !IsExactExplorerCandidate(
-                        current.SessionId,
-                        current.ImagePath,
-                        identity.SessionId,
-                        expectedExplorerPath))
-                {
-                    continue;
-                }
-
-                snapshot = current;
-                error = string.Empty;
-                return true;
-            }
-        }
-        finally
-        {
-            foreach (var process in processes)
-            {
-                process.Dispose();
-            }
-        }
-
-        error = "没有找到属于本次子会话的标准 Explorer 进程。";
-        return false;
-    }
-
-    private static bool TryConfirmExplorerCandidate(
-        SessionAgentService.ChildSessionIdentity identity,
-        string expectedExplorerPath,
-        ProcessNativeMethods.ProcessIdentitySnapshot candidate,
-        out string error)
-    {
-        if (!SessionAgentService.TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        if (!ProcessNativeMethods.TryGetProcessIdentity(
-                candidate.ProcessId,
-                out var current,
-                out var processError))
-        {
-            error = "无法重新读取 Explorer 进程身份，Win32 错误 " + processError + "。";
-            return false;
-        }
-
-        if (current.SessionId != candidate.SessionId
-            || current.CreationTimeUtc != candidate.CreationTimeUtc
-            || !IsExactExplorerCandidate(
-                current.SessionId,
-                current.ImagePath,
-                identity.SessionId,
-                expectedExplorerPath))
-        {
-            error = "Explorer 进程身份在确认期间发生变化。";
-            return false;
-        }
-
-        // 进程身份读取本身可能与子会话注销/重新登录交错。成功返回前最后再确认
-        // 会话仍属于同一登录，避免旧 Explorer 在 PID 查询期间被新会话复用。
-        if (!SessionAgentService.TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        error = string.Empty;
-        return true;
-    }
-
-    /// <summary>
     /// 严格判定“本次子会话中标准路径的 Explorer”。会话号必须完全一致，
     /// 路径必须已经归一化并等于预期全路径；任何缺失都返回 false。
     /// </summary>
@@ -3122,19 +3458,6 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
-    private static bool TryGetExpectedExplorerPath(out string expectedExplorerPath)
-    {
-        expectedExplorerPath = string.Empty;
-        var windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (string.IsNullOrWhiteSpace(windowsDirectory))
-        {
-            return false;
-        }
-
-        var candidate = Path.Combine(windowsDirectory, "explorer.exe");
-        return ProcessNativeMethods.TryNormalizeImagePath(candidate, out expectedExplorerPath);
-    }
-
     // RDP 报告连接成功后稍作等待，让新分身会话的桌面初始化完成。
     // 使用 OnLoginComplete 等待实际登录完成，避免依赖固定时长的延时。
     private async void OnRdpLoginCompleted(object? sender, EventArgs e)
@@ -3145,9 +3468,8 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 会话登录事件属于事件到达时的这一代连接。下面的可见桌面验证可能等待
-        // 十秒；这期间用户完全可能注销并重新启动，因此代际必须在这里冻结，
-        // 不能在 await 之后读取最新值，否则旧事件会把新会话误判为失败并注销。
+        // 会话登录事件属于事件到达时的这一代连接；这期间用户完全可能注销并
+        // 重新启动，因此代际必须在这里冻结，不能在后续处理之后读取最新值。
         var loginGeneration = Volatile.Read(ref _startGeneration);
 
         // 迟到事件可能在暂停期间排进调度队列。这里必须先于任何共享字段写入
@@ -3160,7 +3482,6 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 外壳模式读控件在发起 Connect 时冻结的选择，不能读可随时切换的设置。
         // 控件也必须仍是当前桌面窗口的控件，避免已销毁窗口的迟到事件操作新连接。
         var rdpHost = sender as RdpActiveXHost;
         if (rdpHost is null || !ReferenceEquals(rdpHost, _desktopWindow?.RdpHost))
@@ -3169,10 +3490,9 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        var usesAlternateShell = rdpHost.UsesAlternateShell;
         var watchMode = WatchModeEnabled;
-        // 只有发起这次登录的连接尝试才能提交成功；下面的桌面验证要等十几秒，
-        // 期间可能已经超时并开始了新一轮，不能把成功写到新一轮的完成源上。
+        // 只有发起这次登录的连接尝试才能提交成功；期间可能已经超时并开始了
+        // 新一轮，不能把成功写到新一轮的完成源上。
         var attemptCompletion = _connectionAttemptCompletionSource;
         bool IsCurrentAttempt() =>
             ReferenceEquals(_connectionAttemptCompletionSource, attemptCompletion)
@@ -3186,71 +3506,17 @@ public sealed class ChildSessionService : IDisposable
         _startupGuard?.NotifyLoginCompleted();
 
         // 输入窗口每次连接都会新建，观看模式需要重新施加到新窗口上。
-        // 这里必须读回原生窗口状态，不能只相信设置值；失败立即注销，不能带着
-        // 可接收本机输入的 RDP 窗口继续运行。此步骤必须早于桌面验证的等待。
+        // 读回失败只记录日志，不阻止用户继续使用分身。
         var inputResult = rdpHost.SetInputBlocked(watchMode);
         if (watchMode && inputResult != RdpInputWindowApplyResult.Applied)
         {
-            if (!IsCurrentAttempt())
-            {
-                AppLog.Info("忽略已被后续启动取代的登录验证失败事件。");
-                return;
-            }
-
-            var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-            _ = AbortForIsolationFailureAsync(
-                sessionId,
-                Locale.Get("Rdp.Error.WatchModeEnforceFailed"),
-                loginGeneration);
-            return;
-        }
-
-        if (usesAlternateShell)
-        {
-            // 启动项隔离的真正边界在这里：仅仅写入了 StartProgram 还不够，
-            // 必须证明当前会话里隐藏门卫已经运行。否则 Explorer 可能已按默认
-            // shell 启动，此时继续连接会把开机启动程序带进分身。
-            var gate = await WaitForShellGateAsync();
-            if (!gate.Confirmed)
-            {
-                if (!IsCurrentAttempt())
-                {
-                    AppLog.Info("忽略已被后续启动取代的替代外壳验证失败。");
-                    return;
-                }
-
-                var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-                _ = AbortForIsolationFailureAsync(
-                    sessionId,
-                    "替代外壳验证失败，已注销分身：" + gate.Error,
-                    loginGeneration);
-                return;
-            }
-
-            AppLog.Info("已确认分身由 DesktopTwin 隐藏外壳门卫接管。");
+            // 输入隔离未能确认只记录日志，不再注销会话或阻止用户使用分身。
+            _watchModeVerified = false;
+            AppLog.Warn("登录完成后观看模式输入隔离未能确认，继续连接。");
         }
         else
         {
-            // 默认路径必须是用户可见的 Windows 桌面。只看到 RDP 登录动画或黑屏
-            // 不能算成功：必须证明本次子会话确实运行了标准的 explorer.exe。
-            var explorer = await WaitForExplorerAsync();
-            if (!explorer.Confirmed)
-            {
-                if (!IsCurrentAttempt())
-                {
-                    AppLog.Info("忽略已被后续启动取代的可见桌面验证失败。");
-                    return;
-                }
-
-                var sessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-                _ = AbortForIsolationFailureAsync(
-                    sessionId,
-                    "可见桌面验证失败，已注销分身：" + explorer.Error,
-                    loginGeneration);
-                return;
-            }
-
-            AppLog.Info("已确认本次分身运行了标准 Explorer 可见桌面。");
+            _watchModeVerified = watchMode;
         }
 
         if (!IsCurrentLoginGeneration(
@@ -3259,14 +3525,14 @@ public sealed class ChildSessionService : IDisposable
             || Volatile.Read(ref _isolationFailureInProgress) != 0
             || !IsCurrentAttempt())
         {
-            // 门卫验证成功也不能让旧连接或已判定隔离失败的连接继续消费
-            // 新连接的完成源、自动启动标记或设置状态。
+            // 旧连接或已判定隔离失败的连接不能继续消费新连接的完成源、
+            // 自动启动标记或设置状态。
             AppLog.Info("忽略已被后续启动或隔离失败取代的 RDP 登录完成事件。");
             return;
         }
 
         // 登录回调可能晚于一次异常断开：宿主已不再连接，或子会话已经退出时，
-        // 不能把旧出的 explorer 验证结果提交成一次成功连接。
+        // 不能把迟到的登录结果提交成一次成功连接。
         var confirmedSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
         if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) != 1
             || confirmedSessionId is null
@@ -3284,7 +3550,7 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 只有输入与外壳隔离都确认后，才允许提交共享的连接成功状态。
+        // 输入与外壳隔离只记录日志，不再拦截连接成功。
         _lastConnectionFailure = null;
         _initialConnectionRetriesRemaining = 0;
         _connectionRetryInProgress = false;
@@ -3304,6 +3570,21 @@ public sealed class ChildSessionService : IDisposable
 
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
+
+        // 可见时预热 WGC，后续窗口被遮挡、最小化或隐藏时可以直接复用
+        // 常驻会话取帧，不必为了截图把窗口拉到前台。
+        if (_desktopWindow is { } captureWindow)
+        {
+            var captureHandle = new WindowInteropHelper(captureWindow).Handle;
+            if (captureHandle != IntPtr.Zero)
+            {
+                RdpWgcCapture.WarmUp(captureHandle);
+                if (TryGetRdpControlCrop(captureWindow.RdpHost, captureHandle, out var crop))
+                {
+                    RdpWgcCapture.SetControlCrop(captureHandle, crop);
+                }
+            }
+        }
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         if (completedSettingChanges != RdpSettingChange.None)

@@ -5,7 +5,8 @@ using DesktopTwin.Models;
 namespace DesktopTwin.Services;
 
 /// <summary>
-/// 生成并校验 MCP 使用的随机令牌与管道名。
+/// 生成并校验 MCP 使用的随机值。访问令牌的持久化已移到
+/// <see cref="McpTokenStore"/>；这里的令牌字段只在运行时使用。
 /// </summary>
 internal static class McpSecretStore
 {

@@ -2,7 +2,7 @@
 
 DesktopTwin 可以把「分身桌面」包装成一个本机 MCP 服务，让支持 Streamable HTTP 的 MCP 客户端截图并操作 RDP 子会话。
 
-核心保证：MCP 服务不向主桌面发送任何鼠标或键盘输入。移动鼠标、点击、拖拽、滚轮、文本输入、按键和热键全部由运行在 RDP 子会话里的 `SessionAgent` 执行；服务没有主会话 `SendInput` 回退路径。MCP 启动时会先进入观看模式，避免内嵌 RDP 控件把分身里的远程指针位置联动回主会话光标；之后仍可手动切回控制模式，但控制模式下的指针联动由 RDP 控件本身带来。
+核心保证：MCP 不向主桌面发送任何鼠标或键盘输入。移动、点击、拖拽、滚轮、文本、按键和热键全部由运行在 RDP 子会话里的 `SessionAgent` 执行。MCP 启动时会尝试进入观看模式，避免内嵌 RDP 控件把分身里的远程指针位置联动回主会话光标；无法确认观看模式时只记录日志，不阻止 MCP 启动。之后仍可手动切回控制模式，但控制模式下的指针联动由 RDP 控件本身带来。
 
 > 这里的「分身桌面」指 DesktopTwin 用 `WTSEnableChildSessions` 创建、再通过内置 RDP 控件连接的 Windows 子会话，不是同一个登录会话里的普通虚拟桌面。
 
@@ -60,16 +60,57 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 17 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 32 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+
+### 会话管理
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_session_status` | 查询连接状态、会话号、会话是否存在、静音、分辨率、观看/控制模式 | 无 |
+| `desktop_session_start` | 按「启动并连接」的完整流程启动分身 | 无 |
+| `desktop_session_logoff` | 断开 RDP 并注销分身会话 | 无 |
+| `desktop_session_disconnect` | 只断开 RDP，保留分身会话和其中的程序 | 无 |
+| `desktop_session_reconnect` | 重连已经存在的分身会话 | 无 |
+| `desktop_session_set_muted` | 静音或恢复分身声音（通过重连生效） | `muted` |
+| `desktop_session_set_resolution` | 修改分身分辨率（通过重连生效） | `width`、`height` |
+| `desktop_session_set_input_mode` | 切换观看/控制模式 | `mode`：`watch` 或 `control` |
+
+`desktop_session_start` 与界面按钮共用启动项恢复、代理同步和首次告知流程；`desktop_session_reconnect` 只重连已有会话，不会新建会话。修改静音或分辨率会触发 RDP 重连，返回结果里的 `applying=true` 表示重连已经开始，随后可用 `desktop_session_status` 确认。
 
 ### 桌面与截图
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_get_info` | 获取分身桌面尺寸、虚拟屏幕边界、光标位置、DPI 和会话 ID | 无 |
-| `desktop_screenshot` | 截取整个分身桌面或指定区域，返回 PNG | `left`、`top`、`width`、`height`，均为可选 |
+| `desktop_screenshot` | 截取整个分身桌面或指定区域，返回 PNG | `left`、`top`、`width`、`height`；可选 `transport`、`scale` |
 
-`desktop_screenshot` 的 MCP 结果是 `image` 内容（`image/png`），同时附带宽高文字说明。单次截图最多 4000 万像素，区域必须完整落在分身虚拟屏幕内。
+`desktop_screenshot` 的 MCP 结果是 `image` 内容（`image/png`），同时附带宽高文字说明。区域必须完整落在分身虚拟屏幕内。
+
+`transport`：
+
+| 值 | 行为 |
+| --- | --- |
+| `agent`（默认） | 分身端 GDI 截图，速度最快 |
+| `rdp` | Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口，再裁剪控件区域 |
+| `auto` | 先代理；只有 `scale=native` 时，失败或整图纯黑才回退 RDP |
+
+`scale`（仅 `rdp` 有效）：
+
+| 值 | 行为 |
+| --- | --- |
+| `viewport`（默认） | 截当前可见画面，不改变窗口 |
+| `native` | 临时把控件调整到分身分辨率，返回 1:1 画面；成功后不主动回滚窗口尺寸 |
+
+区域坐标会根据显示模式映射：自适应缩放时按比例换算；1:1 显示时桌面像素与控件像素一一对应。1:1 且窗口小于桌面时，全桌面请求只返回当前可见视口并附带 `warning`，超出可见视口的区域会返回错误。
+
+`rdp` 截图只截 RDP 控件区域，不包含宿主桌面其他窗口。实测：
+
+- 窗口大于屏幕、部分在屏幕外时，WGC 仍能拿到完整顶层窗口表面，`native` 可以得到完整 1:1 画面；
+- 登录成功后会预热一个常驻 WGC 会话；窗口被其他窗口遮挡、最小化或隐藏时，`viewport` 截图复用该会话，**不会把窗口拉到前台**，也不会改变最小化/隐藏状态；
+- `native` 需要重新建立 1:1 尺寸，窗口最小化/隐藏时会临时无激活显示/还原，结束后恢复可见性状态；可见但被遮挡时不需要拉到前台；
+- 如果第一次截图时窗口已经不可见且没有预热会话，仍需要临时显示一次；
+- Windows.Graphics.Capture 不能直接捕获子窗口，所以实现捕获的是主窗口再裁剪；
+- 受 `WDA_EXCLUDEFROMCAPTURE`/DRM 保护的表面仍可能黑屏，这是系统级限制，不是截图通道能绕过的。
 
 ### 鼠标
 
@@ -92,6 +133,34 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_text` 单次最多 100,000 个字符。
 
+鼠标和键盘工具只走子会话内的 `SessionAgent`，不支持 RDP 传输：
+
+- 支持完整 Unicode；
+- 不受宿主窗口缩放、滚动条、遮挡、最小化或隐藏影响；
+- `SessionAgent` 默认以当前用户的管理员令牌运行，可以向同一用户的管理员窗口发送输入；
+- 如果代理启动失败并降级为普通权限，管理员窗口的输入仍会被 UIPI 拦截，主界面会提示一次。
+
+### UI Automation
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_uia_tree` | 读取窗口的 UIA 树 | 可选 `windowId`、`maxDepth`、`maxNodes` |
+| `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找元素 | 至少一个条件；可选 `windowId`、`maxResults` |
+| `desktop_uia_get` | 读取元素属性、屏幕区域和支持的模式 | `elementId` |
+| `desktop_uia_invoke` | 执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click | `elementId`；可选 `action` |
+| `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
+| `desktop_uia_get_text` | 通过 TextPattern/ValuePattern/名称读取文本 | `elementId`；可选 `maxLength` |
+
+`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_tree` 和 `desktop_uia_find` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。`SessionAgent` 以管理员权限运行时可以读取和操作同一用户的管理员窗口；代理降级为普通权限后，管理员窗口的 UIA 和输入会被 UIPI 拦截并返回 `access_denied`。
+
+### 终端
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_terminal_exec` | 在分身会话里执行命令并返回合并输出和退出码 | `command`；可选 `workingDirectory`、`timeoutMs`、`elevated` |
+
+命令通过临时计划任务在目标会话中启动；`elevated=true` 使用最高可用令牌，因此即使分身端代理是普通权限也能执行管理员命令。输出按 OEM 代码页解码，单次最多返回 200,000 个字符；超时后会结束整棵进程树。`timedOut=true` 表示命令被超时终止，`exitCode=-1` 表示没有拿到有效退出码。命令是真正的终端执行能力，只应把 MCP 令牌交给可信客户端。
+
 ### 窗口与进程
 
 | 工具 | 作用 | 主要参数 |
@@ -100,10 +169,18 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_focus_window` | 还原并聚焦窗口 | `windowId` |
 | `desktop_close_window` | 向窗口发送 `WM_CLOSE` | `windowId` |
 | `desktop_list_processes` | 列出分身会话内的进程 | 可选 `includePath` |
-| `desktop_launch_process` | 在分身会话内直接启动可执行程序 | `target`（exe 路径）；可选 `arguments`、`workingDirectory` |
-| `desktop_kill_process` | 结束分身会话内的进程 | `processId` |
+| `desktop_launch_process` | 在分身会话内直接启动可执行程序 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated` |
+| `desktop_kill_process` | 结束分身会话内的进程 | `processId`；可选 `elevated` |
 
 窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
+
+进程操作的权限由 `elevated` 控制：
+
+- `elevated=false`（默认）：走子会话内的 `SessionAgent`。代理以管理员权限运行时，会取当前用户令牌的 linked limited token 启动或结束普通权限进程；代理降级为普通权限时直接使用代理自身令牌。
+- `elevated=true`：始终由主进程执行。启动通过临时计划任务在分身会话里以最高令牌运行目标程序，结束直接使用主进程管理员令牌；不依赖代理是否降级。
+- 提权启动会尽力返回 `processId`：主进程在启动前后枚举同会话、同路径的进程并轮询新增 PID；10 秒内无法确认时返回 `processId=null` 和 `warning`，可再用 `desktop_list_processes` 查找。
+- 如果当前账户没有可用的普通权限令牌（内置 Administrator 或关闭 UAC），`elevated=false` 实际仍以管理员权限执行；返回 `elevated=true` 并附 `warning`，不会假装已经降权。
+- 仍然拒绝结束 `DesktopTwin.Agent.exe` 自身和宿主进程。
 
 ### 剪贴板
 
@@ -122,26 +199,28 @@ MCP 客户端
   ▼
 DesktopTwin 主进程
   │  环回、Host/Origin、路径令牌、可选 Bearer 校验
+  ├─ 会话工具 / RDP 截图 / 管理员终端：直接在主进程执行
   ▼
-当前用户专属命名管道
+当前用户管理员专属命名管道
   │  4 字节长度 + JSON 请求帧
   ▼
-RDP 子会话中的 SessionAgent
-  │  子会话桌面上的 SendInput / PostMessage / Clipboard / Process API
+RDP 子会话中的 SessionAgent（默认管理员权限）
+  │  子会话桌面上的 SendInput / UIA / Clipboard / Process API
   ▼
 分身桌面
 ```
 
-`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举和进程操作都在子会话的进程与桌面环境中完成。
+`SessionAgent` 只在名称符合子会话格式的会话中启动；在普通主会话里运行时它会自行退出。鼠标坐标、截图、窗口枚举、UIA、键鼠和普通权限进程操作都在子会话的进程与桌面环境中完成。管理员权限启动失败时，主程序会改用普通权限重新拉起代理，并通过托盘通知说明降级影响；管理员权限代理的管道只允许同一用户的高完整性客户端，降级代理则保留当前用户 ACL。会话工具、`transport=rdp` 截图、`desktop_terminal_exec` 和 `elevated=true` 的进程操作由主进程直接执行，因此分身代理未就绪时也能启动/管理会话或执行终端命令。
 
 ## 安全模型
 
 - **默认关闭**，必须由用户在 DesktopTwin 菜单中显式启用。
 - **仅 IPv4 环回**：监听地址是 `127.0.0.1`，不监听 `0.0.0.0`、IPv6 或局域网地址。
 - **随机路径令牌**：每次需要生成时使用 256 位随机令牌；不知道 URL 就不能进入 MCP 处理流程。
+- **令牌独立存储**：令牌不在 `settings.json` 里，而是保存到 `%ProgramData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 只授予 `Administrators` 与 `SYSTEM`，不按当前用户授权，也不继承父目录权限。中等完整性进程无法直接读取。
 - **精确 Bearer 校验**：配置会附带 `Authorization: Bearer <令牌>`。请求带了错误的认证头会被拒绝；不带认证头时仍由随机 URL 路径承担主要认证，便于只配置 URL 的客户端使用。
 - **Host / Origin 校验**：拒绝非环回主机名和外部网页来源，降低 DNS rebinding 与浏览器跨站调用风险。
-- **命名管道认证**：ACL 只允许当前 Windows 用户访问；每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。
+- **命名管道认证**：管理员权限代理的管道 ACL 只授予 `Administrators` 和 `SYSTEM`，并要求客户端进程是同一用户的高完整性令牌；降级代理保留当前用户 ACL。每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。
 - **资源限制**：HTTP 请求体与主进程到分身的控制请求各最多 8 MiB，管道响应最多 64 MiB；HTTP 请求头最多 32 KiB，请求执行、认证前并发和管道读取也有独立上限，超限请求会被拒绝或断开。
 - **不暴露令牌**：状态栏只显示监听地址和端口，「复制 MCP 客户端配置」才会把令牌写入剪贴板。
 
@@ -149,10 +228,10 @@ RDP 子会话中的 SessionAgent
 
 ## 隔离边界
 
-- **键鼠隔离**：所有注入调用都发生在子会话的 `SessionAgent` 进程中，不会调用主会话的输入 API。MCP 启动时会先进入观看模式；之后可以手动切回控制模式，但 RDP ActiveX 在控制模式下可能把远程指针位置联动到本机光标，需要完全隔离时请保持观看模式。
+- **键鼠隔离**：键鼠注入只发生在子会话的 `SessionAgent` 进程中，不会调用主会话的输入 API，也不要求 RDP 窗口在前台。MCP 启动时会尝试进入观看模式；无法确认时只记录日志。之后可以手动切回控制模式，但 RDP ActiveX 在控制模式下可能把远程指针位置联动到本机光标，需要完全隔离时请保持观看模式。
 - **远程指针联动**：RDP ActiveX 在控制模式下可能把远程指针移动映射到本机光标，即使输入源来自子会话。观看模式会禁用 RDP 输入窗口；这是 MCP 键鼠隔离的推荐状态。
 - **窗口和进程隔离**：列表、启动、聚焦、关闭与结束操作以子会话为运行上下文；进程操作额外按 `SessionId` 校验。
-- **RDP 画面**：MCP 截图读取子会话桌面，不截取主桌面。
+- **RDP 画面**：`transport=agent` 在子会话内截图；`transport=rdp` 用 Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口并裁剪控件区域，不包含宿主桌面其他窗口。`viewport` 会复用常驻 WGC 会话，遮挡/最小化/隐藏时不改变窗口状态；`scale=native` 需要调整窗口尺寸，窗口不可见时会临时无激活显示，结束后恢复可见性状态。
 - **剪贴板**：读写目标为子会话剪贴板。启用 MCP 时，DesktopTwin 会在建立 RDP 连接时强制关闭剪贴板重定向并读回确认；如果 MCP 是在已连接会话上启用，程序会尝试结束子会话里的 `rdpclip.exe`。这一步是**尽力而为**：结束失败只记录日志，MCP 仍会运行，主/子剪贴板同步也可能保留；此时剪贴板工具、甚至控制模式下的 `Ctrl+V` 仍可能间接访问主桌面剪贴板。需要严格隔离时，请在启用 MCP 后重新连接一次，让连接阶段关闭重定向。关闭 MCP 后剪贴板同步要等下次连接/登录才会恢复。
 - **可操作范围**：分身锁屏、安全桌面、UAC 安全提示或受保护窗口可能拒绝输入或无法截图，这是 Windows 的桌面安全机制。
 
@@ -167,6 +246,16 @@ RDP 子会话中的 SessionAgent
 | 工具返回 `agent_unavailable` | 子会话或控制管道尚未就绪，确认分身已连接且状态变为「MCP 已就绪」 |
 | 工具返回 `invalid_coordinates` | 坐标超出分身桌面虚拟屏幕；先调用 `desktop_get_info` 获取边界 |
 | 工具返回截图或输入失败 | 确认分身没有锁屏、不是 UAC 安全桌面，且目标窗口没有以更高完整性级别阻止注入 |
+| 代理截图是黑屏/空白 | 使用 `desktop_screenshot` 的 `transport:"rdp"`；需要原始像素时加 `scale:"native"` |
+| `scale:"native"` 返回 `nativeApplied=false` | 窗口无法调整到分身分辨率；结果仍是当前视口，检查日志或改用 `viewport` |
+| 遮挡/最小化/隐藏时不想窗口跳到前台 | 使用 `transport:"rdp", scale:"viewport"`；会复用常驻 WGC 会话，不改变窗口层级和可见性 |
+| 结束管理员进程返回 `access_denied` | `elevated=false` 只走代理；改用 `elevated=true` 由主进程结束 |
+| UIA 或键鼠返回 `access_denied` | 目标窗口的完整性级别高于代理；查看托盘是否提示代理已降级，必要时重新以管理员权限启动代理 |
+| 收到「分身端代理降级运行」通知 | 管理员权限启动失败，代理已改用普通权限；管理员窗口的 UIA/键鼠不可用，`elevated=true` 的启动/结束仍由主进程处理 |
+| 提权启动返回 `processId=null` | 计划任务已拉起进程，但 10 秒内未能确认新增 PID；用 `desktop_list_processes` 查找目标进程 |
+| `elevated=false` 返回 `elevated=true` | 当前账户没有 linked limited token（内置 Administrator 或关闭 UAC），实际使用了管理员令牌；结果中的 `warning` 会说明 |
+| 无法读取 `mcp-token.json` | 令牌文件只允许 Administrators/SYSTEM 读写；以管理员身份启动 DesktopTwin，或检查文件 ACL |
+| 终端返回 `timedOut=true` | 命令超过 `timeoutMs`，进程树已被强制结束；可提高超时或缩短命令 |
 | 客户端连不上但地址正确 | 检查客户端是否支持 `type: "http"`；确认没有代理拦截 `127.0.0.1`；确认地址中的令牌没有被截断 |
 | 修改启用状态后工具失效 | DesktopTwin 会同步并可能重启 `SessionAgent`；等待状态恢复为「MCP 已就绪」后重试 |
 | 切回控制模式后主桌面指针被联动 | 这是 RDP 控件在控制模式下的行为，MCP 注入仍在子会话内；需要完全隔离时请保持观看模式 |
@@ -176,5 +265,10 @@ RDP 子会话中的 SessionAgent
 - `src/DesktopTwin/Services/McpLoopbackServer.cs`
 - `src/DesktopTwin/Services/McpProtocolHandler.cs`
 - `src/DesktopTwin/Services/McpToolCatalog.cs`
+- `src/DesktopTwin/Services/McpHostController.cs`
+- `src/DesktopTwin/Services/McpTokenStore.cs`
+- `src/DesktopTwin/Services/ChildSessionTerminalRunner.cs`
+- `src/DesktopTwin/Interop/RdpWgcCapture.cs`
 - `src/SessionAgent/SessionAgentControlServer.cs`
+- `src/SessionAgent/SessionAgentUia.cs`
 - `src/SessionAgent/SessionAgentDesktopNative.cs`

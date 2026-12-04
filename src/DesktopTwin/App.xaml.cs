@@ -131,7 +131,10 @@ public partial class App : Application
             {
                 // 置位要立刻落盘：这条义务的全部意义就是「程序异常退出也不丢」，
                 // 而 SaveSoon 有 800 毫秒延迟，正好覆盖不了崩溃窗口。
-                settingsForDeepScan.Flush();
+                if (!settingsForDeepScan.Flush())
+                {
+                    AppLog.Warn("深度扫描义务未能立即写入设置文件。");
+                }
             }
             else
             {

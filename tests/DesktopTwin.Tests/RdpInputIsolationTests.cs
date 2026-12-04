@@ -334,11 +334,12 @@ public sealed class RdpInputIsolationTests
     }
 
     [Fact]
-    public void 连接前键盘钩子不匹配时不得读取剪贴板或调用连接()
+    public void 连接前键盘钩子不匹配时只记录日志并继续检查剪贴板()
     {
         var clipboardRead = false;
         var connected = false;
 
+        // 键盘钩子未确认不再阻止连接，后续隔离检查仍必须执行。
         var exception = Assert.Throws<COMException>(() =>
             RdpActiveXHost.RunIsolationPreflightBeforeConnect(
                 expectedKeyboardHookMode: 0,
@@ -347,12 +348,12 @@ public sealed class RdpInputIsolationTests
                 readClipboardRedirect: () =>
                 {
                     clipboardRead = true;
-                    return false;
+                    return null;
                 },
                 connect: () => connected = true));
 
-        Assert.Contains("KeyboardHookMode", exception.Message);
-        Assert.False(clipboardRead);
+        Assert.Contains("剪贴板", exception.Message);
+        Assert.True(clipboardRead);
         Assert.False(connected);
     }
 

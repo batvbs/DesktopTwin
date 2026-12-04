@@ -33,6 +33,60 @@ internal static class McpToolCatalog
         return new List<McpToolDefinition>
         {
             Tool(
+                "desktop_session_status",
+                "Get the hosting state of the child desktop: whether it is connected, the Windows session id, whether the session exists, desktop visibility, watch/control mode, audio mute and resolution.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_start",
+                "Start and connect the child desktop, reusing the same flow as the Start button (startup-item recovery, agent sync, first-run notice). Returns the resulting session status.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_logoff",
+                "Disconnect RDP and log off the child Windows session. Programs running in the child session are terminated. Returns the resulting session status.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_disconnect",
+                "Disconnect the RDP view but keep the child Windows session alive so its programs keep running. Use desktop_session_reconnect to attach again.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_reconnect",
+                "Reconnect RDP to an existing child Windows session without creating a new one. Fails when the session no longer exists; use desktop_session_start in that case.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_set_muted",
+                "Mute or unmute audio of the child desktop. The change applies by reconnecting RDP; the returned applying flag tells whether a reconnect was started.",
+                """
+                {"type":"object","properties":{"muted":{"type":"boolean"}},"required":["muted"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_set_resolution",
+                "Change the child desktop resolution. The change applies by reconnecting RDP; the returned applying flag tells whether a reconnect was started.",
+                """
+                {"type":"object","properties":{"width":{"type":"integer","minimum":200,"maximum":8192},"height":{"type":"integer","minimum":200,"maximum":8192}},"required":["width","height"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_session_set_input_mode",
+                "Switch the child desktop between watch mode (host mouse and keyboard do not enter the child session) and control mode.",
+                """
+                {"type":"object","properties":{"mode":{"type":"string","enum":["watch","control"]}},"required":["mode"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_terminal_exec",
+                "Run a command in the child Windows session and return its combined output and exit code. elevated=true runs it with the highest available token through a temporary scheduled task, so it works even when the child session agent is not elevated.",
+                """
+                {"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":100000},"workingDirectory":{"type":"string"},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"elevated":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_get_info",
                 "Get the child desktop geometry, virtual screen bounds, cursor position, DPI and current session id.",
                 """
@@ -40,9 +94,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_screenshot",
-                "Capture the child desktop as PNG. Optional coordinates capture a region. Coordinates are child-desktop screen coordinates.",
+                "Capture the child desktop as PNG. Optional coordinates capture a region. Coordinates are child-desktop screen coordinates. transport=rdp captures the RDP client window through Windows.Graphics.Capture, which can bypass in-session screen-capture blocking; scale=native temporarily resizes the window to the child resolution for a 1:1 image.",
                 """
-                {"type":"object","properties":{"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"additionalProperties":false}
+                {"type":"object","properties":{"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"},"scale":{"type":"string","enum":["viewport","native"],"default":"viewport"}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_move",
@@ -70,7 +124,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_keyboard_text",
-                "Type Unicode text into the focused child-desktop window using keyboard input.",
+                "Type text into the focused child-desktop window.",
                 """
                 {"type":"object","properties":{"text":{"type":"string","maxLength":100000}},"required":["text"],"additionalProperties":false}
                 """),
@@ -112,15 +166,51 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_launch_process",
-                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened.",
+                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task.",
                 """
-                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"}},"required":["target"],"additionalProperties":false}
+                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false}},"required":["target"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_kill_process",
-                "Terminate a process by process id. Only processes in the child session may be terminated.",
+                "Terminate a process by process id. Only processes in the child session may be terminated. elevated=true terminates it with the host administrator token; elevated=false falls back to that token when the agent is denied.",
                 """
-                {"type":"object","properties":{"processId":{"type":"integer","minimum":1}},"required":["processId"],"additionalProperties":false}
+                {"type":"object","properties":{"processId":{"type":"integer","minimum":1},"elevated":{"type":"boolean","default":false}},"required":["processId"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_tree",
+                "Read the UI Automation tree of a child-desktop window. windowId defaults to the foreground child window. Returns elementId values usable by the other desktop_uia_* tools.",
+                """
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300}},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_find",
+                "Find UI Automation elements in a child-desktop window by name, automationId, className and/or controlType. Returns elementId values usable by the other desktop_uia_* tools.",
+                """
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"name":{"type":"string"},"automationId":{"type":"string"},"className":{"type":"string"},"controlType":{"type":"string"},"maxResults":{"type":"integer","minimum":1,"maximum":100,"default":20}},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_get",
+                "Read properties, bounds and supported UI Automation patterns of a cached element.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1}},"required":["elementId"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_invoke",
+                "Invoke, select, toggle, expand, collapse or focus a cached UI Automation element. action=click tries semantic patterns first and falls back to a mouse click at the element center.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"action":{"type":"string","enum":["invoke","select","toggle","expand","collapse","focus","click"],"default":"invoke"}},"required":["elementId"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_set_value",
+                "Write text into a cached element that supports UI Automation ValuePattern.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"text":{"type":"string","maxLength":100000}},"required":["elementId","text"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_uia_get_text",
+                "Read text from a cached element using TextPattern, ValuePattern or its name. maxLength bounds the returned string.",
+                """
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"maxLength":{"type":"integer","minimum":1,"maximum":1000000,"default":10000}},"required":["elementId"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_clipboard_read",

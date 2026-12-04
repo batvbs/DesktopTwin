@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Windows.Threading;
 using DesktopTwin.Interop;
@@ -138,6 +139,7 @@ internal sealed class SessionAgentService : IDisposable
     private DateTime _lastRequestSeen = DateTime.MinValue;
     private long _lastLaunchTickCount = -1;
     private ChildSessionIdentity? _lastLaunchIdentity;
+    private ChildSessionIdentity? _acceptedLimitedFallbackIdentity;
     private string? _hotkeyArgument;
     private string? _controlPipeArgument;
 
@@ -236,6 +238,14 @@ internal sealed class SessionAgentService : IDisposable
     /// 分身端请求切换。总在 UI 线程触发。
     /// </summary>
     public event EventHandler? SwitchRequested;
+
+    /// <summary>
+    /// 管理员权限启动失败、已降级为普通权限代理时触发一次。
+    /// 参数是面向日志/通知的降级原因。
+    /// </summary>
+    public event EventHandler<string>? ElevationFallback;
+
+    private bool _elevationFallbackNotified;
 
     /// <summary>
     /// 分身端 exe 的落地路径。
@@ -399,127 +409,6 @@ internal sealed class SessionAgentService : IDisposable
         {
             return false;
         }
-    }
-
-    /// <summary>
-    /// 枚举当前子会话中的外壳门卫。只认会话号、登录时间与完整镜像路径，
-    /// 绝不按进程名或模糊路径放行。更新过程中仍运行的旧文件允许 .old 别名，
-    /// 但别名必须来自受保护的固定安装目录。
-    /// </summary>
-    internal static bool TryConfirmShellGateProcess(out string error)
-    {
-        error = string.Empty;
-        if (!TryCaptureChildSessionIdentity(out var identity, out error))
-        {
-            return false;
-        }
-
-        if (!TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        var presence = ProbeShellGateProcess(identity);
-        if (presence != AgentProcessPresence.Matching)
-        {
-            error = presence switch
-            {
-                AgentProcessPresence.Absent => "子会话中没有已确认的外壳门卫进程。",
-                AgentProcessPresence.Conflict => "子会话中存在同名但路径不符的外壳门卫进程，拒绝继续。",
-                _ => "无法确认子会话外壳门卫进程的身份。"
-            };
-            return false;
-        }
-
-        if (!TryConfirmChildSessionIdentity(identity, out error))
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    private static AgentProcessPresence ProbeShellGateProcess(ChildSessionIdentity identity)
-    {
-        if (!identity.IsComplete)
-        {
-            return AgentProcessPresence.Unknown;
-        }
-
-        var processName = Path.GetFileNameWithoutExtension(ShellGateFileName);
-        Process[] candidates;
-        try
-        {
-            candidates = Process.GetProcessesByName(processName);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-                                              or System.ComponentModel.Win32Exception
-                                              or NotSupportedException
-                                              or System.Security.SecurityException)
-        {
-            AppLog.Warn("无法枚举外壳门卫候选进程，无法确认其存在。", exception);
-            return AgentProcessPresence.Unknown;
-        }
-
-        var identities = new List<(int? SessionId, string? ImagePath)>();
-        try
-        {
-            foreach (var process in candidates)
-            {
-                int? processSessionId = null;
-                try
-                {
-                    processSessionId = process.SessionId;
-                }
-                catch (Exception exception) when (exception is InvalidOperationException
-                                                      or System.ComponentModel.Win32Exception
-                                                      or NotSupportedException
-                                                      or System.Security.SecurityException)
-                {
-                    identities.Add((null, null));
-                    continue;
-                }
-
-                if (processSessionId <= 0)
-                {
-                    identities.Add((processSessionId, null));
-                    continue;
-                }
-
-                if ((uint)processSessionId.Value != identity.SessionId)
-                {
-                    continue;
-                }
-
-                string? processPath = null;
-                try
-                {
-                    processPath = process.MainModule?.FileName;
-                }
-                catch (Exception exception) when (exception is InvalidOperationException
-                                                      or System.ComponentModel.Win32Exception
-                                                      or NotSupportedException
-                                                      or System.Security.SecurityException)
-                {
-                    // 分类器会把身份不完整的候选判为 Unknown。
-                }
-
-                identities.Add((processSessionId, processPath));
-            }
-        }
-        finally
-        {
-            foreach (var process in candidates)
-            {
-                process.Dispose();
-            }
-        }
-
-        return ClassifyAgentProcessPresence(
-            DefaultShellGatePath,
-            identity,
-            identities,
-            [DefaultShellGatePath + ".old"]);
     }
 
     /// <summary>
@@ -734,9 +623,27 @@ internal sealed class SessionAgentService : IDisposable
             {
                 // 必须先让持久任务注册成功，后面才能删除旧的 Run 值。
                 // 任务失败时保留原 Run，用户至少不会失去原有的自启能力。
-                ChildSessionProcessLauncher.CreateOrUpdateSessionAgentLogonTask(
-                    AgentPath,
-                    arguments);
+                try
+                {
+                    ChildSessionProcessLauncher.CreateOrUpdateSessionAgentLogonTask(
+                        AgentPath,
+                        arguments,
+                        runAsAdministrator: true);
+                }
+                catch (Exception elevatedException) when (elevatedException is not OutOfMemoryException
+                                                              and not StackOverflowException)
+                {
+                    AppLog.Warn(
+                        "注册管理员权限的分身端登录任务失败，降级为普通权限任务。",
+                        elevatedException);
+                    ChildSessionProcessLauncher.CreateOrUpdateSessionAgentLogonTask(
+                        AgentPath,
+                        arguments,
+                        runAsAdministrator: false);
+                    ReportElevationFallback(
+                        "分身端登录任务无法使用管理员权限，已降级为普通权限；"
+                        + "管理员窗口的 UIA/键鼠不可用。");
+                }
             }
 
             if (startupPlan.RemoveRunValue)
@@ -784,6 +691,60 @@ internal sealed class SessionAgentService : IDisposable
     /// 不会弹 UAC。
     /// </summary>
     /// <returns>是否已下发启动任务。</returns>
+    private void ReportElevationFallback(string reason)
+    {
+        AppLog.Warn(reason);
+        if (_elevationFallbackNotified)
+        {
+            return;
+        }
+
+        _elevationFallbackNotified = true;
+        var handler = ElevationFallback;
+        if (handler != null)
+        {
+            handler(this, reason);
+        }
+    }
+
+    private static bool TryProbeControlPipe(string controlPipe)
+    {
+        var client = new SessionAgentControlClient();
+        using var arguments = JsonDocument.Parse("{}");
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                var result = client.ExecuteAsync(
+                        controlPipe,
+                        "desktop_get_info",
+                        arguments.RootElement,
+                        timeout.Token)
+                    .GetAwaiter()
+                    .GetResult();
+                if (result.Ok)
+                {
+                    return true;
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                // 代理可能还在初始化；短暂等待后重试有限次数。
+            }
+
+            Thread.Sleep(300);
+        }
+
+        return false;
+    }
+
+    private void MarkElevated()
+    {
+        _elevationFallbackNotified = false;
+    }
+
     public bool TryStartInChildSession()
     {
         ThrowIfDisposed();
@@ -839,6 +800,9 @@ internal sealed class SessionAgentService : IDisposable
 
             if (NeedsRestart)
             {
+                // 参数或代理文件变了，之前接受的低权限回退不再适用。
+                _acceptedLimitedFallbackIdentity = null;
+
                 // 参数或代理文件变过：不能相信 HasLiveAgentProcess 的缓存，必须重新
                 // 枚举当前子会话。只有精确匹配 AgentPath 的旧进程才允许被终止；
                 // 任何身份/路径不可读或不匹配都失败关闭，不能再拉起重复进程。
@@ -868,9 +832,28 @@ internal sealed class SessionAgentService : IDisposable
                 var presence = ProbeAgentProcess(identity);
                 if (presence == AgentProcessPresence.Matching)
                 {
-                    // 同参数代理已在运行，继续复用；只有 NeedsRestart 才进入替换流程。
-                    AppLog.Info("分身端已在运行，跳过本次拉起。");
-                    return false;
+                    if (!HasLimitedAgentProcess(identity))
+                    {
+                        // 同参数代理已在运行，继续复用；只有 NeedsRestart 才进入替换流程。
+                        AppLog.Info("分身端已在运行，跳过本次拉起。");
+                        return false;
+                    }
+
+                    if (_acceptedLimitedFallbackIdentity == identity)
+                    {
+                        // 同一个登录身份已经接受过普通权限回退，不能每次启动检查
+                        // 都把它终止再重试提权，否则热键和 MCP 会周期性中断。
+                        AppLog.Info("继续复用已接受普通权限回退的分身端。");
+                        return false;
+                    }
+
+                    // 旧版本代理以中等完整性运行，无法通过高完整性管道访问；
+                    // 先终止它，再在下面重新以管理员权限拉起一个。
+                    AppLog.Info("检测到普通权限的旧分身端，准备替换为管理员权限代理。");
+                    if (!TryStopExistingAgentProcess(identity, out _))
+                    {
+                        return false;
+                    }
                 }
 
                 if (presence == AgentProcessPresence.Conflict)
@@ -903,7 +886,21 @@ internal sealed class SessionAgentService : IDisposable
                 identity.LogonTimeUtc,
                 AgentPath,
                 BuildManagedAgentArguments(identity),
-                taskNamePrefix: "DesktopTwin-SessionAgent-");
+                taskNamePrefix: "DesktopTwin-SessionAgent-",
+                runAsAdministrator: true);
+            var fallbackUsed = false;
+            if (!ok)
+            {
+                AppLog.Warn("以管理员权限拉起分身端失败，尝试降级为普通权限。");
+                ok = ChildSessionProcessLauncher.RunInSession(
+                    identity.SessionId,
+                    identity.LogonTimeUtc,
+                    AgentPath,
+                    BuildManagedAgentArguments(identity),
+                    taskNamePrefix: "DesktopTwin-SessionAgent-",
+                    runAsAdministrator: false);
+                fallbackUsed = ok;
+            }
 
             // 启动器在登记任务前复核会话号与登录时间；分身端进程启动后还会
             // 自校验一次身份，避免会话号在两次检查之间被系统复用。这里再复核
@@ -918,12 +915,75 @@ internal sealed class SessionAgentService : IDisposable
                 return false;
             }
 
+            // 计划任务的 Highest 在账户没有管理员令牌时也会以普通权限运行；
+            // 必须按实际进程完整性决定是否走降级分支，不能只凭下发成功。
+            var integrityObserved = fallbackUsed;
+            if (ok && !fallbackUsed)
+            {
+                for (var attempt = 0; attempt < 10; attempt++)
+                {
+                    if (HasLimitedAgentProcess(identity))
+                    {
+                        fallbackUsed = true;
+                        integrityObserved = true;
+                        break;
+                    }
+
+                    var presence = ProbeAgentProcess(identity);
+                    if (presence == AgentProcessPresence.Matching)
+                    {
+                        integrityObserved = true;
+                        break;
+                    }
+
+                    if (presence == AgentProcessPresence.Conflict)
+                    {
+                        break;
+                    }
+
+                    Thread.Sleep(300);
+                }
+            }
+
+            // MCP 启用时，任务下发成功不等于控制通道可用。必须等当前登录
+            // 身份对应的管道握手成功，否则停止本次实例，不能把没有控制
+            // 通道的代理报告为在线。
+            if (ok
+                && !string.IsNullOrWhiteSpace(_controlPipeArgument)
+                && !TryProbeControlPipe(_controlPipeArgument))
+            {
+                AppLog.Warn("分身端控制管道未能完成握手，停止本次启动的代理。");
+                TryStopExistingAgentProcess(identity, out _);
+                return false;
+            }
+
             AppLog.Info(ok
                 ? Locale.Format("Agent.Started", identity.SessionId)
                 : Locale.Format("Agent.StartFailed", identity.SessionId));
 
             if (ok)
             {
+                if (fallbackUsed)
+                {
+                    // 通知必须等身份和控制通道都确认后再发布，避免过期会话
+                    // 的通知抑制新身份的通知。
+                    _acceptedLimitedFallbackIdentity = identity;
+                    ReportElevationFallback(
+                        "分身端无法以管理员权限启动，已降级为普通权限；"
+                        + "管理员窗口的 UIA/键鼠不可用，elevated=true 的启动/结束会由主进程处理。");
+                }
+                else if (integrityObserved)
+                {
+                    _acceptedLimitedFallbackIdentity = null;
+                    MarkElevated();
+                }
+                else
+                {
+                    // 计划任务延迟超过检测窗口：不能把“没看到进程”当成
+                    // 已提权，否则下次检查会反复终止普通权限代理。
+                    AppLog.Warn("无法确认分身端的实际权限，暂不标记为已提权。");
+                }
+
                 NeedsRestart = false;
                 // 进入启动宽限期：这段时间内即使没有心跳也按「在线」处理。
                 // 宽限必须绑定到本次下发任务的登录身份：会话号可能被复用，
@@ -1110,6 +1170,71 @@ internal sealed class SessionAgentService : IDisposable
         }
 
         return ClassifyAgentProcessPresence(AgentPath, identity, identities);
+    }
+
+    /// <summary>
+    /// 目标子会话里是否存在已确认是普通权限的分身端。
+    ///
+    /// 旧版本代理以中等完整性运行；升级后必须替换，否则高完整性管道会拒绝它，
+    /// 表现为代理「在线」但所有工具都不可用。读不到完整性时保守地返回 false，
+    /// 避免因为一次读取失败误杀正在工作的代理。
+    /// </summary>
+    private bool HasLimitedAgentProcess(ChildSessionIdentity identity)
+    {
+        var processName = Path.GetFileNameWithoutExtension(AgentFileName);
+        Process[] candidates;
+        try
+        {
+            candidates = Process.GetProcessesByName(processName);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException
+                                              or System.ComponentModel.Win32Exception
+                                              or NotSupportedException
+                                              or System.Security.SecurityException)
+        {
+            AppLog.Warn("无法枚举分身端候选进程，跳过权限级别检查。", exception);
+            return false;
+        }
+
+        try
+        {
+            foreach (var process in candidates)
+            {
+                int processSessionId;
+                string? processPath;
+                try
+                {
+                    processSessionId = process.SessionId;
+                    processPath = process.MainModule?.FileName;
+                }
+                catch (Exception exception) when (exception is InvalidOperationException
+                                                      or System.ComponentModel.Win32Exception
+                                                      or NotSupportedException
+                                                      or System.Security.SecurityException)
+                {
+                    continue;
+                }
+
+                if (!IsMatchingAgentProcess(AgentPath, identity, processSessionId, processPath))
+                {
+                    continue;
+                }
+
+                if (ChildSessionProcessLauncher.IsProcessElevated(process.Id) == false)
+                {
+                    return true;
+                }
+            }
+        }
+        finally
+        {
+            foreach (var process in candidates)
+            {
+                process.Dispose();
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

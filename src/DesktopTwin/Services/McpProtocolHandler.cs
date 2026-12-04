@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -29,11 +30,16 @@ internal sealed class McpProtocolHandler
 
     private readonly IMcpAgentBridge _agentBridge;
     private readonly Func<string?> _pipeNameProvider;
+    private readonly IMcpHostController? _hostController;
 
-    public McpProtocolHandler(IMcpAgentBridge agentBridge, Func<string?> pipeNameProvider)
+    public McpProtocolHandler(
+        IMcpAgentBridge agentBridge,
+        Func<string?> pipeNameProvider,
+        IMcpHostController? hostController = null)
     {
         _agentBridge = agentBridge;
         _pipeNameProvider = pipeNameProvider;
+        _hostController = hostController;
     }
 
     public async Task<JsonNode?> HandleAsync(
@@ -161,6 +167,9 @@ internal sealed class McpProtocolHandler
             ["instructions"] =
                 "Controls the isolated Windows child-session desktop hosted by DesktopTwin. "
                 + "Start with desktop_get_info and desktop_screenshot. Use desktop_list_windows before focusing or closing a window. "
+                + "Use desktop_session_* to start, log off, disconnect, reconnect, mute, resize or switch input mode. "
+                + "Use desktop_uia_* for accessibility automation and desktop_terminal_exec for shell commands (elevated=true for administrator). "
+                + "Mouse and keyboard tools inject inside the child session only. "
                 + "Coordinates are child-desktop screen coordinates; mouse and keyboard input never target the host desktop."
         };
     }
@@ -195,9 +204,42 @@ internal sealed class McpProtocolHandler
             return Error(id, -32602, argumentError);
         }
 
+        var transport = ReadString(arguments["transport"]);
+        var rdpTransport = string.Equals(transport, "rdp", StringComparison.OrdinalIgnoreCase);
+        var autoTransport = string.Equals(transport, "auto", StringComparison.OrdinalIgnoreCase);
+        var screenshotTool = McpHostController.ScreenshotTools.Contains(toolName);
+        var screenshotNative = screenshotTool
+                               && string.Equals(
+                                   ReadString(arguments["scale"]),
+                                   "native",
+                                   StringComparison.OrdinalIgnoreCase);
+        var elevatableTool = McpHostController.ElevatableTools.Contains(toolName);
+        var elevated = ReadBoolean(arguments["elevated"]);
+
+        // 会话管理工具由主进程直接执行，不依赖分身端代理是否在线。
+        // 截图只有 transport=rdp 时走 WGC；进程工具只有 elevated=true 时走主进程。
+        if (_hostController is not null
+            && _hostController.Handles(toolName)
+            && (!screenshotTool || rdpTransport)
+            && (!elevatableTool || elevated))
+        {
+            return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
+            // 分身代理不在线时，auto/rdp 截图仍可改走主进程的 RDP 捕获通道。
+            if (screenshotTool
+                && autoTransport
+                && screenshotNative
+                && _hostController is not null)
+            {
+                return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
@@ -224,6 +266,30 @@ internal sealed class McpProtocolHandler
 
         if (!agentResult.Ok)
         {
+            // auto 模式：代理截图失败时尝试主进程 RDP 捕获，给调用方一次
+            // 透明的回退机会。
+            if (_hostController is not null
+                && screenshotTool
+                && autoTransport
+                && screenshotNative)
+            {
+                var fallback = await _hostController
+                    .ExecuteAsync(toolName, arguments, cancellationToken)
+                    .ConfigureAwait(false);
+                if (fallback.Ok)
+                {
+                    return Result(
+                        id,
+                        screenshotTool
+                            ? BuildScreenshotResult(fallback.Payload)
+                            : BuildJsonResult(fallback.Payload));
+                }
+
+                AppLog.Warn(
+                    "MCP auto 模式回退 RDP 失败："
+                    + (fallback.ErrorMessage ?? "未知原因"));
+            }
+
             return Result(id, ToolError(
                 agentResult.ErrorCode ?? "agent_error",
                 agentResult.ErrorMessage ?? "分身代理执行失败。"));
@@ -234,11 +300,54 @@ internal sealed class McpProtocolHandler
             return Result(id, ToolError("invalid_agent_response", "分身代理返回的结果不是 JSON 对象。"));
         }
 
+        // 有些程序会让 GDI 截图返回纯黑；auto 模式再试一次 RDP 画面。
+        if (screenshotTool
+            && autoTransport
+            && screenshotNative
+            && _hostController is not null
+            && IsLikelyBlankScreenshot(agentResult.Result))
+        {
+            var fallback = await _hostController
+                .ExecuteAsync(toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
+            if (fallback.Ok)
+            {
+                return Result(id, BuildScreenshotResult(fallback.Payload));
+            }
+
+            AppLog.Warn(
+                "MCP auto 截图回退 RDP 失败："
+                + (fallback.ErrorMessage ?? "未知原因"));
+        }
+
+        return Result(
+            id,
+            screenshotTool
+                ? BuildScreenshotResult(agentResult.Result)
+                : BuildJsonResult(agentResult.Result));
+    }
+
+    private async Task<JsonObject> ExecuteHostToolAsync(
+        JsonNode? id,
+        string toolName,
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        var hostResult = await _hostController!
+            .ExecuteAsync(toolName, arguments, cancellationToken)
+            .ConfigureAwait(false);
+        if (!hostResult.Ok)
+        {
+            return Result(id, ToolError(
+                hostResult.ErrorCode ?? "session_error",
+                hostResult.ErrorMessage ?? "会话操作失败。"));
+        }
+
         return Result(
             id,
             toolName == "desktop_screenshot"
-                ? BuildScreenshotResult(agentResult.Result)
-                : BuildJsonResult(agentResult.Result));
+                ? BuildScreenshotResult(hostResult.Payload)
+                : BuildJsonResult(hostResult.Payload));
     }
 
     private static string? ValidateArguments(JsonObject schema, JsonObject arguments)
@@ -547,6 +656,53 @@ internal sealed class McpProtocolHandler
             out value);
     }
 
+    private static JsonObject BuildScreenshotResult(JsonObject result)
+    {
+        using var document = JsonDocument.Parse(result.ToJsonString());
+        return BuildScreenshotResult(document.RootElement.Clone());
+    }
+
+    /// <summary>
+    /// 判断代理截图是否几乎全黑。auto 模式据此回退到 RDP 画面；
+    /// 只采样 16×16 个点，避免对大图逐像素解码。
+    /// </summary>
+    private static bool IsLikelyBlankScreenshot(JsonElement result)
+    {
+        if (!result.TryGetProperty("data", out var dataElement)
+            || dataElement.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        try
+        {
+            var bytes = Convert.FromBase64String(dataElement.GetString() ?? string.Empty);
+            using var stream = new MemoryStream(bytes);
+            using var bitmap = new System.Drawing.Bitmap(stream);
+            var stepX = Math.Max(1, bitmap.Width / 16);
+            var stepY = Math.Max(1, bitmap.Height / 16);
+            for (var y = 0; y < bitmap.Height; y += stepY)
+            {
+                for (var x = 0; x < bitmap.Width; x += stepX)
+                {
+                    var color = bitmap.GetPixel(x, y);
+                    if (color.R > 8 || color.G > 8 || color.B > 8)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+        catch (Exception exception) when (exception is ArgumentException
+                                              or IOException
+                                              or FormatException)
+        {
+            return false;
+        }
+    }
+
     private static JsonObject BuildScreenshotResult(JsonElement result)
     {
         var data = result.TryGetProperty("data", out var dataElement) && dataElement.ValueKind == JsonValueKind.String
@@ -561,6 +717,10 @@ internal sealed class McpProtocolHandler
         var height = result.TryGetProperty("height", out var heightElement) && heightElement.TryGetInt32(out var parsedHeight)
             ? parsedHeight
             : 0;
+        var warning = result.TryGetProperty("warning", out var warningElement)
+                      && warningElement.ValueKind == JsonValueKind.String
+            ? warningElement.GetString()
+            : null;
 
         if (string.IsNullOrWhiteSpace(data))
         {
@@ -581,13 +741,26 @@ internal sealed class McpProtocolHandler
                 {
                     ["type"] = "text",
                     ["text"] = $"Child desktop screenshot captured ({width} x {height})."
+                               + (string.IsNullOrWhiteSpace(warning) ? string.Empty : " " + warning)
                 }
             },
             ["isError"] = false
         };
     }
 
-    private static JsonObject BuildJsonResult(JsonElement result)
+    private static JsonObject BuildJsonResult(JsonObject result) =>
+        BuildJsonResultText(result.ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true
+        }));
+
+    private static JsonObject BuildJsonResult(JsonElement result) =>
+        BuildJsonResultText(JsonSerializer.Serialize(result, new JsonSerializerOptions
+        {
+            WriteIndented = true
+        }));
+
+    private static JsonObject BuildJsonResultText(string text)
     {
         return new JsonObject
         {
@@ -596,10 +769,7 @@ internal sealed class McpProtocolHandler
                 new JsonObject
                 {
                     ["type"] = "text",
-                    ["text"] = JsonSerializer.Serialize(result, new JsonSerializerOptions
-                    {
-                        WriteIndented = true
-                    })
+                    ["text"] = text
                 }
             },
             ["isError"] = false
@@ -626,6 +796,11 @@ internal sealed class McpProtocolHandler
     {
         return node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
     }
+
+    private static bool ReadBoolean(JsonNode? node) =>
+        node is JsonValue value
+        && value.TryGetValue<bool>(out var result)
+        && result;
 
     private static JsonObject Result(JsonNode? id, JsonObject result) => new()
     {

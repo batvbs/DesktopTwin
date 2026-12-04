@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
 
 namespace DesktopTwinSessionAgent
 {
@@ -166,6 +167,109 @@ namespace DesktopTwinSessionAgent
             return 0;
         }
 
+        private const uint GenericWrite = 0x40000000;
+        private const uint FileShareAll = 0x00000007;
+        private const uint OpenAlways = 4;
+        private const uint CreateAlways = 2;
+        private const uint FileAttributeNormal = 0x00000080;
+        private const uint FileFlagOpenReparsePoint = 0x00200000;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string fileName,
+            uint desiredAccess,
+            uint shareMode,
+            IntPtr securityAttributes,
+            uint creationDisposition,
+            uint flagsAndAttributes,
+            IntPtr templateFile);
+
+        private static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path))
+                {
+                    return false;
+                }
+
+                FileAttributes attributes = File.GetAttributes(path);
+                return (attributes & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        private static void EnsureSafeWritePath(string path)
+        {
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory) && IsReparsePoint(directory))
+            {
+                throw new IOException("拒绝写入重解析点目录：" + directory);
+            }
+
+            if (IsReparsePoint(path))
+            {
+                throw new IOException("拒绝写入重解析点文件：" + path);
+            }
+        }
+
+        private static void WriteAllTextNoReparse(string path, string text, Encoding encoding)
+        {
+            EnsureSafeWritePath(path);
+            using (SafeFileHandle handle = CreateFileW(
+                       path,
+                       GenericWrite,
+                       FileShareAll,
+                       IntPtr.Zero,
+                       OpenAlways,
+                       FileAttributeNormal | FileFlagOpenReparsePoint,
+                       IntPtr.Zero))
+            {
+                if (handle.IsInvalid)
+                {
+                    throw new IOException("无法安全打开文件：" + path);
+                }
+
+                using (FileStream stream = new FileStream(handle, FileAccess.Write))
+                {
+                    // FILE_FLAG_OPEN_REPARSE_POINT 不能与 CREATE_ALWAYS 组合；
+                    // 用 OPEN_ALWAYS 打开后显式截断，保持覆盖写入语义。
+                    stream.SetLength(0);
+                    byte[] bytes = encoding.GetBytes(text);
+                    stream.Write(bytes, 0, bytes.Length);
+                }
+            }
+        }
+
+        private static void AppendTextNoReparse(string path, string text, Encoding encoding)
+        {
+            EnsureSafeWritePath(path);
+            using (SafeFileHandle handle = CreateFileW(
+                       path,
+                       GenericWrite,
+                       FileShareAll,
+                       IntPtr.Zero,
+                       OpenAlways,
+                       FileAttributeNormal | FileFlagOpenReparsePoint,
+                       IntPtr.Zero))
+            {
+                if (handle.IsInvalid)
+                {
+                    throw new IOException("无法安全打开文件：" + path);
+                }
+
+                using (FileStream stream = new FileStream(handle, FileAccess.Write))
+                {
+                    stream.Seek(0, SeekOrigin.End);
+                    byte[] bytes = encoding.GetBytes(text);
+                    stream.Write(bytes, 0, bytes.Length);
+                }
+            }
+        }
+
         /// <summary>
         /// 门卫诊断日志独立于普通代理，且任何日志失败都不能影响隔离。
         /// </summary>
@@ -179,7 +283,7 @@ namespace DesktopTwinSessionAgent
                     "logs");
                 Directory.CreateDirectory(directory);
                 string path = Path.Combine(directory, "session-gate.log");
-                File.AppendAllText(
+                AppendTextNoReparse(
                     path,
                     DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)
                     + " [" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)
@@ -442,19 +546,24 @@ namespace DesktopTwinSessionAgent
 
             if (!string.IsNullOrEmpty(controlPipe))
             {
-                try
+                if (!TryStartControlServer(controlPipe, hostSessionId))
                 {
-                    _controlServer = new SessionAgentControlServer(
-                        controlPipe,
-                        hostSessionId,
-                        Log);
-                    _controlServer.Start();
-                    Log("MCP 控制管道已启动。");
-                }
-                catch (Exception ex)
-                {
-                    _controlServer = null;
-                    Log("MCP 控制管道启动失败: " + ex.Message);
+                    // 完整性读取可能只是暂时失败；保持拒绝监听，但有界重试，
+                    // 避免代理永久只有心跳却没有控制通道。
+                    var controlRetry = new System.Windows.Forms.Timer();
+                    var attempts = 0;
+                    controlRetry.Interval = 5000;
+                    controlRetry.Tick += delegate
+                    {
+                        attempts++;
+                        if (TryStartControlServer(controlPipe, hostSessionId)
+                            || attempts >= 12)
+                        {
+                            controlRetry.Stop();
+                            controlRetry.Dispose();
+                        }
+                    };
+                    controlRetry.Start();
                 }
             }
 
@@ -512,7 +621,7 @@ namespace DesktopTwinSessionAgent
                 {
                     long ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
                     string json = "{\"ts\": " + ts.ToString() + ", \"source\": \"session-agent\"}";
-                    File.WriteAllText(_requestPath, json, new UTF8Encoding(false));
+                    WriteAllTextNoReparse(_requestPath, json, new UTF8Encoding(false));
                     Log("切换请求已写入");
                 }
                 catch (Exception ex)
@@ -653,12 +762,32 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        private static bool TryStartControlServer(string controlPipe, int hostSessionId)
+        {
+            try
+            {
+                var server = new SessionAgentControlServer(
+                    controlPipe,
+                    hostSessionId,
+                    Log);
+                server.Start();
+                _controlServer = server;
+                Log("MCP 控制管道已启动。");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _controlServer = null;
+                Log("MCP 控制管道启动失败: " + ex.Message);
+                return false;
+            }
+        }
+
         private static void WriteHeartbeat()
         {
             try
             {
                 long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
-                byte[] payload = new UTF8Encoding(false).GetBytes(now.ToString());
 
                 // 先写临时文件再整体替换。直接 FileMode.Create 会先把原文件截断，
                 // 主程序恰好在这个窗口里读就会拿到空内容，把在线判成离线。
@@ -670,20 +799,22 @@ namespace DesktopTwinSessionAgent
 
                 try
                 {
-                    using (FileStream stream = new FileStream(
-                               temporaryPath,
-                               FileMode.Create,
-                               FileAccess.Write,
-                               FileShare.ReadWrite | FileShare.Delete))
-                    {
-                        stream.Write(payload, 0, payload.Length);
-                    }
+                    WriteAllTextNoReparse(temporaryPath, now.ToString(CultureInfo.InvariantCulture), new UTF8Encoding(false));
 
                     try
                     {
                         if (File.Exists(_heartbeatPath))
                         {
-                            File.Replace(temporaryPath, _heartbeatPath, null);
+                            // 重解析点必须删除链接本身，不能跟随到目标。
+                            if (IsReparsePoint(_heartbeatPath))
+                            {
+                                File.Delete(_heartbeatPath);
+                                File.Move(temporaryPath, _heartbeatPath);
+                            }
+                            else
+                            {
+                                File.Replace(temporaryPath, _heartbeatPath, null);
+                            }
                         }
                         else
                         {
@@ -692,8 +823,14 @@ namespace DesktopTwinSessionAgent
                     }
                     catch (IOException)
                     {
-                        // 替换被占用时退回直接覆盖：心跳宁可冒一次截断风险，也不能整个停掉。
-                        File.Copy(temporaryPath, _heartbeatPath, true);
+                        // 替换被占用时删除旧链接后再发布；绝不 Copy 到可能被
+                        // 重定向的目标上。
+                        if (File.Exists(_heartbeatPath))
+                        {
+                            File.Delete(_heartbeatPath);
+                        }
+
+                        File.Move(temporaryPath, _heartbeatPath);
                     }
                 }
                 finally
@@ -717,7 +854,7 @@ namespace DesktopTwinSessionAgent
             }
         }
 
-        private static void Log(string message)
+        internal static void Log(string message)
         {
             try
             {
@@ -726,7 +863,7 @@ namespace DesktopTwinSessionAgent
                     Directory.CreateDirectory(Path.GetDirectoryName(_logPath));
                     string line = DateTime.Now.ToString("MM-dd HH:mm:ss") + "  pid="
                         + Process.GetCurrentProcess().Id + "  " + message;
-                    File.AppendAllText(_logPath, line + "\r\n", new UTF8Encoding(false));
+                    AppendTextNoReparse(_logPath, line + "\r\n", new UTF8Encoding(false));
 
                     // 涨到 1 MB 就转存，防止异常循环把磁盘写满。
                     _logLines++;

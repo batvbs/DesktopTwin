@@ -57,7 +57,8 @@ internal static class RepairRestartService
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
                                               or PlatformNotSupportedException
-                                              or PrivilegeNotHeldException)
+                                              or PrivilegeNotHeldException
+                                              or InvalidOperationException)
         {
             AppLog.Warn("加固修复目录失败，拒绝创建 SYSTEM 重启任务。", exception);
             return new EnvironmentFixer.Result(
@@ -727,7 +728,16 @@ internal static class RepairRestartPaths
         var desktopTwin = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "DesktopTwin");
-        HardenDirectory(desktopTwin);
+        // 与 MCP 令牌目录共用同一套父目录 ACL，避免两处互相覆盖后
+        // 非管理员代理无法遍历 Agent。先确保目录存在并接管所有权，
+        // 再设置 ACL。
+        if (!Directory.Exists(desktopTwin))
+        {
+            Directory.CreateDirectory(desktopTwin);
+        }
+
+        TakeOwnership(desktopTwin);
+        McpTokenStore.HardenDesktopTwinRoot(desktopTwin);
         HardenDirectory(Path.Combine(desktopTwin, "repair"));
         return Root;
     }

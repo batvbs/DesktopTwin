@@ -289,8 +289,9 @@ public sealed class McpSettings
     public int Port { get; set; } = DefaultPort;
 
     /// <summary>
-    /// 访问令牌。为空时由主程序生成 256 位随机值。
+    /// 访问令牌。运行时从管理员 ACL 保护的独立文件加载，不写入 settings.json。
     /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public string AccessToken { get; set; } = string.Empty;
 
     /// <summary>

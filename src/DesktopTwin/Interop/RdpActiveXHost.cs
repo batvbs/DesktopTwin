@@ -27,8 +27,10 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 {
     // Windows 10+ 自带的非脚本化 RDP ActiveX 控件（MsRdpClient10）。
     private const string RdpClientClsid = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
+    // SendKeys 的 pbArrayKeyUp 是 2 字节 VARIANT_BOOL 数组。
     private const short VariantFalse = 0;
     private const short VariantTrue = -1;
+
     private const int RedirectAudioToClient = 0;
     private const int DisableRemoteAudio = 2;
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(1);
@@ -196,8 +198,6 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// 可随时被用户改动的设置，否则连接使用 Explorer 时可能跳过门卫检查，
     /// 或连接使用门卫时误按 Explorer 模式收尾。
     /// </summary>
-    internal bool UsesAlternateShell => _useAlternateShell;
-
     internal void ConnectToChildSession(DrawingSize desktopSize)
     {
         if (ConnectedState != 0)
@@ -250,22 +250,31 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         var hookMode = GetSafeKeyboardHookMode(
             _sendSystemShortcutsToRemote,
             _inputBlocked);
-        RunComStep(Locale.Get("Rdp.Step.ShortcutTarget"), () =>
+        try
         {
-            SetComProperty(securedSettings, "KeyboardHookMode", hookMode);
-
-            // 这个属性既决定 RDP 是否安装本机键盘钩子，也决定组合键是否转发到
-            // 远程会话。观看模式下读不回来或值不一致时不能继续连接，否则本地
-            // 热键可能被远程会话截获。
-            var actual = GetComProperty(securedSettings, "KeyboardHookMode");
-            if (!MatchesKeyboardHookMode(actual, hookMode))
+            RunComStep(Locale.Get("Rdp.Step.ShortcutTarget"), () =>
             {
-                throw new COMException(
-                    $"KeyboardHookMode 读回 {actual ?? "(空)"}，期望 {hookMode}。");
-            }
+                SetComProperty(securedSettings, "KeyboardHookMode", hookMode);
 
-            AppLog.Info($"KeyboardHookMode 已写入 {hookMode}，读回 {actual}。");
-        });
+                // 这个属性既决定 RDP 是否安装本机键盘钩子，也决定组合键是否转发到
+                // 远程会话。读不回来或值不一致时只记录日志，不阻止用户连接。
+                var actual = GetComProperty(securedSettings, "KeyboardHookMode");
+                if (!MatchesKeyboardHookMode(actual, hookMode))
+                {
+                    AppLog.Warn(
+                        $"KeyboardHookMode 读回 {actual ?? "(空)"}，期望 {hookMode}；继续连接。");
+                }
+                else
+                {
+                    AppLog.Info($"KeyboardHookMode 已写入 {hookMode}，读回 {actual}。");
+                }
+            });
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn("KeyboardHookMode 设置或读回失败，继续连接。", exception);
+        }
         RunComStep(Locale.Get("Rdp.Step.AudioRedirection"), () =>
             SetComProperty(
                 securedSettings,
@@ -421,6 +430,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
         SendShortcut(strokes, "Win+Tab");
     }
+
+    /// <summary>控件当前实际生效的自适应缩放状态（可能被临时覆盖，未写回设置）。</summary>
+    internal bool IsSmartSizingActive => _smartSizingEnabled;
 
     internal void SetSmartSizing(bool enabled)
     {
@@ -676,8 +688,10 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         var hookMode = readKeyboardHookMode();
         if (!MatchesKeyboardHookMode(hookMode, expectedKeyboardHookMode))
         {
-            throw new COMException(
-                $"连接前 KeyboardHookMode 读回 {hookMode ?? "(空)"}，期望 {expectedKeyboardHookMode}。");
+            // 与运行期策略保持一致：键盘钩子未确认时只记录日志，不阻止连接。
+            AppLog.Warn(
+                $"连接前 KeyboardHookMode 读回 {hookMode ?? "(空)"}，"
+                + $"期望 {expectedKeyboardHookMode}；继续连接。");
         }
 
         if (requireClipboardIsolation)
@@ -1234,20 +1248,58 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             var stroke = strokes[index];
             keyUpStates[index] = stroke.IsKeyUp ? VariantTrue : VariantFalse;
-            keyData[index] = CreateRdpScanCode(stroke.Key);
+            keyData[index] = CreateRdpKeyData(
+                stroke.Key.ScanCode,
+                stroke.Key.IsExtended,
+                stroke.IsKeyUp);
         }
 
-        var nonScriptableClient = (IMsRdpClientNonScriptable)GetRequiredOcx();
-        nonScriptableClient.SendKeys(
-            strokes.Length,
-            ref keyUpStates[0],
-            ref keyData[0]);
+        SendScanCodeEvents(strokes.Length, keyUpStates, keyData);
     }
 
-    private static int CreateRdpScanCode(RemoteKey key)
+    private void SendScanCodeEvents(int count, short[] keyUpStates, int[] keyData)
     {
-        const int extendedScanCodeFlag = 0x0100;
-        return key.ScanCode | (key.IsExtended ? extendedScanCodeFlag : 0);
+        // SendKeys 单次最多 20 个键，超过会返回 E_INVALIDARG。
+        const int maxKeysPerCall = 20;
+        var keyUpHandle = GCHandle.Alloc(keyUpStates, GCHandleType.Pinned);
+        var keyDataHandle = GCHandle.Alloc(keyData, GCHandleType.Pinned);
+        try
+        {
+            var nonScriptableClient = (IMsRdpClientNonScriptable)GetRequiredOcx();
+            var keyUpBase = keyUpHandle.AddrOfPinnedObject();
+            var keyDataBase = keyDataHandle.AddrOfPinnedObject();
+            for (var offset = 0; offset < count; offset += maxKeysPerCall)
+            {
+                var size = Math.Min(maxKeysPerCall, count - offset);
+                nonScriptableClient.SendKeys(
+                    size,
+                    IntPtr.Add(keyUpBase, offset * sizeof(short)),
+                    IntPtr.Add(keyDataBase, offset * sizeof(int)));
+            }
+        }
+        finally
+        {
+            keyUpHandle.Free();
+            keyDataHandle.Free();
+        }
+    }
+
+    internal static int CreateRdpKeyData(int scanCode, bool extended, bool isKeyUp)
+    {
+        // SendKeys 的 keyData 按 WM_KEYDOWN 的 lParam 解释：重复次数 1
+        // 在低 16 位，扫描码在 16-23 位，扩展键标志在 24 位；
+        // 抬起事件还必须设置 previous-state（30）和 transition（31）位。
+        const int repeatCount = 1;
+        const int extendedKeyFlag = 0x01000000;
+        var data = repeatCount
+                   | ((scanCode & 0xFF) << 16)
+                   | (extended ? extendedKeyFlag : 0);
+        if (isKeyUp)
+        {
+            data |= unchecked((int)0xC0000000);
+        }
+
+        return data;
     }
 
     private void OnLoginComplete()
@@ -2143,10 +2195,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
         void NotifyRedirectDeviceChange(nuint wParam, nint lParam);
 
+        // VARIANT_BOOL*/LONG* 必须是真正的数组指针。用 ref short 时 COM
+        // 封送只会复制一个元素，numKeys>1 就会读到栈上的垃圾并返回 E_FAIL。
         void SendKeys(
             int numKeys,
-            [In] ref short keyUpStates,
-            [In] ref int keyData);
+            IntPtr pbArrayKeyUp,
+            IntPtr plKeyData);
     }
 
     private readonly record struct RemoteKey(int ScanCode, bool IsExtended);
