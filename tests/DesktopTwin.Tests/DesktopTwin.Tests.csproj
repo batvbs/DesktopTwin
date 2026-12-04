@@ -3,6 +3,9 @@
   <PropertyGroup>
     <!-- 被测项目是 WPF 应用，测试项目需要同样的 TFM 与 WPF 引用才能加载其类型 -->
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <!-- 应用使用 src/WgcProjection 的最小投影，测试项目不要再引入完整 SDK 投影。 -->
+    <IncludeWindowsSDKRefFrameworkReferences>false</IncludeWindowsSDKRefFrameworkReferences>
+    <WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

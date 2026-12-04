@@ -14,6 +14,10 @@ indent_size = 2
 [*.{md,markdown}]
 trim_trailing_whitespace = false
 
+[*.ps1]
+# Windows PowerShell 5.1 解析含非 ASCII 字符的脚本时需要 BOM
+charset = utf-8-bom
+
 [*.cs]
 # 项目约定：C# 文件使用 UTF-8 无 BOM
 charset = utf-8
