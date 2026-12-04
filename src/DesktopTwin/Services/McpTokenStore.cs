@@ -516,11 +516,13 @@ internal static class McpTokenStore
                     return false;
                 }
 
+                // 不要用 Modify/FullControl 做位测试：它们包含读/执行位，
+                // 与 ReadAndExecute 取交集永远非零，会把只读 ACE 误判为可写。
                 var writeRights = FileSystemRights.Write
-                                  | FileSystemRights.Modify
-                                  | FileSystemRights.FullControl
-                                  | FileSystemRights.TakeOwnership
-                                  | FileSystemRights.ChangePermissions;
+                                  | FileSystemRights.Delete
+                                  | FileSystemRights.DeleteSubdirectoriesAndFiles
+                                  | FileSystemRights.ChangePermissions
+                                  | FileSystemRights.TakeOwnership;
                 if ((rule.FileSystemRights & writeRights) != 0)
                 {
                     return false;
