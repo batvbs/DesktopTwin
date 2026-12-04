@@ -1583,6 +1583,11 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 释放 WGC 常驻捕获会话。MCP 关闭时调用；下次启用后首次截图会按需重建。
+    /// </summary>
+    internal void ResetWgcCapture() => RdpWgcCapture.ResetAll();
+
     private async Task<RdpScreenshotOutcome> CaptureRdpScreenshotCoreAsync(
         int? left,
         int? top,
@@ -3571,9 +3576,9 @@ public sealed class ChildSessionService : IDisposable
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
 
-        // 可见时预热 WGC，后续窗口被遮挡、最小化或隐藏时可以直接复用
-        // 常驻会话取帧，不必为了截图把窗口拉到前台。
-        if (_desktopWindow is { } captureWindow)
+        // WGC 只服务于 MCP 截图。MCP 关闭时不要预热，避免无谓地启动常驻捕获。
+        // 启用后第一次截图会按需建立会话，不需要在这里提前付出成本。
+        if (_settings.Current.Mcp.Enabled && _desktopWindow is { } captureWindow)
         {
             var captureHandle = new WindowInteropHelper(captureWindow).Handle;
             if (captureHandle != IntPtr.Zero)
