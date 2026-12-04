@@ -21,6 +21,7 @@ internal static class McpTokenStore
     private const string TokenFileName = "mcp-token.json";
     private static int _tokenRotated;
     private static int _rotationRequired;
+    private static readonly object Sync = new();
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true
@@ -69,6 +70,14 @@ internal static class McpTokenStore
     /// <param name="settingsPath">旧 settings.json 路径，用于一次性迁移。</param>
     /// <param name="createIfMissing">没有令牌时是否生成。</param>
     public static string Ensure(string settingsPath, bool createIfMissing)
+    {
+        lock (Sync)
+        {
+            return EnsureCore(settingsPath, createIfMissing);
+        }
+    }
+
+    private static string EnsureCore(string settingsPath, bool createIfMissing)
     {
         var directoryRepaired = EnsureDirectorySecurity();
         var fileTrusted = ReapplyFileSecurity();
