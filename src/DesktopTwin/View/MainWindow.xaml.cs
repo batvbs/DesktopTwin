@@ -12,6 +12,7 @@ using DesktopTwin.Services;
 using DesktopTwin.ViewModel;
 using Wpf.Ui.Controls;
 using DesktopTwin.Localization;
+using DrawingSize = System.Drawing.Size;
 
 namespace DesktopTwin.View;
 
@@ -73,6 +74,10 @@ public partial class MainWindow : FluentWindow
     private bool _smartSizingBeforeFullscreen;
     private DispatcherTimer? _barAutoHideTimer;
     private DispatcherTimer? _cursorWatchTimer;
+    private readonly DispatcherTimer _displayResizeTimer;
+    private readonly DispatcherTimer _displayConfirmationTimer;
+    private DrawingSize? _pendingDisplaySize;
+    private bool _displayResizeFailureNotified;
 
     /// <summary>
     /// 凭据框轮询间隔。取 400ms：比 AutoLoginService 的 600ms 略快，
@@ -176,6 +181,19 @@ public partial class MainWindow : FluentWindow
         RdpFormsHost.Child = RdpHost;
         RelativeInput = new RelativeInputController(this, settings, childSessionService);
 
+        _displayResizeTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(300)
+        };
+        _displayResizeTimer.Tick += OnDisplayResizeTick;
+        _displayConfirmationTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(3)
+        };
+        _displayConfirmationTimer.Tick += OnDisplayConfirmationTick;
+        RdpHost.LoginCompleted += OnDisplayLoginCompleted;
+        DesktopArea.SizeChanged += OnDesktopAreaSizeChanged;
+
         // Topmost 由 XAML 里的 OneWay 绑定驱动（MainWindow.xaml:20），
         // ViewModel 构造时已用设置里的值初始化 IsTopmost。
         // 这里绝不能再给 Topmost 赋值：对已有绑定的依赖属性调用 SetValue 会清掉绑定，
@@ -204,6 +222,109 @@ public partial class MainWindow : FluentWindow
         // 通知条的 IsOpen 是两向绑定的：窗口隐藏期间任何一次 ShowNotification
         // （例如 UU 串流已恢复）都会把它重新打开，而它是独立 HWND，会孤零零浮在桌面上。
         NotificationPopup.Opened += OnNotificationPopupOpened;
+    }
+
+    /// <summary>窗口视口对应的远端桌面尺寸；自动分辨率下由服务在连接前读取。</summary>
+    internal DrawingSize AvailableDesktopSize
+    {
+        get
+        {
+            if (DesktopArea.ActualWidth <= 0 || DesktopArea.ActualHeight <= 0)
+            {
+                return new DrawingSize(
+                    _settings.Current.Session.DesktopWidth,
+                    _settings.Current.Session.DesktopHeight);
+            }
+
+            return GetWindowDisplaySettings().DesktopSize;
+        }
+    }
+
+    internal void RequestAutomaticDesktopSize() => QueueDisplayResize();
+
+    internal RdpDisplaySettings GetWindowDisplaySettings()
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        return RdpDisplaySettings.FromViewport(
+            Math.Max(0, DesktopArea.ActualWidth - (_isFullscreen ? 0 : 6)),
+            Math.Max(0, DesktopArea.ActualHeight - (_isFullscreen ? 0 : 3)),
+            dpi.DpiScaleX);
+    }
+
+    private void OnDesktopAreaSizeChanged(object sender, SizeChangedEventArgs e) => QueueDisplayResize();
+
+    private void OnDisplayLoginCompleted(object? sender, EventArgs e)
+    {
+        _displayResizeFailureNotified = false;
+        QueueDisplayResize();
+    }
+
+    private void QueueDisplayResize()
+    {
+        RdpHost.DesktopScaleFactor = GetWindowDisplaySettings().ScaleFactor;
+        _displayResizeTimer.Stop();
+        if (_settings.Current.Session.AutomaticDesktopSize
+            && IsVisible
+            && WindowState != WindowState.Minimized)
+        {
+            _displayResizeTimer.Start();
+        }
+    }
+
+    private void OnDisplayResizeTick(object? sender, EventArgs e)
+    {
+        _displayResizeTimer.Stop();
+        if (!_settings.Current.Session.AutomaticDesktopSize
+            || !IsVisible
+            || WindowState == WindowState.Minimized)
+        {
+            return;
+        }
+
+        RdpHost.SetSmartSizing(true);
+        var settings = GetWindowDisplaySettings();
+        if (!RdpHost.UpdateDesktopDisplay(settings))
+        {
+            NotifyDisplayResizeFailure();
+            return;
+        }
+
+        if (RdpHost.ConnectedState != 1 || RdpHost.ReportedDesktopSize == settings.DesktopSize)
+        {
+            return;
+        }
+
+        _pendingDisplaySize = settings.DesktopSize;
+        _displayConfirmationTimer.Stop();
+        _displayConfirmationTimer.Start();
+    }
+
+    private void OnDisplayConfirmationTick(object? sender, EventArgs e)
+    {
+        _displayConfirmationTimer.Stop();
+        if (_settings.Current.Session.AutomaticDesktopSize
+            && RdpHost.ConnectedState == 1
+            && _pendingDisplaySize is { } size
+            && RdpHost.ReportedDesktopSize != size)
+        {
+            NotifyDisplayResizeFailure();
+        }
+
+        _pendingDisplaySize = null;
+    }
+
+    private void NotifyDisplayResizeFailure()
+    {
+        if (_displayResizeFailureNotified)
+        {
+            return;
+        }
+
+        _displayResizeFailureNotified = true;
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.NotifyAutomaticResolutionUnavailable();
+        }
     }
 
     /// <inheritdoc />
@@ -249,6 +370,12 @@ public partial class MainWindow : FluentWindow
         _credentialDialogWatchTimer = null;
 
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
+        _displayResizeTimer.Stop();
+        _displayResizeTimer.Tick -= OnDisplayResizeTick;
+        _displayConfirmationTimer.Stop();
+        _displayConfirmationTimer.Tick -= OnDisplayConfirmationTick;
+        RdpHost.LoginCompleted -= OnDisplayLoginCompleted;
+        DesktopArea.SizeChanged -= OnDesktopAreaSizeChanged;
 
         RelativeInput.Dispose();
         RdpFormsHost.Child = null;
@@ -692,8 +819,11 @@ public partial class MainWindow : FluentWindow
         }
 
         var session = _settings.Current.Session;
-        var desktopWidth = session.DesktopWidth;
-        var desktopHeight = session.DesktopHeight;
+        var desktopSize = session.AutomaticDesktopSize
+            ? _childSessionService.RenderedDesktopSize
+            : new DrawingSize(session.DesktopWidth, session.DesktopHeight);
+        var desktopWidth = desktopSize.Width;
+        var desktopHeight = desktopSize.Height;
 
         // 规则 1：分辨率一致，1:1 铺满。
         if (desktopWidth == monitorWidth && desktopHeight == monitorHeight)

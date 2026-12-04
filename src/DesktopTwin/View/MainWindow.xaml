@@ -192,6 +192,11 @@
                                              ToolTip="{Binding WindowSizeModeMenuToolTip}" />
                                 <Separator />
                                 <ui:MenuItem Header="{loc:Loc Menu.Resolution}">
+                                    <ui:MenuItem Command="{Binding UseAutomaticResolutionCommand}"
+                                                 Header="{loc:Loc Menu.Resolution.Automatic}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsAutomaticResolution, Mode=OneWay}" />
+                                    <Separator />
                                     <ui:MenuItem Command="{Binding SelectResolutionCommand}"
                                                  CommandParameter="1920x1080"
                                                  Header="1920 × 1080"
@@ -402,7 +407,8 @@
         </Popup>
 
         <!-- ===== 内容区：RDP 画面与连接引导 ===== -->
-        <Grid Grid.Row="1"
+        <Grid x:Name="DesktopArea"
+              Grid.Row="1"
               Background="Black">
             <b:Interaction.Behaviors>
                 <behaviors:WindowResizeBehavior AspectRatio="{Binding DesktopAspectRatio}"

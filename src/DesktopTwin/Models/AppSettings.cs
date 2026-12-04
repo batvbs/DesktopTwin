@@ -111,6 +111,12 @@ public sealed class SessionSettings
     public bool SmartSizing { get; set; }
 
     /// <summary>
+    /// 自动分辨率：远程桌面跟随窗口视口大小变化。
+    /// 默认关闭，保持用户显式选择的固定分辨率。
+    /// </summary>
+    public bool AutomaticDesktopSize { get; set; }
+
+    /// <summary>
     /// 拖动窗口边缘时是否保持 16:9 宽高比。
     /// </summary>
     public bool KeepAspectRatio { get; set; } = true;

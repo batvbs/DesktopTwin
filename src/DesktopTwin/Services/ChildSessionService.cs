@@ -459,9 +459,31 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>
     /// 分身桌面的逻辑分辨率。
     /// </summary>
-    public DrawingSize DesktopSize => new(
-        _settings.Current.Session.DesktopWidth,
-        _settings.Current.Session.DesktopHeight);
+    public DrawingSize DesktopSize => _settings.Current.Session.AutomaticDesktopSize
+        && _desktopWindow?.AvailableDesktopSize is { } available
+        ? available
+        : new DrawingSize(
+            _settings.Current.Session.DesktopWidth,
+            _settings.Current.Session.DesktopHeight);
+
+    /// <summary>RDP 实际确认的远端桌面尺寸；自动分辨率下作为截图/坐标换算的依据。</summary>
+    public DrawingSize RenderedDesktopSize =>
+        _desktopWindow?.RdpHost.ReportedDesktopSize ?? DesktopSize;
+
+    /// <summary>是否启用自动分辨率。</summary>
+    public bool AutomaticDesktopSizeEnabled => _settings.Current.Session.AutomaticDesktopSize;
+
+    /// <summary>切换到自动分辨率：远端桌面跟随窗口视口，不再使用固定分辨率。</summary>
+    public void UseAutomaticDesktopSize()
+    {
+        ThrowIfDisposed();
+        _settings.Current.Session.AutomaticDesktopSize = true;
+        _settings.Current.Session.SmartSizing = true;
+        _settings.SaveSoon();
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+        _desktopWindow?.RequestAutomaticDesktopSize();
+        RefreshState(Locale.Get("Svc.Status.AutomaticResolution"));
+    }
 
     /// <summary>
     /// 普通窗口模式的记忆位置。
@@ -1529,6 +1551,7 @@ public sealed class ChildSessionService : IDisposable
                     SessionSettings.MaxDesktopHeight));
         }
 
+        _settings.Current.Session.AutomaticDesktopSize = false;
         _settings.Current.Session.DesktopWidth = width;
         _settings.Current.Session.DesktopHeight = height;
         _settings.SaveSoon();
@@ -1628,7 +1651,7 @@ public sealed class ChildSessionService : IDisposable
             return ScreenshotFailure("主窗口句柄不可用。");
         }
 
-        var desktopSize = DesktopSize;
+        var desktopSize = RenderedDesktopSize;
         var regionLeft = left ?? 0;
         var regionTop = top ?? 0;
         var regionWidth = width ?? desktopSize.Width;
@@ -2746,6 +2769,7 @@ public sealed class ChildSessionService : IDisposable
             _desktopWindow.IsVisibleChanged -= OnDesktopWindowVisibilityChanged;
             _desktopWindow.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
             _desktopWindow.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
+            _desktopWindow.RdpHost.DesktopSizeChanged -= OnRdpDesktopSizeChanged;
             TryDisconnectRdpHost();
         }
 
@@ -2937,7 +2961,11 @@ public sealed class ChildSessionService : IDisposable
     {
         window.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
         window.RdpHost.LoginCompleted += OnRdpLoginCompleted;
+        window.RdpHost.DesktopSizeChanged += OnRdpDesktopSizeChanged;
     }
+
+    private void OnRdpDesktopSizeChanged(object? sender, EventArgs e) =>
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
 
     /// <summary>
     /// 给 RDP 客户端提供自动登录凭据。关闭开关或没存密码时返回 null，退回交互式输入。
@@ -3383,6 +3411,7 @@ public sealed class ChildSessionService : IDisposable
             // 等确认所有权后，再紧挨着替换控件解绑。
             window.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
             window.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
+            window.RdpHost.DesktopSizeChanged -= OnRdpDesktopSizeChanged;
             eventsDetached = true;
 
             await window.Dispatcher.InvokeAsync(window.RecreateRdpHost);

@@ -378,36 +378,45 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 当前分辨率是否为 1920 × 1080。
     /// </summary>
+    public bool IsAutomaticResolution => _settings.Current.Session.AutomaticDesktopSize;
+
+    public bool IsFixedResolution => !IsAutomaticResolution;
+
     public bool IsDefaultResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1920
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1920
         && _settings.Current.Session.DesktopHeight == 1080;
 
     /// <summary>
     /// 当前分辨率是否为 2560 × 1440。
     /// </summary>
     public bool IsQuadHdResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 2560
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 2560
         && _settings.Current.Session.DesktopHeight == 1440;
 
     /// <summary>
     /// 当前分辨率是否为 1600 × 900。
     /// </summary>
     public bool IsHdPlusResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1600
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1600
         && _settings.Current.Session.DesktopHeight == 900;
 
     /// <summary>
     /// 当前分辨率是否为 1280 × 720。
     /// </summary>
     public bool IsHdResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1280
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1280
         && _settings.Current.Session.DesktopHeight == 720;
 
     /// <summary>
     /// 当前分辨率不在预设列表里，也就是用户自定义的尺寸。
     /// </summary>
     public bool IsCustomResolutionSelected =>
-        !IsDefaultResolutionSelected
+        IsFixedResolution
+        && !IsDefaultResolutionSelected
         && !IsQuadHdResolutionSelected
         && !IsHdPlusResolutionSelected
         && !IsHdResolutionSelected;
@@ -415,8 +424,9 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 当前分辨率的显示文本，形如 <c>1920 × 1080</c>。
     /// </summary>
-    public string CurrentResolutionText =>
-        $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
+    public string CurrentResolutionText => IsAutomaticResolution
+        ? Locale.Get("Menu.Resolution.Automatic")
+        : $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
 
     /// <summary>
     /// 分身桌面的宽高比。窗口锁定与全屏黑边都按它算——DesktopTwin 的分辨率可配，
@@ -427,8 +437,11 @@ public partial class MainWindowViewModel : ObservableObject
         get
         {
             var session = _settings.Current.Session;
-            return session.DesktopHeight > 0
-                ? (double)session.DesktopWidth / session.DesktopHeight
+            var size = session.AutomaticDesktopSize
+                ? _childSessionService.RenderedDesktopSize
+                : new System.Drawing.Size(session.DesktopWidth, session.DesktopHeight);
+            return size.Height > 0
+                ? (double)size.Width / size.Height
                 : 16d / 9d;
         }
     }
@@ -2168,6 +2181,18 @@ public partial class MainWindowViewModel : ObservableObject
 
 
     /// <summary>
+    /// 切换为自动分辨率：远端桌面跟随窗口视口大小。
+    /// </summary>
+    [RelayCommand]
+    private void UseAutomaticResolution()
+    {
+        if (Execute(_childSessionService.UseAutomaticDesktopSize))
+        {
+            NotifyResolutionChanged();
+        }
+    }
+
+    /// <summary>
     /// 切换分辨率。参数形如 <c>1920x1080</c>。
     /// </summary>
     [RelayCommand]
@@ -2216,6 +2241,8 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void NotifyResolutionChanged()
     {
+        OnPropertyChanged(nameof(IsAutomaticResolution));
+        OnPropertyChanged(nameof(IsFixedResolution));
         OnPropertyChanged(nameof(IsDefaultResolutionSelected));
         OnPropertyChanged(nameof(IsQuadHdResolutionSelected));
         OnPropertyChanged(nameof(IsHdPlusResolutionSelected));
@@ -2896,6 +2923,13 @@ public partial class MainWindowViewModel : ObservableObject
         ShowNotification(
             Locale.Get("Menu.RelativeMouseMode"),
             Locale.Format("Notify.RelativeMouse.ChannelFailed", error),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
+
+    internal void NotifyAutomaticResolutionUnavailable() =>
+        ShowNotification(
+            Locale.Get("Notify.AutomaticResolution.Title"),
+            Locale.Get("Notify.AutomaticResolution.Message"),
             InfoBarSeverity.Warning,
             TimeSpan.FromSeconds(10));
 
