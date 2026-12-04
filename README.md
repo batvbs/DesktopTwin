@@ -93,8 +93,8 @@ DesktopTwin 做的事情就是：
 
    | 文件 | 说明 | 适用 |
    | --- | --- | --- |
-   | `DesktopTwin-<版本>.exe` | 自带 .NET 运行时，双击就能跑，约 70 MB | **不确定就选这个** |
-   | `DesktopTwin-<版本>-NET10.exe` | 约 7 MB，需先装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0) | 已经装了 .NET 10，或想省空间 |
+   | `DesktopTwin-<版本>.exe` | 自带 .NET 运行时，双击就能跑，约 76 MB | **不确定就选这个** |
+   | `DesktopTwin-<版本>-NET10.exe` | 约 33 MB，需先装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0) | 已经装了 .NET 10，或想省空间 |
 
    两个版本**功能完全一样**，不用都下。Release 页还有一份 `README.txt`，
    内容和下面这几条一致。

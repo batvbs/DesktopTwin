@@ -124,17 +124,32 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
 
           # 发布说明优先用仓库里手写的 build/release-notes/<tag>.md。
           # 自动生成的说明是一串 PR 标题，和 0.2.5 / 0.2.6 那种「更新内容 / 下载哪个文件 /
           # 校验值 / 从上一版升级」的结构对不上；没有对应文件时才退回自动生成。
-          $notesFile = "build/release-notes/${{ github.ref_name }}.md"
-          if (Test-Path $notesFile) {
-            gh release create "${{ github.ref_name }}" --title "v$version" --notes-file $notesFile --verify-tag
+          $notesFile = "build/release-notes/$tag.md"
+
+          # 重跑或补发时 Release 可能已经存在：改为更新说明，再统一重新上传附件。
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            if (Test-Path $notesFile) {
+              gh release edit $tag --title "v$version" --notes-file $notesFile --draft=false
+            } else {
+              gh release edit $tag --title "v$version" --draft=false
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create "${{ github.ref_name }}" --title "v$version" --generate-notes --verify-tag
+            if (Test-Path $notesFile) {
+              gh release create $tag --title "v$version" --notes-file $notesFile --verify-tag
+            } else {
+              gh release create $tag --title "v$version" --generate-notes --verify-tag
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
           $files = Get-ChildItem "stage" | Select-Object -ExpandProperty FullName
-          gh release upload "${{ github.ref_name }}" $files --clobber
+          gh release upload $tag $files --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
