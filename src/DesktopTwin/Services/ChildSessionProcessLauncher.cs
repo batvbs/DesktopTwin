@@ -434,6 +434,25 @@ public static class ChildSessionProcessLauncher
     /// 正常流程会在启动后立刻删除任务；如果进程在注册与删除之间被结束，任务就会留在系统里。
     /// 这些残留任务带的是本程序的身份与目标程序路径，必须在下次启动时清掉。
     /// </summary>
+    internal static Task LaunchInputReceiverAsync(
+        uint sessionId,
+        string path,
+        string arguments,
+        CancellationToken token)
+    {
+        var fullPath = ValidateExecutablePath(path);
+        return Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            LaunchWithTemporaryTask(
+                sessionId,
+                fullPath,
+                arguments,
+                Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory,
+                runAsAdministrator: false);
+        }, token);
+    }
+
     public static void SweepOrphanTasks()
     {
         object? schedulerObject = null;

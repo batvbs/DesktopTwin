@@ -121,6 +121,9 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     internal RdpActiveXHost RdpHost { get; private set; } = new();
 
+    /// <summary>游戏鼠标/相对输入控制器；随窗口创建，关闭时释放。</summary>
+    internal RelativeInputController RelativeInput { get; }
+
     /// <summary>
     /// 重建 RDP ActiveX 控件。用于控件内部状态卡死、重连多次仍失败的情况。
     /// 只替换控件，不重建主窗口。
@@ -171,6 +174,7 @@ public partial class MainWindow : FluentWindow
         DataContext = viewModel;
         InitializeComponent();
         RdpFormsHost.Child = RdpHost;
+        RelativeInput = new RelativeInputController(this, settings, childSessionService);
 
         // Topmost 由 XAML 里的 OneWay 绑定驱动（MainWindow.xaml:20），
         // ViewModel 构造时已用设置里的值初始化 IsTopmost。
@@ -246,6 +250,7 @@ public partial class MainWindow : FluentWindow
 
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
 
+        RelativeInput.Dispose();
         RdpFormsHost.Child = null;
         RdpHost.Dispose();
         base.OnClosed(e);

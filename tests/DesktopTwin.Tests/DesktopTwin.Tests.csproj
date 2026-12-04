@@ -24,6 +24,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DesktopTwin\DesktopTwin.csproj" />
+    <!-- 直接复用接收端的管道实现做双向管道测试，避免测试里再维护一份。 -->
+    <Compile Include="..\..\src\InputReceiver\ReceiverPipeStream.cs" Link="InputReceiver\ReceiverPipeStream.cs" />
   </ItemGroup>
 
   <ItemGroup>

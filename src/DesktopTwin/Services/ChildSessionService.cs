@@ -342,6 +342,25 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     public bool WatchModeEnabled => _settings.Current.Session.WatchMode;
 
+    /// <summary>游戏鼠标/相对输入是否启用。</summary>
+    public bool RelativeMouseModeEnabled => _settings.Current.Session.RelativeMouseMode;
+
+    /// <summary>切换游戏鼠标；控制器会立即响应，不需要重连。</summary>
+    public void SetRelativeMouseMode(bool enabled)
+    {
+        ThrowIfDisposed();
+        if (RelativeMouseModeEnabled == enabled)
+        {
+            return;
+        }
+
+        _settings.Current.Session.RelativeMouseMode = enabled;
+        _settings.SaveSoon();
+        RefreshState(enabled
+            ? Locale.Get("Svc.Status.RelativeMouseOn")
+            : Locale.Get("Svc.Status.RelativeMouseOff"));
+    }
+
     /// <summary>
     /// 观看模式是否已经对当前连接实际生效。设置里的布尔值不等于已验证的
     /// 输入阻断状态，状态查询应使用这个值。

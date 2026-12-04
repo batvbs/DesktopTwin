@@ -126,6 +126,9 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _isWatchModeEnabled;
 
     [ObservableProperty]
+    private bool _isRelativeMouseModeEnabled;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AudioButtonToolTip))]
     private bool _isAudioMuted;
 
@@ -192,6 +195,7 @@ public partial class MainWindowViewModel : ObservableObject
         _sendSystemShortcutsToRemote = childSessionService.SendSystemShortcutsToRemote;
         _isAudioMuted = childSessionService.AudioMuted;
         _isWatchModeEnabled = childSessionService.WatchModeEnabled;
+        _isRelativeMouseModeEnabled = childSessionService.RelativeMouseModeEnabled;
         _isSmallWindowMode = settings.Current.Window.SmallWindowMode;
 
         foreach (var target in settings.Current.Launch.Targets)
@@ -2315,6 +2319,25 @@ public partial class MainWindowViewModel : ObservableObject
             enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
     }
 
+    [RelayCommand]
+    private void ToggleRelativeMouseMode()
+    {
+        var enabled = !IsRelativeMouseModeEnabled;
+        if (!Execute(() => _childSessionService.SetRelativeMouseMode(enabled)))
+        {
+            IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
+            return;
+        }
+
+        IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Get(IsRelativeMouseModeEnabled
+                ? "Notify.RelativeMouse.Requested"
+                : "Notify.RelativeMouse.Disabled"),
+            IsRelativeMouseModeEnabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
+    }
+
     [RelayCommand(CanExecute = nameof(CanToggleAudioMuted))]
     private void ToggleAudioMuted()
     {
@@ -2861,6 +2884,20 @@ public partial class MainWindowViewModel : ObservableObject
             TimeSpan.FromSeconds(12));
         return true;
     }
+
+    internal void NotifyRelativeInputReady() =>
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Get("Notify.RelativeMouse.Requested"),
+            InfoBarSeverity.Informational,
+            TimeSpan.FromSeconds(8));
+
+    internal void NotifyRelativeInputFailure(string error) =>
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Format("Notify.RelativeMouse.ChannelFailed", error),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
 
     private void ShowNotification(
         string title,

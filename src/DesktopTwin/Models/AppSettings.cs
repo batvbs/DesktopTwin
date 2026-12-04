@@ -131,6 +131,12 @@ public sealed class SessionSettings
     public bool WatchMode { get; set; }
 
     /// <summary>
+    /// 游戏鼠标/相对输入：捕获原始鼠标位移并注入子会话。
+    /// 默认关闭；开关即时生效，不需要重连。
+    /// </summary>
+    public bool RelativeMouseMode { get; set; }
+
+    /// <summary>
     /// 窗口是否置顶。
     /// </summary>
     public bool Topmost { get; set; }

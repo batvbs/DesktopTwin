@@ -340,6 +340,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         });
         RunComStep(Locale.Get("Rdp.Step.RemoteWindowsKey"), () =>
             SetComProperty(advancedSettings, "EnableWindowsKey", 1));
+        ApplyAbsoluteMouseMode(client, advancedSettings);
         // 每次连接重新确认设置，同时作废上一连接遗留的异步重排。
         _smartSizing.Reset();
         _smartSizing.Apply(_smartSizingEnabled);
@@ -764,6 +765,21 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     internal void SetAudioMuted(bool muted)
     {
         _audioMuted = muted;
+    }
+
+    internal bool AbsoluteMouseModeResetAccepted { get; private set; }
+
+    private void ApplyAbsoluteMouseMode(object client, object advancedSettings)
+    {
+        var extendedSettings = (IMsRdpExtendedSettings)client;
+        AbsoluteMouseModeResetAccepted = RdpAbsoluteMouseOptions.Reset(
+            enabled =>
+            {
+                object value = enabled;
+                extendedSettings.set_Property("AllowRelativeMouseMode", ref value);
+            },
+            enabled => SetComProperty(advancedSettings, "RelativeMouseMode", enabled));
+        AppLog.Info($"原生 RDP 保持绝对模式，复位属性接受={AbsoluteMouseModeResetAccepted}。");
     }
 
     /// <summary>

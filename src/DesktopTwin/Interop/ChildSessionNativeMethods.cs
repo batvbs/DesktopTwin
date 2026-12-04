@@ -946,6 +946,9 @@ internal static class ChildSessionNativeMethods
         return inputWindow != IntPtr.Zero && GetFocus() == inputWindow;
     }
 
+    internal static IntPtr GetRdpInputWindow(IntPtr rdpHostWindow) =>
+        FindRdpInputWindow(rdpHostWindow, out _);
+
     /// <summary>
     /// 禁用或恢复 RDP 的输入窗口，并在 IsWindow 仍有效的前提下读回真实状态。
     /// EnableWindow 的返回值表示“此前是否已禁用”，不能用来判断本次是否成功，
