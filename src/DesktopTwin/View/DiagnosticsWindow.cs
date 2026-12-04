@@ -970,8 +970,12 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// 所以这里只预填标题；用户到了页面把快照粘进「环境信息」一栏即可。
     /// 先复制再开页面：万一浏览器没起来，剪贴板里至少还有能贴的内容。
     /// </summary>
-    private void OpenFeedbackPage()
+    private async void OpenFeedbackPage()
     {
+        // 首次扫描可能还没完成：先等当前/新一轮扫描发布结果，标题才带得上问题名。
+        try { await _refresh.RequestAsync(); }
+        catch (Exception exception) { AppLog.Warn("打开反馈页面前刷新诊断失败。", exception); }
+
         var copied = true;
         try
         {

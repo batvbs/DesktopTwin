@@ -284,10 +284,12 @@ public sealed class RelativeInputReceiverTests
             await WaitForStatusChangeAsync(session, active, timeout.Token);
             var beforeRevocation = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
             session.SetForegroundLease(false);
+            // 先确定收到撤销回复，再用固定静默期验证之后不再有回复。
+            await WaitForStatusChangeAsync(session, beforeRevocation, timeout.Token);
+            var revoked = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
             await Task.Delay(1800, timeout.Token);
             var idle = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
-            // 按序列号计算期间产生的回复数，避免两次轮询之间合并多条回复。
-            Assert.InRange(idle.Sequence - beforeRevocation.Sequence, 1, 2);
+            Assert.Equal(revoked.Sequence, idle.Sequence);
             Assert.True(session.Ready);
             Assert.Equal(0, idle.HeldCount);
             Assert.Equal(0, idle.InjectedMoves);

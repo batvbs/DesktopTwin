@@ -40,8 +40,7 @@ namespace DesktopTwinInputReceiver
                         RelativeInputProtocol.WriteInt32(hello, 4, session);
                         RelativeInputProtocol.WriteInt32(hello, 8, Process.GetCurrentProcess().Id);
                         io.Write(hello, 0, 12);
-                        ReceiverLoop.Run(io, session, lease);
-                        return 0;
+                        return ReceiverLoop.Run(io, session, lease);
                     }
                 }
                 catch (Exception error)

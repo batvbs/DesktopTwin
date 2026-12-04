@@ -8,8 +8,9 @@ namespace DesktopTwinInputReceiver
 {
     internal static class ReceiverLoop
     {
-        internal static void Run(ReceiverPipeStream pipe, int session, InputLease lease)
+        internal static int Run(ReceiverPipeStream pipe, int session, InputLease lease)
         {
+            var resetFailed = false;
             try
             {
                 using (var watchdog = new LeaseWatchdog(pipe))
@@ -24,19 +25,25 @@ namespace DesktopTwinInputReceiver
                             // 定时器可能迟到；租约已经过期时不能再应用这条输入，
                             // 直接结束通道，finally 会释放仍按住按键/鼠标。
                             pipe.Cancel();
-                            return;
+                            break;
                         }
                         ReceiverInput.WriteStatus(pipe.StatusBytes, session, lease);
                         pipe.Write(pipe.StatusBytes, 0, pipe.StatusBytes.Length);
-                        if (packet.Operation == InputOperation.Close) return;
+                        if (packet.Operation == InputOperation.Close) break;
                     }
                 }
             }
             finally
             {
                 try { lease.Reset(); }
-                catch (Win32Exception) { }
+                catch (Win32Exception error)
+                {
+                    resetFailed = true;
+                    Console.Error.WriteLine("Failed to release held input: " + error.Message);
+                }
             }
+
+            return resetFailed ? 5 : 0;
         }
 
         internal sealed class LeaseWatchdog : IDisposable
