@@ -2,6 +2,21 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.1] - 2026-12-04
+
+### 改进
+
+- 用最小 CsWinRT 投影替代完整 Windows SDK 投影：NET10 版从约 33 MB 降到约 10 MB，
+  自包含版从约 76 MB 降到约 70 MB；WGC 截图和现有 MCP 工具行为不变。
+- 投影生成脚本支持干净 NuGet 缓存自动下载，并补齐 Windows PowerShell 5.1 需要的 UTF-8 BOM。
+- 英文界面翻译同步到 703 条。
+
+### 文档
+
+- 补充 Windows Server 支持范围；修正 Child Session API 的最低版本说明
+  （Windows 8 / Windows Server 2012，而不是 Windows 10 1803）。
+- 统一构建脚本中的产物文件名说明。
+
 ## [0.4.0] - 2026-12-04
 
 本版把 MCP 桌面控制从 17 个工具扩展到 32 个，新增会话管理、UI Automation 和终端执行，

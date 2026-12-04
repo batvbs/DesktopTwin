@@ -162,8 +162,9 @@ whoami /upn            : 报错「登录的用户不是域用户」
 
 ### 原因 7：系统版本过旧（本次补充）
 
-- `WTSEnableChildSessions` 的最低支持客户端是 Windows 10 1803。更早的系统上该导出不存在，
-  调用会以 `EntryPointNotFoundException` 失败。
+- `WTSEnableChildSessions` 的最低支持客户端是 Windows 8，最低支持服务器是 Windows Server 2012。
+  更早的系统上该导出不存在，调用会以 `EntryPointNotFoundException` 失败。
+- DesktopTwin 当前构建还依赖 `MsRdpClient10`、.NET 10 和可选的 WGC，实际支持范围见 README 的环境要求；Windows 8 / Server 2012 不在当前构建支持范围内。
 - **检测**：捕获 `EntryPointNotFoundException`，或 `WTSIsChildSessionsEnabled` 返回错误 120（不支持）。
 - **自动修复**：不能，只能提示升级。
 

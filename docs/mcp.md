@@ -94,6 +94,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `rdp` | Windows.Graphics.Capture 捕获 RDP 控件所在顶层窗口，再裁剪控件区域 |
 | `auto` | 先代理；只有 `scale=native` 时，失败或整图纯黑才回退 RDP |
 
+> Windows Server：核心 MCP 工具和 `transport=agent` 可用；`transport=rdp` 依赖 Windows.Graphics.Capture，需要 Windows Server 2019 或更高版本。Server 2016 请使用 `transport=agent`。
+
 `scale`（仅 `rdp` 有效）：
 
 | 值 | 行为 |

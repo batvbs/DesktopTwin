@@ -4,9 +4,9 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build/build.ps1
 #
 # 产出三个文件（不压缩）：
-#   桌面分身-<版本>.exe        自带 .NET 运行时，开箱即用
-#   桌面分身-<版本>-NET10.exe  框架依赖，需先装 .NET 10 桌面运行时
-#   使用说明.txt               两个版本的说明与各自的 SHA256
+#   DesktopTwin-<版本>.exe        自带 .NET 运行时，开箱即用
+#   DesktopTwin-<版本>-NET10.exe  框架依赖，需先装 .NET 10 桌面运行时
+#   README.txt                    两个版本的说明与各自的 SHA256
 #
 # 输出目录：artifacts/dist/
 

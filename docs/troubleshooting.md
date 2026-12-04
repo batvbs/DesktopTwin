@@ -85,6 +85,12 @@ Unblock-File ".\DesktopTwin-<版本>.exe"
 微软文档说不支持，但实测多数家庭版可以建立子会话。程序会提示但不阻止你尝试。
 如果反复失败，优先怀疑版本限制。
 
+### Windows Server 能用吗
+
+可以。底层 Child Session API 从 Windows Server 2012 起提供；DesktopTwin 当前构建以
+Windows Server 2016 及以上为支持范围，WGC 的 `transport=rdp` 截图需要 Server 2019 及以上。
+已在 Windows Server 2022 上实测。
+
 ---
 
 ## 登录阶段

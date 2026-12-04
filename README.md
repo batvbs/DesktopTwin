@@ -35,10 +35,15 @@ DesktopTwin 做的事情就是：
 | 项目 | 要求 |
 | --- | --- |
 | 系统 | Windows 10 / 11（专业版、企业版、教育版为官方支持范围） |
+| Windows Server | Windows Server 2016 及以上（实测 Server 2022）；核心分身功能可用，WGC 的 `transport=rdp` 需要 Server 2019 及以上 |
 | 家庭版 | 微软文档标注为不支持，但**实测多数家庭版可用**，程序会提示但不阻止 |
 | 运行权限 | **必须以管理员权限运行**（系统级 API 要求） |
 | 账号 | 需要**有密码**的账户。微软账户一定有；本地账户如果没有密码，RDP 会拒绝登录，见 [排查手册](docs/troubleshooting.md#本地账户没有密码) |
 | 冲突软件 | 不能安装 RDP Wrapper；不建议使用精简版/优化版系统 |
+
+> 微软文档说明 Child Session API（`WTSEnableChildSessions`）从 Windows 8 / Windows Server 2012 开始提供；
+> DesktopTwin 还依赖 `MsRdpClient10`、.NET 10 和可选的 Windows.Graphics.Capture，因此当前构建的支持范围以上表为准。
+> Windows 8 / Server 2012 不在当前构建的支持范围内。
 
 一个 Windows 用户同时只能有**一个**桌面分身。
 <details>
@@ -73,7 +78,7 @@ DesktopTwin 做的事情就是：
 **如果你不需要这些，请用桌面分身：**
 - 多用户同时登录（办公、测试环境）
 - 音频/USB/打印机重定向
-- 使用 Windows 7/8（不支持 Child Session）
+- 使用 Windows 7（不支持 Child Session），或 Windows 8 / Server 2012（有 Child Session API，但 DesktopTwin 当前构建不支持）
 
 **如果你主要是游戏挂机/自动化，建议用桌面分身：**
 - 分身内的自动化键盘鼠标操作，不会打扰你使用电脑
@@ -93,8 +98,8 @@ DesktopTwin 做的事情就是：
 
    | 文件 | 说明 | 适用 |
    | --- | --- | --- |
-   | `DesktopTwin-<版本>.exe` | 自带 .NET 运行时，双击就能跑，约 76 MB | **不确定就选这个** |
-   | `DesktopTwin-<版本>-NET10.exe` | 约 33 MB，需先装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0) | 已经装了 .NET 10，或想省空间 |
+   | `DesktopTwin-<版本>.exe` | 自带 .NET 运行时，双击就能跑，约 70 MB | **不确定就选这个** |
+   | `DesktopTwin-<版本>-NET10.exe` | 约 10 MB，需先装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0) | 已经装了 .NET 10，或想省空间 |
 
    两个版本**功能完全一样**，不用都下。Release 页还有一份 `README.txt`，
    内容和下面这几条一致。

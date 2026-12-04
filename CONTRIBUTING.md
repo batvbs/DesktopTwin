@@ -2,7 +2,7 @@
 
 ## 环境
 
-- Windows 10 及以上（开发与调试都需要）
+- Windows 10/11 或 Windows Server 2016 及以上（开发与调试都需要）
 - .NET SDK 10.0+
 - Visual Studio 2022（含 .NET 桌面开发工作负载）或 Rider
 
