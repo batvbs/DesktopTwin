@@ -1,6 +1,6 @@
 # 桌面分身 · DesktopTwin
 
-把 Windows 自带的**第二个桌面会话**变成桌面上的一扇窗口。
+把 Windows 自带的**子会话**变成桌面上的一扇窗口。
 
 同一台电脑、同一个 Windows 用户，同时开两份全屏程序——一份在你原来的桌面上，一份在窗口里。
 窗口里的那一份有自己的任务栏、自己的桌面、自己的键鼠焦点，不会抢走你正在用的鼠标。
@@ -12,11 +12,9 @@
 
 ## 它到底做了什么
 
-> **定位先说清楚**：本工具面向「让全屏程序在分身里挂着跑」这类场景，
-> 而不是「两只手同时玩两个号」。原因是 RDP 协议不传递鼠标相对位移，依赖相对鼠标的游戏在分身里转不了视角。
 > 这一点与原版 BetterGI 的差异见 [已知限制](#已知限制) 与 [ROADMAP](ROADMAP.md)。
 
-Windows 本身支持「子会话」（Child Session）：在同一个登录用户下，额外开一个隐藏的桌面会话。
+Windows 本身支持「子会话」（[Child Session](https://learn.microsoft.com/zh-cn/windows/win32/termserv/child-sessions)）：在同一个登录用户下，额外开一个隐藏的桌面会话。
 RDP 客户端可以把某个会话的画面渲染到自己的窗口里，而 `ConnectToChildSession` 这个接口允许**连接本机自己的子会话**。
 
 DesktopTwin 做的事情就是：
@@ -25,7 +23,7 @@ DesktopTwin 做的事情就是：
 2. 用 RDP ActiveX 控件连接本机子会话，把画面嵌进 WPF 窗口；
 3. 你在这个窗口里登录、启动程序，就像在另一台电脑上一样。
 
-**所以它不是虚拟机、不是沙盒、不做任何图形 hook。** 它只是把 Windows 已经具备的能力做成一个顺手的窗口。
+**所以它不是虚拟机、不是沙盒，也不保证软件能双开。它有另一套桌面、窗口和应用进程，仍使用本机 CPU、GPU、内存与当前账户可访问的文件。** 它只是把 Windows 已经具备的能力做成一个顺手的窗口。
 绝大部分「用不了」的情况，根源都在 Windows 的 RDP / 用户 / 组策略设置上，而不是本程序。
 
 ---
@@ -34,16 +32,14 @@ DesktopTwin 做的事情就是：
 
 | 项目 | 要求 |
 | --- | --- |
-| 系统 | Windows 10 / 11（专业版、企业版、教育版为官方支持范围） |
-| Windows Server | Windows Server 2016 及以上（实测 Server 2022）；核心分身功能可用，WGC 的 `transport=rdp` 需要 Server 2019 及以上 |
-| 家庭版 | 微软文档标注为不支持，但**实测多数家庭版可用**，程序会提示但不阻止 |
-| 运行权限 | **必须以管理员权限运行**（系统级 API 要求） |
+| 系统 |  Windows 10 和 Windows Server 2016 及更高版本系统，远程桌面均支持 子会话|
+| 版本 | 专业版 / 企业版 / 教育版 均可使用。**实测多数家庭版可用** |
+| 权限 | **必须以管理员权限运行**（系统级 API 要求） |
 | 账号 | 需要**有密码**的账户。微软账户一定有；本地账户如果没有密码，RDP 会拒绝登录，见 [排查手册](docs/troubleshooting.md#本地账户没有密码) |
 | 冲突软件 | 不能安装 RDP Wrapper；不建议使用精简版/优化版系统 |
 
-> 微软文档说明 Child Session API（`WTSEnableChildSessions`）从 Windows 8 / Windows Server 2012 开始提供；
+> 微软文档说明 Child Session 从 Windows 8 / Windows Server 2012 开始提供；
 > DesktopTwin 还依赖 `MsRdpClient10`、.NET 10 和可选的 Windows.Graphics.Capture，因此当前构建的支持范围以上表为准。
-> Windows 8 / Server 2012 不在当前构建的支持范围内。
 
 一个 Windows 用户同时只能有**一个**桌面分身。
 <details>
