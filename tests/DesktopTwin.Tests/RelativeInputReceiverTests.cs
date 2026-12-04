@@ -189,11 +189,14 @@ public sealed class RelativeInputReceiverTests
         var receivers = new List<Process>();
         try
         {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var error = await Record.ExceptionAsync(async () =>
             {
-                using var session = await RelativeInputSession.ConnectAsync((uint)Process.GetCurrentProcess().SessionId, default,
+                using var session = await RelativeInputSession.ConnectAsync((uint)Process.GetCurrentProcess().SessionId,
+                    timeout.Token,
                     (path, arguments, token) => LaunchForBootstrapAsync(path, arguments, receivers,
-                        _ => receiptFailure ? new SessionLaunchReceiptMismatchException("test receipt") : new IOException("test IO failure"), token));
+                        _ => receiptFailure ? new SessionLaunchReceiptMismatchException("test receipt") : new IOException("test IO failure"), token))
+                    .WaitAsync(TimeSpan.FromSeconds(20));
             });
             if (receiptFailure) Assert.IsType<SessionLaunchReceiptMismatchException>(error);
             else Assert.IsType<IOException>(error);
@@ -206,6 +209,8 @@ public sealed class RelativeInputReceiverTests
     private static async Task LaunchForBootstrapAsync(string path, string arguments,
         List<Process> receivers, Func<int, Exception?> failure, CancellationToken token)
     {
+        // 独立于产品重试逻辑的上限：重试回归时测试会失败而不是无限拉起进程。
+        if (receivers.Count >= 3) throw new IOException("Retry limit not enforced.");
         var receiver = Process.Start(new ProcessStartInfo(path, arguments) { UseShellExecute = false, CreateNoWindow = true })
             ?? throw new IOException("Receiver did not start.");
         receivers.Add(receiver);

@@ -15,6 +15,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private nint _surface;
     private bool _filterAttached;
     private bool _restorePending;
+    private nint _registrationWindow;
     private uint _legacyButtons;
     private bool _observedPending;
     private nint _observedHwnd;
@@ -46,6 +47,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         if (Active) return;
         // 上一次恢复失败时保留原始注册信息，不能被这次的接管覆盖。
         if (!_restorePending) _previousRegistration = RawMouseNative.RegisteredMouse();
+        _registrationWindow = inputWindow;
         Active = true;
         try
         {
@@ -104,15 +106,17 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         try
         {
             var registered = RawMouseNative.RegisteredMouse();
-            if (registered?.Window == Handle)
+            if (registered?.Window == _registrationWindow)
             {
                 RawMouseNative.Register(_previousRegistration ?? new RawMouseNative.Device { Page = 1, Usage = 2, Flags = 1 });
                 _restorePending = false;
+                _registrationWindow = 0;
             }
             else
             {
                 // 别的窗口已经接管注册，恢复目标不存在了。
                 _restorePending = false;
+                _registrationWindow = 0;
             }
         }
         catch (Exception error)

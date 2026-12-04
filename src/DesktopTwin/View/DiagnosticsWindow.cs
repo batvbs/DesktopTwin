@@ -1010,14 +1010,20 @@ internal sealed class DiagnosticsWindow : FluentWindow
                 UseShellExecute = true
             });
 
-            _statusText.Text = Locale.Get(copied
-                ? "Diag.Status.FeedbackOpened"
-                : "Diag.Status.FeedbackOpenedNoCopy");
+            if (!_fixInProgress && !_restartInProgress)
+            {
+                _statusText.Text = Locale.Get(copied
+                    ? "Diag.Status.FeedbackOpened"
+                    : "Diag.Status.FeedbackOpenedNoCopy");
+            }
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception
                                               or InvalidOperationException)
         {
-            _statusText.Text = Locale.Format("Diag.Status.FeedbackFailed", AppLinks.Issues);
+            if (!_fixInProgress && !_restartInProgress)
+            {
+                _statusText.Text = Locale.Format("Diag.Status.FeedbackFailed", AppLinks.Issues);
+            }
         }
     }
 
