@@ -77,6 +77,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private bool _fixInProgress;
     private bool _restartInProgress;
+    private bool _feedbackInProgress;
     private bool _closed;
 
     /// <summary>
@@ -971,6 +972,15 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// 先复制再开页面：万一浏览器没起来，剪贴板里至少还有能贴的内容。
     /// </summary>
     private async void OpenFeedbackPage()
+    {
+        // 扫描期间重复点击时只允许一个处理流程，避免复制两次/打开两个页面。
+        if (_feedbackInProgress) return;
+        _feedbackInProgress = true;
+        try { await OpenFeedbackPageCoreAsync(); }
+        finally { _feedbackInProgress = false; }
+    }
+
+    private async Task OpenFeedbackPageCoreAsync()
     {
         // 首次扫描可能还没完成：先等当前/新一轮扫描发布结果，标题才带得上问题名。
         try { await _refresh.RequestAsync(); }

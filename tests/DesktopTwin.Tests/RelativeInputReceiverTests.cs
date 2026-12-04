@@ -177,7 +177,7 @@ public sealed class RelativeInputReceiverTests
         finally
         {
             session?.Dispose();
-            foreach (var receiver in receivers) { await StopAsync(receiver); receiver.Dispose(); }
+            await StopReceiversAsync(receivers);
         }
     }
 
@@ -200,7 +200,7 @@ public sealed class RelativeInputReceiverTests
             Assert.Equal(expectedLaunches, receivers.Count);
             foreach (var receiver in receivers) await receiver.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
-        finally { foreach (var receiver in receivers) { await StopAsync(receiver); receiver.Dispose(); } }
+        finally { await StopReceiversAsync(receivers); }
     }
 
     private static async Task LaunchForBootstrapAsync(string path, string arguments,
@@ -482,5 +482,17 @@ public sealed class RelativeInputReceiverTests
         catch (InvalidOperationException) when (receiver.HasExited) { }
         catch (System.ComponentModel.Win32Exception) when (receiver.HasExited) { }
         await receiver.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task StopReceiversAsync(List<Process> receivers)
+    {
+        Exception? firstFailure = null;
+        foreach (var receiver in receivers)
+        {
+            try { await StopAsync(receiver); }
+            catch (Exception error) { firstFailure ??= error; }
+            finally { receiver.Dispose(); }
+        }
+        if (firstFailure is not null) ExceptionDispatchInfo.Capture(firstFailure).Throw();
     }
 }

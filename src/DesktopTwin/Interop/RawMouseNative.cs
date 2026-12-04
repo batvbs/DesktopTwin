@@ -24,8 +24,15 @@ internal static class RawMouseNative
     {
         uint count = 0;
         var size = (uint)Marshal.SizeOf<Device>();
-        if (GetRegisteredRawInputDevices(null, ref count, size) == uint.MaxValue || count > 64)
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        // 传 NULL 缓冲做数量查询时，文档规定返回 UINT_MAX 并把错误设为
+        // ERROR_INSUFFICIENT_BUFFER(122)，必须当作成功而不是失败。
+        if (GetRegisteredRawInputDevices(null, ref count, size) == uint.MaxValue)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            if (error != 122) throw new Win32Exception(error);
+        }
+        if (count > 64)
+            throw new InvalidOperationException("Too many registered raw input devices.");
         if (count == 0) return null;
         var devices = new Device[count];
         if (GetRegisteredRawInputDevices(devices, ref count, size) == uint.MaxValue)

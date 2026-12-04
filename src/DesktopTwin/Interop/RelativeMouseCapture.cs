@@ -115,7 +115,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 _restorePending = false;
             }
         }
-        catch (System.ComponentModel.Win32Exception error)
+        catch (Exception error)
         {
             // 保留 _restorePending，Stop/Detach 后续还能重试。
             AppLog.Warn("恢复原有鼠标注册失败。", error);

@@ -13,6 +13,14 @@ public sealed class RdpCaptureGestureTests
     [Fact]
     public void MessageFilterObservesNestedRdpMouseWindowsBeforeNativePreprocessing() => RunOnSta(CheckNestedFilter);
 
+    [Fact]
+    public void RegisteredMouseSizeQueryIsNotTreatedAsFailure()
+    {
+        // GetRegisteredRawInputDevices(NULL, ...) 返回 UINT_MAX + 122 是正常的
+        // 数量查询结果；如果按失败处理，整个游戏鼠标捕获都无法启动。
+        _ = RawMouseNative.RegisteredMouse();
+    }
+
     private static void RunOnSta(Action action)
     {
         ExceptionDispatchInfo? failure = null;
