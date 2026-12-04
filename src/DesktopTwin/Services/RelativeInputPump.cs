@@ -35,6 +35,8 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             }
             if (allowed != armed)
             {
+                // 发送前再读一次租约，避免在过期边缘发出启用心跳。
+                allowed = _now() < leaseUntil();
                 publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, allowed ? 1 : 0), sessionId).ConfigureAwait(false));
                 armed = allowed;
                 exchangedAt = _now();
@@ -69,12 +71,20 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             if (queue.RevocationVersion != acknowledgedRevocation) continue;
             if (!exchanged && (requested || (armed && _now() - exchangedAt >= HeartbeatMilliseconds)))
             {
-                publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, armed ? 1 : 0), sessionId).ConfigureAwait(false));
+                // 心跳发出前租约可能刚好过期；此时补发一个关闭心跳。
+                var stillAllowed = armed && _now() < leaseUntil();
+                publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, stillAllowed ? 1 : 0), sessionId).ConfigureAwait(false));
+                armed = stillAllowed;
                 exchangedAt = _now();
                 exchanged = true;
             }
             if (stop.IsCancellationRequested) break;
-            var wait = armed ? (int)Math.Clamp(HeartbeatMilliseconds - (_now() - exchangedAt), 0, HeartbeatMilliseconds)
+            var now = _now();
+            var wait = armed
+                ? (int)Math.Clamp(
+                    Math.Min(HeartbeatMilliseconds - (now - exchangedAt), leaseUntil() - now),
+                    0,
+                    HeartbeatMilliseconds)
                 : Timeout.Infinite;
             await signal.WaitAsync(wait).ConfigureAwait(false);
         }

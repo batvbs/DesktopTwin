@@ -67,9 +67,20 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private void ReleaseConfinement()
     {
         if (!_ownsClip) return;
-        if (RawMouseNative.GetClipCursor(out var current) && current.Left == _clip.Left && current.Top == _clip.Top
-            && current.Right == _clip.Right && current.Bottom == _clip.Bottom) RawMouseNative.ReleaseClip(0);
-        _ownsClip = false;
+        if (!RawMouseNative.GetClipCursor(out var current))
+        {
+            // 读不到当前裁剪区就无法确认状态，保留所有权等下次重试。
+            return;
+        }
+        if (current.Left != _clip.Left || current.Top != _clip.Top
+            || current.Right != _clip.Right || current.Bottom != _clip.Bottom)
+        {
+            // 已被别的程序替换，不再归我们所有。
+            _ownsClip = false;
+            return;
+        }
+        // 释放失败时保留所有权，Stop/Detach 会再次尝试。
+        if (RawMouseNative.ReleaseClip(0)) _ownsClip = false;
     }
     internal void Stop()
     {

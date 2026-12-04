@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using System.Runtime.ExceptionServices;
 using DesktopTwin.Input;
 using DesktopTwin.Services;
 
@@ -243,6 +244,7 @@ public sealed class RelativeInputPumpTests
     {
         await using var rig = new Rig { Until = 100 };
         rig.Stream.FailGrant = true;
+        rig.ExpectFailure();
         await Assert.ThrowsAsync<IOException>(() => rig.Run());
         Assert.Equal(2, rig.Stream.Count);
         Assert.Equal(1, rig.Published);
@@ -262,6 +264,7 @@ public sealed class RelativeInputPumpTests
         internal int Published;
         internal long Now, Until;
         internal Action? BeforeTakeRequest;
+        private bool _failureExpected;
 
         internal Rig(TimeProvider? clock = null)
         {
@@ -287,6 +290,7 @@ public sealed class RelativeInputPumpTests
             if (wake) Signal.Set();
         }
         internal void Request() { Interlocked.Exchange(ref _requested, 1); Signal.Set(); }
+        internal void ExpectFailure() => _failureExpected = true;
         internal (InputOperation Operation, int X, int Y)[] Packets()
             => Stream.Snapshot().Select(p => (p.Operation, p.X, p.Y)).ToArray();
         internal async Task WaitPublishedAsync(int count)
@@ -297,8 +301,17 @@ public sealed class RelativeInputPumpTests
         public async ValueTask DisposeAsync()
         {
             Stop.Cancel(); Signal.Set(); Stream.CancelReply();
-            if (_run is not null) await Record.ExceptionAsync(() => _run.WaitAsync(TimeSpan.FromSeconds(5)));
+            Exception? failure = null;
+            if (_run is not null)
+                failure = await Record.ExceptionAsync(() => _run.WaitAsync(TimeSpan.FromSeconds(5)));
             _transport.Dispose(); Signal.Dispose(); Stop.Dispose(); _publishedSignal.Dispose(); Stream.Dispose();
+            // 正常测试里泵必须干净结束；关闭过程中的取消是预期状态，
+            // 只有显式预期失败或停止超时才算例外。
+            if (failure is TimeoutException
+                || (failure is not null && !_failureExpected && failure is not OperationCanceledException))
+            {
+                ExceptionDispatchInfo.Capture(failure).Throw();
+            }
         }
     }
 

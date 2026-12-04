@@ -13,6 +13,7 @@ public sealed class RelativeInputActivityTests
         var activity = new RelativeInputActivity(authorization.Add, () => requests++, time);
         activity.Update(true, true, true);
         Assert.True(activity.Authorized);
+        Assert.Contains(true, authorization);
         for (var i = 0; i < 100; i++)
         {
             activity.Update(true, true, true, inputAvailable: false);

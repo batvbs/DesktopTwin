@@ -152,6 +152,9 @@ public partial class MainWindow : FluentWindow
         RdpHost = replacement;
         RdpFormsHost.Child = RdpHost;
         RdpHost.LoginCompleted += OnDisplayLoginCompleted;
+        // 旧控件的确认计时器对新控件没有意义，登录后重新开始。
+        _displayConfirmationTimer.Stop();
+        _pendingDisplaySize = null;
         // 相对输入控制器也订阅了旧实例的登录事件，必须一起迁移，
         // 否则新实例登录后无法清除失败状态/重新拉起接收端。
         RelativeInput.RebindRdpHost(old);
@@ -296,7 +299,9 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        RdpHost.SetSmartSizing(true);
+        // 全屏下由 UpdateFullscreenScaling 决定 1:1 还是等比缩放，
+        // 这里再打开 SmartSizing 会把刚设置的 1:1 覆盖掉。
+        if (!_isFullscreen) RdpHost.SetSmartSizing(true);
         var settings = GetWindowDisplaySettings();
         if (!RdpHost.UpdateDesktopDisplay(settings))
         {

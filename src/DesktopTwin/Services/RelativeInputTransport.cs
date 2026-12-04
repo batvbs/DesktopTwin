@@ -16,12 +16,12 @@ internal sealed class RelativeInputTransport : IDisposable
     private readonly byte[] _requestBytes = new byte[RelativeInputProtocol.PacketBytes];
     private readonly byte[] _statusBytes = new byte[RelativeInputProtocol.StatusBytes];
 
-    internal RelativeInputTransport(Stream stream, CancellationToken stop)
+    internal RelativeInputTransport(Stream stream, CancellationToken stop, int exchangeTimeoutMilliseconds = 1000)
     {
         ArgumentNullException.ThrowIfNull(stream);
         _stream = stream;
         if (stream is not PipeStream { IsAsync: true }) _io = stream;
-        _deadline = new InputExchangeDeadline(stop);
+        _deadline = new InputExchangeDeadline(stop, exchangeTimeoutMilliseconds);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

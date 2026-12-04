@@ -348,8 +348,18 @@ public sealed class RelativeInputReceiverTests
         {
             AppDomain.CurrentDomain.FirstChanceException -= handler;
             session?.Dispose();
-            if (session is not null) await session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-            if (receiver is not null) { await StopAsync(receiver); receiver.Dispose(); }
+            try
+            {
+                if (session is not null) await session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                if (receiver is not null)
+                {
+                    try { await StopAsync(receiver); }
+                    finally { receiver.Dispose(); }
+                }
+            }
         }
     }
 

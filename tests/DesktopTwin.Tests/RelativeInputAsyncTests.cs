@@ -62,7 +62,8 @@ public sealed class RelativeInputAsyncTests
     {
         using var stop = new CancellationTokenSource();
         using var blocked = new DelayedReplyStream(Timeout.Infinite, 0);
-        using (var transport = new RelativeInputTransport(blocked, stop.Token))
+        // 拉长交换截止时间，确保这次取消只可能来自调用方。
+        using (var transport = new RelativeInputTransport(blocked, stop.Token, 60000))
         {
             var callerCancellationDeadline = Assert.IsType<InputExchangeDeadline>(
                 typeof(RelativeInputTransport)

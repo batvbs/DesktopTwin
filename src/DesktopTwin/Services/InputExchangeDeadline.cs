@@ -14,6 +14,8 @@ internal sealed class InputExchangeDeadline : IDisposable
     private readonly int _milliseconds;
     private long _expiresAt;
     private bool _expired, _disposed;
+    private int _cancelling;
+    private int _cancellingThread;
     internal CancellationToken Token => _source.Token;
 
     internal InputExchangeDeadline(CancellationToken stop, int milliseconds = 1000,
@@ -67,9 +69,19 @@ internal sealed class InputExchangeDeadline : IDisposable
             _expiresAt = 0;
             _expired = true;
             _timer.ReleasePendingOwner();
+            _cancelling++;
+            _cancellingThread = Environment.CurrentManagedThreadId;
         }
         try { _source.Cancel(); }
         catch (ObjectDisposedException) { }
+        finally
+        {
+            lock (_gate)
+            {
+                _cancelling--;
+                if (_cancelling == 0) Monitor.PulseAll(_gate);
+            }
+        }
     }
 
     public void Dispose()
@@ -80,6 +92,13 @@ internal sealed class InputExchangeDeadline : IDisposable
             _disposed = true;
             _expiresAt = 0;
             _timer.ReleasePendingOwner();
+            // 另一个线程可能仍在 _source.Cancel() 里派发回调，不能提前释放
+            // CancellationTokenSource。取消回调自身调用 Dispose 时要跳过等待。
+            while (_cancelling != 0
+                   && _cancellingThread != Environment.CurrentManagedThreadId)
+            {
+                Monitor.Wait(_gate);
+            }
         }
         _timer.Dispose();
         _source.Dispose();

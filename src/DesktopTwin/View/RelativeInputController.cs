@@ -164,7 +164,12 @@ internal sealed class RelativeInputController : IDisposable
         }
         catch (OperationCanceledException) when (start.IsCancellationRequested) { }
         catch (Exception error) when (error is System.IO.IOException or Win32Exception or InvalidOperationException
-            or OperationCanceledException or UnauthorizedAccessException) { if (!start.IsCancellationRequested) Fail(error); }
+            or OperationCanceledException or UnauthorizedAccessException or SessionLaunchReceiptMismatchException)
+        {
+            // ConnectAsync 内部已重试过一次；这里再失败就是终态，必须通知用户，
+            // 否则 finally 会继续同步并反复重启接收端。
+            if (!start.IsCancellationRequested) Fail(error);
+        }
         finally
         {
             if (session is not null && (start.IsCancellationRequested || !session.Ready)) session.Dispose();
