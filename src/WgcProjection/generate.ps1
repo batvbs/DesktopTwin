@@ -1,22 +1,66 @@
-# 重新生成 Windows.Graphics.Capture 的最小 CsWinRT 投影。
+﻿# 重新生成 Windows.Graphics.Capture 的最小 CsWinRT 投影。
 #
 # 正常构建不需要运行本脚本；Generated/ 已提交。只有在升级 CsWinRT、
 # Windows SDK 投影或 RdpWgcCapture 用到的类型发生变化时才需要重新生成。
 #
 # 依赖：
 #   - Microsoft.Windows.CsWinRT 2.3.1（dotnet restore 后位于 NuGet 缓存）
-#   - microsoft.windows.sdk.net.ref 10.0.19041.57（同上）
+#   - microsoft.windows.sdk.net.ref 10.0.19041.57 的 contract winmd
+#     （优先读 NuGet 缓存；没有时下载到临时目录）
 #   - 当前系统的 Windows.Foundation.winmd
 
 [CmdletBinding()]
 param(
-    [string]$CsWinRT = "$env:USERPROFILE\.nuget\packages\microsoft.windows.cswinrt\2.3.1\cswinrt.exe",
-    [string]$Contract = "$env:USERPROFILE\.nuget\packages\microsoft.windows.sdk.net.ref\10.0.19041.57\winmd\Windows.Foundation.UniversalApiContract.winmd",
+    [string]$CsWinRT = "",
+    [string]$Contract = "",
     [string]$Foundation = "$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd",
     [string]$Output = "$PSScriptRoot\Generated"
 )
 
 $ErrorActionPreference = "Stop"
+
+$sdkPackageVersion = "10.0.19041.57"
+$nugetRoot = if ($env:NUGET_PACKAGES) {
+    $env:NUGET_PACKAGES
+} else {
+    Join-Path $env:USERPROFILE ".nuget\packages"
+}
+
+if (-not $CsWinRT) {
+    $CsWinRT = Join-Path $nugetRoot "microsoft.windows.cswinrt\2.3.1\cswinrt.exe"
+}
+
+if (-not $Contract) {
+    $cachedContract = Join-Path $nugetRoot "microsoft.windows.sdk.net.ref\$sdkPackageVersion\winmd\Windows.Foundation.UniversalApiContract.winmd"
+    if (Test-Path $cachedContract) {
+        $Contract = $cachedContract
+    } else {
+        $downloadDir = Join-Path $env:TEMP "DesktopTwin.WgcProjection.$sdkPackageVersion"
+        $packageName = "microsoft.windows.sdk.net.ref.$sdkPackageVersion"
+        $nupkg = Join-Path $downloadDir "$packageName.nupkg"
+        $zip = Join-Path $downloadDir "$packageName.zip"
+        $extract = Join-Path $downloadDir "pkg"
+        $url = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.net.ref/$sdkPackageVersion/$packageName.nupkg"
+
+        New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
+        if (-not (Test-Path $nupkg)) {
+            Write-Host "NuGet 缓存中没有 $packageName，正在下载..."
+            $tempNupkg = "$nupkg.tmp"
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $tempNupkg -UseBasicParsing
+            } catch {
+                throw "下载 $packageName 失败；请检查网络，或用 -Contract 指定本地 contract winmd。$($_.Exception.Message)"
+            }
+            Move-Item $tempNupkg $nupkg -Force
+        }
+        if (-not (Test-Path $extract)) {
+            Copy-Item $nupkg $zip -Force
+            Expand-Archive -Path $zip -DestinationPath $extract -Force
+        }
+
+        $Contract = Join-Path $extract "winmd\Windows.Foundation.UniversalApiContract.winmd"
+    }
+}
 
 foreach ($path in @($CsWinRT, $Contract, $Foundation)) {
     if (-not (Test-Path $path)) {

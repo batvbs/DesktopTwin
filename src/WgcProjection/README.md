@@ -22,6 +22,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File src/WgcProjection/generate.p
 `Windows.Foundation.winmd`。`-include` 列表只保留 `RdpWgcCapture` 实际用到的类型，
 生成结果已提交到 `Generated/`，正常构建不需要运行脚本。
 
+首次运行如果 NuGet 缓存中没有 `microsoft.windows.sdk.net.ref` 10.0.19041.57，
+脚本会从 NuGet 下载并解压到 `%TEMP%`；离线环境可以用 `-Contract` 指向本地的
+`Windows.Foundation.UniversalApiContract.winmd`。脚本保存为 UTF-8 with BOM，
+兼容 Windows PowerShell 5.1 和 PowerShell 7。
+
 ## Stubs.cs
 
 `GraphicsCaptureItem.CreateFromVisual`、`Direct3D11CaptureFramePool.DispatcherQueue` 和
