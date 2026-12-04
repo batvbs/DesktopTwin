@@ -79,8 +79,11 @@ internal sealed class RelativeInputSession : IDisposable
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        var path = await Task.Run(() => EmbeddedProgram.Ensure("DesktopTwin.InputReceiver.exe"),
-            cancellationToken).ConfigureAwait(false);
+        // Task.Run 的 token 只阻止启动，不能中断已在解压的任务；这里改用
+        // WaitAsync 让等待本身可取消。Ensure 的临时文件名唯一且移动失败时
+        // 会校验现有文件，后台继续完成不会产生并发写坏。
+        var path = await Task.Run(() => EmbeddedProgram.Ensure("DesktopTwin.InputReceiver.exe"))
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         budget.CancelAfter(TimeSpan.FromSeconds(20));
         var arguments = $"--relative-input {PipeName} {Environment.ProcessId} {sessionId}";

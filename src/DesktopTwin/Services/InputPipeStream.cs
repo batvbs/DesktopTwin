@@ -21,11 +21,10 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
     [ThreadStatic] private static bool _completingIo;
     private CancellationTokenRegistration _cancellation;
     private ManualResetValueTaskSourceCore<int> _source;
-    private GCHandle _requestPin, _statusPin, _context;
+    private GCHandle _requestPin, _statusPin, _context, _root;
     private IntPtr _handle, _overlapped, _wait, _requestAddress, _statusAddress;
     private bool _handleOwned, _disposed, _inOperation, _awaitingResult, _writing;
     private bool _deferredCleanup, _cleanupStarted, _cleanedUp;
-    private GCHandle _deferredRoot;
     private readonly TimeSpan _pendingShutdownTimeout;
     private int _length;
     private static readonly TimeSpan DefaultPendingShutdownTimeout = TimeSpan.FromSeconds(2);
@@ -53,11 +52,11 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             {
                 Event = new IntPtr(_completion.SafeWaitHandle.DangerousGetHandle().ToInt64() | 1)
             }, _overlapped, false);
-            // 用强句柄而不是弱句柄：终结器运行前 GC 就会清空弱目标，
-            // 一旦关闭超时把清理推迟到完成回调，回调将再也找不到实例，
-            // pinned 缓冲/OVERLAPPED/管道引用会永久泄漏。这里由 Dispose
-            // 负责释放该句柄，正常路径不会延长对象生命周期。
-            _context = GCHandle.Alloc(this, GCHandleType.Normal);
+            // 回调上下文保持弱句柄，避免空闲流被永久根住而无法终结。
+            // I/O 在途期间由 _root 单独强引用自身，保证完成回调能找到实例；
+            // 操作完成或进入延迟清理后再放开。
+            _context = GCHandle.Alloc(this, GCHandleType.Weak);
+            _root = GCHandle.Alloc(null, GCHandleType.Normal);
             _wait = (createWait ?? CreateWait)(Marshal.GetFunctionPointerForDelegate(Callback), GCHandle.ToIntPtr(_context));
             if (_wait == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             _cancellation = stop.UnsafeRegister(CancelCallback, this);
@@ -95,6 +94,8 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             if (buffer.Length == 0) return false;
             _writing = writing; _length = buffer.Length;
             _inOperation = true;
+            // 在途 I/O 期间强引用自身，完成回调才能通过弱上下文找回实例。
+            _root.Target = this;
             Marshal.WriteIntPtr(_overlapped, 0, IntPtr.Zero);
             Marshal.WriteIntPtr(_overlapped, IntPtr.Size, IntPtr.Zero);
             var address = IntPtr.Add(writing ? _requestAddress : _statusAddress, segment.Offset);
@@ -110,6 +111,7 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
                 return true;
             }
             _inOperation = false;
+            _root.Target = null;
             if (error == 0 && !GetOverlappedResult(_handle, _overlapped, out bytes, false)) error = Marshal.GetLastWin32Error();
             bytes = Result(bytes, error);
             return false;
@@ -139,6 +141,7 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             if (!_inOperation) return;
             var error = GetOverlappedResult(_handle, _overlapped, out bytes, false) ? 0 : Marshal.GetLastWin32Error();
             _inOperation = false;
+            _root.Target = null;
             if (signal)
             {
                 try { bytes = Result(bytes, error); }
@@ -176,10 +179,8 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
                 {
                     // CancelIoEx 不保证驱动真的完成取消。此时内核仍可能写入
                     // pinned 缓冲和 OVERLAPPED，不能在这里释放它们；把清理
-                    // 推迟到完成回调，并临时强引用自身让回调还能找到实例。
+                    // 推迟到完成回调。_root 已强引用自身，回调仍能找到实例。
                     _deferredCleanup = true;
-                    if (disposing && !_deferredRoot.IsAllocated)
-                        _deferredRoot = GCHandle.Alloc(this, GCHandleType.Normal);
                 }
             }
         }
@@ -198,7 +199,7 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             _deferredCleanup = false;
         }
         // 当前仍在完成回调里：关闭 wait 对象/等待回调不能在自身回调内做，
-        // 交给线程池在回调返回后清理。_deferredRoot 保证实例活到那时。
+        // 交给线程池在回调返回后清理。_root 保证实例活到那时。
         ThreadPool.QueueUserWorkItem(_ => FinishDispose(true));
     }
 
@@ -218,7 +219,11 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             CloseThreadpoolWait(_wait);
             _wait = IntPtr.Zero;
         }
-        if (_deferredRoot.IsAllocated) _deferredRoot.Free();
+        if (_root.IsAllocated)
+        {
+            _root.Target = null;
+            _root.Free();
+        }
         if (_context.IsAllocated) _context.Free();
         if (_overlapped != IntPtr.Zero) { Marshal.FreeHGlobal(_overlapped); _overlapped = IntPtr.Zero; }
         if (_requestPin.IsAllocated) _requestPin.Free();

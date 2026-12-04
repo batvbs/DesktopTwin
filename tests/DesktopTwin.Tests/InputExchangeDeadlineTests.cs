@@ -104,6 +104,9 @@ public sealed class InputExchangeDeadlineTests
         // 频繁 Begin/End 用长窗口，避免线程调度停顿本身被当成超时。
         using var deadline = new InputExchangeDeadline(default, 60000);
         for (var i = 0; i < 1000; i++) { deadline.Begin(); deadline.End(); }
+        // End 必须清掉截止时间，迟到的回调才不会把空闲期误判为超时。
+        Assert.Equal(0L, (long)Field(typeof(InputExchangeDeadline), "_expiresAt").GetValue(deadline)!);
+        deadline.Observe();
         await Task.Delay(150);
         Assert.False(deadline.Token.IsCancellationRequested);
         deadline.Begin();

@@ -106,8 +106,14 @@ public sealed class RelativeInputPumpTests
     public async Task IdleNotificationsDoNotQueryAndPassiveRequestsDoNotAuthorize()
     {
         await using var rig = new Rig();
+        var inspected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var run = rig.Run();
+        Assert.Equal(1, rig.Published);
+        rig.BeforeTakeRequest = () => inspected.TrySetResult();
         for (var i = 0; i < 1000; i++) rig.Signal.Set();
+        // 先确认泵处理了一次空闲唤醒且没有查询；再请求状态才看第二条回复。
+        await inspected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, rig.Published);
         rig.Request();
         await rig.WaitPublishedAsync(2);
         Assert.False(run.IsCompleted);

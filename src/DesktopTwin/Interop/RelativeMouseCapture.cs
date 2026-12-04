@@ -57,7 +57,14 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     {
         var x = bounds.Left + (bounds.Right - bounds.Left) / 2;
         var y = bounds.Top + (bounds.Bottom - bounds.Top) / 2;
-        if (_ownsClip && _clip.Left == x && _clip.Top == y) return;
+        // 目标点没变也要确认裁剪区仍是我们设的；别的程序可能已经改掉它。
+        if (_ownsClip && _clip.Left == x && _clip.Top == y
+            && RawMouseNative.GetClipCursor(out var current)
+            && current.Left == _clip.Left && current.Top == _clip.Top
+            && current.Right == _clip.Right && current.Bottom == _clip.Bottom)
+        {
+            return;
+        }
         ReleaseConfinement();
         _clip = new WindowNativeMethods.NativeRect { Left = x, Top = y, Right = x + 1, Bottom = y + 1 };
         DiagnosticInput.MoveTo(x, y);
