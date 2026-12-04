@@ -15,6 +15,11 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private nint _surface;
     private bool _filterAttached;
     private uint _legacyButtons;
+    private bool _observedPending;
+    private nint _observedHwnd;
+    private int _observedMsg;
+    private nint _observedWParam;
+    private nint _observedLParam;
     internal bool HasLegacyButtons => _legacyButtons != 0;
     internal void ClearLegacyButtons() => _legacyButtons = 0;
     internal bool Active { get; private set; }
@@ -84,6 +89,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         if (_filterAttached) Application.RemoveMessageFilter(this);
         _filterAttached = false;
         _surface = 0;
+        _observedPending = false;
         ClearLegacyButtons();
         if (Handle != 0) ReleaseHandle();
     }
@@ -92,7 +98,34 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         if (_surface == 0 || (message.HWnd != _surface && !RawMouseNative.IsChild(_surface, message.HWnd))) return false;
         var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
         ObserveMessage(message, alt);
-        return Active && !alt && FilterMouse(message);
+        var consumed = Active && !alt && FilterMouse(message);
+        // 未消费的消息还会走到 WndProc；记下它，避免同一条消息被观察两次。
+        // 已消费的消息不会进入 WndProc，不能留作待匹配项。
+        _observedPending = !consumed;
+        if (_observedPending)
+        {
+            _observedHwnd = message.HWnd;
+            _observedMsg = message.Msg;
+            _observedWParam = message.WParam;
+            _observedLParam = message.LParam;
+        }
+        return consumed;
+    }
+
+    private bool ConsumePendingObservation(Message message)
+    {
+        if (!_observedPending
+            || message.HWnd != _observedHwnd
+            || message.Msg != _observedMsg
+            || message.WParam != _observedWParam
+            || message.LParam != _observedLParam)
+        {
+            _observedPending = false;
+            return false;
+        }
+
+        _observedPending = false;
+        return true;
     }
     private void ObserveMessage(Message message, bool alt)
     {
@@ -116,7 +149,9 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     protected override void WndProc(ref Message message)
     {
         var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
-        ObserveMessage(message, alt);
+        // 经过消息过滤器的消息已在 PreFilterMessage 观察过；只有没经过
+        // 过滤器的消息（例如同步 SendMessage）才在这里补观察。
+        if (!ConsumePendingObservation(message)) ObserveMessage(message, alt);
         if (!Active) { base.WndProc(ref message); return; }
         if (alt) ReleaseConfinement();
         if (message.Msg == 0xFF && !alt)

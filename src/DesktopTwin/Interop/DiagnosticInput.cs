@@ -34,10 +34,26 @@ internal static class DiagnosticInput
 
     internal static void Mouse(int dx, int dy, bool click)
     {
-        var events = click
-            ? new[] { MouseEvent(0, 0, 0x0002), MouseEvent(0, 0, 0x0004) }
-            : new[] { MouseEvent(dx, dy, 0x0001) };
-        Send(events);
+        if (!click)
+        {
+            Send([MouseEvent(dx, dy, 0x0001)]);
+            return;
+        }
+
+        // 一次 SendInput 里的按下/抬起不是原子操作：只插入按下后失败会把
+        // 鼠标留在按下状态。分两次发送并在失败时补一次抬起。
+        Send([MouseEvent(0, 0, 0x0002)]);
+        try
+        {
+            Send([MouseEvent(0, 0, 0x0004)]);
+        }
+        catch
+        {
+            // 抬起事件没有插入（单事件要么 0 要么 1），补发不会重复已接受的输入。
+            try { Send([MouseEvent(0, 0, 0x0004)]); }
+            catch { }
+            throw;
+        }
     }
 
     internal static void Key(ushort scanCode, bool up)

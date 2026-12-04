@@ -6,7 +6,9 @@ public sealed class RdpDisplaySettingsTests
 {
     [Theory]
     [InlineData(954, 1005, 1, 954, 1005, 100)]
-    [InlineData(954, 650, 1.5, 1431, 975, 150)]
+    // 954 × 1.5 = 1431；RDP 显示器布局要求宽度为偶数，向下取到 1430。
+    [InlineData(954, 650, 1.5, 1430, 975, 150)]
+    [InlineData(1321, 700, 1, 1320, 700, 100)]
     [InlineData(750, 450, 2, 1500, 900, 200)]
     [InlineData(200, 100, 1, 640, 480, 100)]
     [InlineData(10000, 10000, 2, 7680, 4320, 200)]

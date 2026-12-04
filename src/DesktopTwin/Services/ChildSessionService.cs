@@ -1651,20 +1651,8 @@ public sealed class ChildSessionService : IDisposable
             return ScreenshotFailure("主窗口句柄不可用。");
         }
 
-        var desktopSize = RenderedDesktopSize;
         var regionLeft = left ?? 0;
         var regionTop = top ?? 0;
-        var regionWidth = width ?? desktopSize.Width;
-        var regionHeight = height ?? desktopSize.Height;
-        if (regionLeft < 0
-            || regionTop < 0
-            || regionWidth <= 0
-            || regionHeight <= 0
-            || (long)regionLeft + regionWidth > desktopSize.Width
-            || (long)regionTop + regionHeight > desktopSize.Height)
-        {
-            return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
-        }
 
         var savedState = window.WindowState;
         var savedLeft = window.Left;
@@ -1738,7 +1726,7 @@ public sealed class ChildSessionService : IDisposable
                     window,
                     host,
                     hwnd,
-                    desktopSize,
+                    RenderedDesktopSize,
                     cancellationToken).ConfigureAwait(true);
                 if (!nativeApplied)
                 {
@@ -1748,6 +1736,21 @@ public sealed class ChildSessionService : IDisposable
 
             window.UpdateLayout();
             await Dispatcher.Yield(DispatcherPriority.Render);
+
+            // 前面的等待里自动分辨率可能又改了远端桌面。区域校验、坐标映射
+            // 和缓存键必须共用这个最终快照，否则会按旧尺寸裁剪新桌面。
+            var desktopSize = RenderedDesktopSize;
+            var regionWidth = width ?? desktopSize.Width;
+            var regionHeight = height ?? desktopSize.Height;
+            if (regionLeft < 0
+                || regionTop < 0
+                || regionWidth <= 0
+                || regionHeight <= 0
+                || (long)regionLeft + regionWidth > desktopSize.Width
+                || (long)regionTop + regionHeight > desktopSize.Height)
+            {
+                return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
+            }
 
             DrawingRectangle controlCrop;
             if (canCaptureWhileHidden)

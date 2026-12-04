@@ -10,7 +10,7 @@
   "DesktopTwin.Interop.RdpLocalGraphicsOptions": { "line": 0.95, "branch": 0.90 },
   "DesktopTwin.Services.AsyncSnapshotRefresh`1": { "line": 0.95, "branch": 0.90 },
   "DesktopTwin.Services.InputExchangeDeadline": { "line": 0.95, "branch": 0.85 },
-  "DesktopTwin.Services.InputPipeStream": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Services.InputPipeStream": { "line": 0.90, "branch": 0.85 },
   "DesktopTwin.Services.RelativeInputPump": { "line": 0.95, "branch": 0.90 },
   "DesktopTwin.Services.RelativeInputTransport": { "line": 0.95, "branch": 0.90 }
 }

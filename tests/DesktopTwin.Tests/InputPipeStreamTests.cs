@@ -132,6 +132,20 @@ public sealed class InputPipeStreamTests
     });
 
     [Fact]
+    public Task ShutdownWithImmediateTimeoutDoesNotBlockAndStillCleansUp() => WithPipeAsync(async (server, _) =>
+    {
+        var request = new byte[9]; var status = new byte[36];
+        var io = new InputPipeStream(server, request, status, default, null, TimeSpan.Zero);
+        var read = io.ReadAsync(status).AsTask();
+        await Task.Run(io.Dispose).WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<IOException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(server.CanWrite);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!io.CleanedUp) await Task.Delay(1, timeout.Token);
+    });
+
+    [Fact]
     public Task WarmSynchronousAndSuspendedOwnedIoAllocateNoManagedObjects() => WithPipeAsync((server, client) =>
     {
         var request = new byte[9]; var status = new byte[36];

@@ -22,12 +22,18 @@ internal sealed class AsyncSnapshotRefresh<T>(
         if (!_running)
         {
             _running = true;
-            _operation = RunAsync();
+            // 先挂出完成任务再开始采集。collect/publish 可能在首个 await
+            // 之前同步回调 RequestAsync，此时调用方必须拿到仍在进行的任务，
+            // 而不是上一轮已经完成的任务。
+            var completion = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _operation = completion.Task;
+            _ = RunAsync(completion);
         }
         return _operation;
     }
 
-    private async Task RunAsync()
+    private async Task RunAsync(TaskCompletionSource completion)
     {
         try
         {
@@ -46,6 +52,11 @@ internal sealed class AsyncSnapshotRefresh<T>(
                 }
                 if (!_disposed && !_pending) publish(snapshot);
             }
+            completion.TrySetResult();
+        }
+        catch (Exception exception)
+        {
+            completion.TrySetException(exception);
         }
         finally
         {

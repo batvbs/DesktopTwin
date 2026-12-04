@@ -65,6 +65,30 @@ public sealed class AsyncSnapshotRefreshTests
     }
 
     [Fact]
+    public async Task RequestFromPublishObservesTheStillRunningCoalescedRefresh()
+    {
+        var second = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        Task? nested = null;
+        AsyncSnapshotRefresh<int> refresh = null!;
+        refresh = new AsyncSnapshotRefresh<int>(
+            () => ++calls == 1 ? Task.FromResult(1) : second.Task,
+            _ => { if (calls == 1) nested = refresh.RequestAsync(); },
+            _ => Assert.Fail("Unexpected collection failure"));
+
+        using var disposable = refresh;
+        var first = refresh.RequestAsync();
+
+        Assert.NotNull(nested);
+        Assert.False(nested!.IsCompleted);
+        Assert.False(first.IsCompleted);
+        second.SetResult(2);
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        await nested.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
     public async Task FailureDoesNotDisableNextRefresh()
     {
         var calls = 0;

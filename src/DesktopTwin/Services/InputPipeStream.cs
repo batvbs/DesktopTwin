@@ -24,15 +24,20 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
     private GCHandle _requestPin, _statusPin, _context;
     private IntPtr _handle, _overlapped, _wait, _requestAddress, _statusAddress;
     private bool _handleOwned, _disposed, _inOperation, _awaitingResult, _writing;
+    private bool _deferredCleanup, _cleanupStarted, _cleanedUp;
+    private GCHandle _deferredRoot;
+    private readonly TimeSpan _pendingShutdownTimeout;
     private int _length;
+    private static readonly TimeSpan DefaultPendingShutdownTimeout = TimeSpan.FromSeconds(2);
 
     internal InputPipeStream(PipeStream pipe, byte[] request, byte[] status, CancellationToken stop,
-        Func<IntPtr, IntPtr, IntPtr>? createWait = null)
+        Func<IntPtr, IntPtr, IntPtr>? createWait = null, TimeSpan? pendingShutdownTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(pipe);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(status);
         _request = request; _status = status; _stop = stop;
+        _pendingShutdownTimeout = pendingShutdownTimeout ?? DefaultPendingShutdownTimeout;
         _pipeHandle = pipe.SafePipeHandle;
         try
         {
@@ -159,7 +164,47 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             if (pending) CancelIoEx(_handle, _overlapped);
         }
         _cancellation.Dispose();
-        if (pending) { _completion.WaitOne(); CompletePending(disposing); }
+        if (pending && !_completion.WaitOne(_pendingShutdownTimeout))
+        {
+            lock (_gate)
+            {
+                if (_inOperation)
+                {
+                    // CancelIoEx 不保证驱动真的完成取消。此时内核仍可能写入
+                    // pinned 缓冲和 OVERLAPPED，不能在这里释放它们；把清理
+                    // 推迟到完成回调，并临时强引用自身让回调还能找到实例。
+                    _deferredCleanup = true;
+                    if (disposing && !_deferredRoot.IsAllocated)
+                        _deferredRoot = GCHandle.Alloc(this, GCHandleType.Normal);
+                }
+            }
+        }
+        if (_deferredCleanup) return;
+        if (pending) CompletePending(disposing);
+        FinishDispose(disposing);
+    }
+
+    private void FinishDeferredCleanup()
+    {
+        lock (_gate)
+        {
+            if (!_deferredCleanup) return;
+            _deferredCleanup = false;
+        }
+        // 当前仍在完成回调里：关闭 wait 对象/等待回调不能在自身回调内做，
+        // 交给线程池在回调返回后清理。_deferredRoot 保证实例活到那时。
+        ThreadPool.QueueUserWorkItem(_ => FinishDispose(true));
+    }
+
+    internal bool CleanedUp { get { lock (_gate) return _cleanedUp; } }
+
+    private void FinishDispose(bool disposing)
+    {
+        lock (_gate)
+        {
+            if (_cleanupStarted) return;
+            _cleanupStarted = true;
+        }
         if (_wait != IntPtr.Zero)
         {
             SetThreadpoolWait(_wait, IntPtr.Zero, IntPtr.Zero);
@@ -167,6 +212,7 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             CloseThreadpoolWait(_wait);
             _wait = IntPtr.Zero;
         }
+        if (_deferredRoot.IsAllocated) _deferredRoot.Free();
         if (_context.IsAllocated) _context.Free();
         if (_overlapped != IntPtr.Zero) { Marshal.FreeHGlobal(_overlapped); _overlapped = IntPtr.Zero; }
         if (_requestPin.IsAllocated) _requestPin.Free();
@@ -174,6 +220,7 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
         if (_handleOwned) { _pipeHandle.DangerousRelease(); _handleOwned = false; }
         _completion.Dispose();
         base.Dispose(disposing);
+        lock (_gate) { _cleanedUp = true; }
     }
 
     private static IntPtr CreateWait(IntPtr callback, IntPtr context) => CreateThreadpoolWait(callback, context, IntPtr.Zero);
@@ -184,7 +231,11 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
         var wasCompleting = _completingIo;
         _completingIo = true;
         try { owner.CompletePending(true); }
-        finally { _completingIo = wasCompleting; }
+        finally
+        {
+            _completingIo = wasCompleting;
+            owner.FinishDeferredCleanup();
+        }
     }
 
     private int Consume(short token)

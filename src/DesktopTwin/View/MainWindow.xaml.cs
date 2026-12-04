@@ -147,9 +147,14 @@ public partial class MainWindow : FluentWindow
 
         var old = RdpHost;
         RdpFormsHost.Child = null;
+        old.LoginCompleted -= OnDisplayLoginCompleted;
         old.Dispose();
         RdpHost = replacement;
         RdpFormsHost.Child = RdpHost;
+        RdpHost.LoginCompleted += OnDisplayLoginCompleted;
+        // 相对输入控制器也订阅了旧实例的登录事件，必须一起迁移，
+        // 否则新实例登录后无法清除失败状态/重新拉起接收端。
+        RelativeInput.RebindRdpHost(old);
     }
 
     /// <summary>
@@ -291,13 +296,17 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        // 新请求已受理，旧请求的兜底确认必须作废：例如先请求 1600×900，
+        // 确认前又缩回主机已报告的 1920×1080，旧定时器不能误报失败。
+        _displayConfirmationTimer.Stop();
+        _pendingDisplaySize = null;
+
         if (RdpHost.ConnectedState != 1 || RdpHost.ReportedDesktopSize == settings.DesktopSize)
         {
             return;
         }
 
         _pendingDisplaySize = settings.DesktopSize;
-        _displayConfirmationTimer.Stop();
         _displayConfirmationTimer.Start();
     }
 

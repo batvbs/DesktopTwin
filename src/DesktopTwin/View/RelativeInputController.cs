@@ -25,6 +25,7 @@ internal sealed class RelativeInputController : IDisposable
     private RelativeInputSession? _session;
     private CancellationTokenSource? _starting;
     private uint? _sessionId;
+    private RdpActiveXHost _host;
     private readonly CaptureReleaseGesture _gesture = new();
     private bool _failed;
     private bool _disposed;
@@ -47,13 +48,25 @@ internal sealed class RelativeInputController : IDisposable
             () => _session?.RequestStatus(), TimeProvider.System);
         _poll = new DispatcherTimer(DispatcherPriority.Input) { Interval = RelativeInputActivity.DiscoveryInterval };
         _poll.Tick += Poll;
-        window.RdpHost.LoginCompleted += OnLogin;
+        _host = window.RdpHost;
+        _host.LoginCompleted += OnLogin;
         service.StateChanged += OnActivityChanged;
         window.Activated += OnActivityChanged;
         window.Deactivated += OnActivityChanged;
         window.StateChanged += OnActivityChanged;
         window.IsVisibleChanged += OnVisibility;
     }
+    /// <summary>
+    /// RDP 控件被重建后，把登录订阅从旧实例迁到新实例。
+    /// 新实例登录时仍会清掉失败状态并重新拉起接收端。
+    /// </summary>
+    internal void RebindRdpHost(RdpActiveXHost previous)
+    {
+        previous.LoginCompleted -= OnLogin;
+        _host = _window.RdpHost;
+        _host.LoginCompleted += OnLogin;
+    }
+
     private void OnLogin(object? sender, EventArgs e) { _failed = false; Failure = null; StopSession(); Synchronize(); }
     private void OnActivityChanged(object? sender, EventArgs e) => Synchronize();
     private void OnVisibility(object sender, DependencyPropertyChangedEventArgs e) => Synchronize();
@@ -195,7 +208,7 @@ internal sealed class RelativeInputController : IDisposable
         _disposed = true;
         _poll.Stop();
         _poll.Tick -= Poll;
-        _window.RdpHost.LoginCompleted -= OnLogin;
+        _host.LoginCompleted -= OnLogin;
         _service.StateChanged -= OnActivityChanged;
         _window.Activated -= OnActivityChanged;
         _window.Deactivated -= OnActivityChanged;
