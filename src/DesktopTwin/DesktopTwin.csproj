@@ -2,8 +2,12 @@
 
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
-		<!-- Windows.Graphics.Capture 需要 Windows 10 2004+ 的 SDK 投影。 -->
+		<!-- Windows.Graphics.Capture 需要 Windows 10 2004+ 的平台版本；投影由 src/WgcProjection 提供。 -->
 		<TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+		<!-- 不使用完整的 Microsoft.Windows.SDK.NET.dll，改用 src/WgcProjection 的最小投影。 -->
+		<IncludeWindowsSDKRefFrameworkReferences>false</IncludeWindowsSDKRefFrameworkReferences>
+		<!-- CommunityToolkit.Mvvm 的构建检查要求这个属性非空；它不会重新引入 SDK 投影。 -->
+		<WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion>
 		<RootNamespace>DesktopTwin</RootNamespace>
 		<AssemblyName>DesktopTwin</AssemblyName>
 		<UseWPF>true</UseWPF>
@@ -31,6 +35,7 @@
 		<PackageReference Include="Microsoft.Xaml.Behaviors.Wpf" Version="1.1.135" />
 		<PackageReference Include="WPF-UI" Version="4.2.0" />
 		<PackageReference Include="System.Management" Version="10.0.15" />
+		<ProjectReference Include="..\WgcProjection\WgcProjection.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
