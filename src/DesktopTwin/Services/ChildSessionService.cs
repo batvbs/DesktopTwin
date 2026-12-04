@@ -1663,6 +1663,20 @@ public sealed class ChildSessionService : IDisposable
             return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
         }
 
+        // 固定分辨率下桌面尺寸是稳定的，越界区域可以在这里就拒绝，
+        // 不必先把隐藏窗口临时显示出来；自动分辨率仍以最终快照为准。
+        if (!AutomaticDesktopSizeEnabled)
+        {
+            var fixedDesktop = DesktopSize;
+            var fixedWidth = width ?? fixedDesktop.Width;
+            var fixedHeight = height ?? fixedDesktop.Height;
+            if ((long)regionLeft + fixedWidth > fixedDesktop.Width
+                || (long)regionTop + fixedHeight > fixedDesktop.Height)
+            {
+                return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
+            }
+        }
+
         var savedState = window.WindowState;
         var savedLeft = window.Left;
         var savedTop = window.Top;
@@ -1761,6 +1775,18 @@ public sealed class ChildSessionService : IDisposable
                 // 需要先让 finally 恢复为 native 截图临时改掉的窗口几何。
                 nativeApplied = false;
                 return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
+            }
+
+            if (nativeApplied
+                && (Math.Abs(host.Width - desktopSize.Width) > 2
+                    || Math.Abs(host.Height - desktopSize.Height) > 2))
+            {
+                // 等待期间自动分辨率又变了，当前视口不再是 1:1 原生截图。
+                // 回退到视口画面，并让 finally 恢复临时调整过的窗口几何。
+                nativeApplied = false;
+                warning = string.IsNullOrWhiteSpace(warning)
+                    ? "截图期间桌面尺寸发生变化，已返回当前视口画面。"
+                    : warning + " 截图期间桌面尺寸发生变化，已返回当前视口画面。";
             }
 
             DrawingRectangle controlCrop;

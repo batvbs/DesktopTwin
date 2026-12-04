@@ -189,9 +189,14 @@ internal sealed class DiagnosticsWindow : FluentWindow
         _refresh = new AsyncSnapshotRefresh<DiagnosticSnapshot>(
             CollectSnapshotAsync,
             ApplySnapshot,
-            exception => _statusText.Text = Locale.Format(
-                "Diag.Status.CheckFailed",
-                exception.GetBaseException().Message));
+            exception =>
+            {
+                // 修复/重启的状态优先，不能被后台扫描错误覆盖。
+                if (_fixInProgress || _restartInProgress) return;
+                _statusText.Text = Locale.Format(
+                    "Diag.Status.CheckFailed",
+                    exception.GetBaseException().Message);
+            });
 
         _refreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {

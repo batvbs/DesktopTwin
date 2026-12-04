@@ -21,6 +21,8 @@ public sealed class RelativeInputActivityTests
         Assert.False(activity.Authorized);
         Assert.Equal(TimeSpan.FromMilliseconds(250), activity.PollInterval);
         Assert.Equal(0, requests);
+        // 必须真的收到一次撤销回调；否则 Skip(1) 在空序列上会假通过。
+        Assert.Contains(false, authorization);
         Assert.All(authorization.Skip(1), allowed => Assert.False(allowed));
     }
 

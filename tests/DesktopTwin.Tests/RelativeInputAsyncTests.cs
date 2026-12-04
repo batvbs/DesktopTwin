@@ -13,8 +13,10 @@ public sealed class RelativeInputAsyncTests
     {
         using var blocked = new DelayedReplyStream(Timeout.Infinite, 0);
         using var transport = new RelativeInputTransport(blocked, default);
+        // 独立超时：即使传输截止时间失效，测试也只会失败而不是挂住。
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            transport.ExchangeAsync(new(InputOperation.Heartbeat), 17).AsTask());
+            transport.ExchangeAsync(new(InputOperation.Heartbeat), 17).AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.False(blocked.WriteCompleted);
         Assert.Equal(0, blocked.Reads);
     }
@@ -62,9 +64,19 @@ public sealed class RelativeInputAsyncTests
         using var blocked = new DelayedReplyStream(Timeout.Infinite, 0);
         using (var transport = new RelativeInputTransport(blocked, stop.Token))
         {
+            var callerCancellationDeadline = Assert.IsType<InputExchangeDeadline>(
+                typeof(RelativeInputTransport)
+                    .GetField("_deadline", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(transport));
+            var expired = Assert.IsAssignableFrom<FieldInfo>(
+                typeof(InputExchangeDeadline).GetField("_expired", BindingFlags.Instance | BindingFlags.NonPublic));
             var exchange = transport.ExchangeAsync(new(InputOperation.Heartbeat), 17);
             stop.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.AsTask());
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                exchange.AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(stop.IsCancellationRequested);
+            // 这次必须是调用方取消，而不是交换截止时间先到期。
+            Assert.False(Assert.IsType<bool>(expired.GetValue(callerCancellationDeadline)));
             Assert.False(blocked.WriteCompleted);
             Assert.Equal(0, blocked.Reads);
         }
@@ -78,7 +90,8 @@ public sealed class RelativeInputAsyncTests
         delayed.Writing = () => writeDeadline = Assert.IsType<long>(expiryField.GetValue(deadline));
         delayed.Reading = () => readDeadline = Assert.IsType<long>(expiryField.GetValue(deadline));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            budgeted.ExchangeAsync(new(InputOperation.Heartbeat), 17).AsTask());
+            budgeted.ExchangeAsync(new(InputOperation.Heartbeat), 17).AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.True(delayed.WriteCompleted);
         Assert.Equal(1, delayed.Reads);
         Assert.False(delayed.ReadCompleted);

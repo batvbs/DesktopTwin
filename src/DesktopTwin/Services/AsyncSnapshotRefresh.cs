@@ -35,6 +35,7 @@ internal sealed class AsyncSnapshotRefresh<T>(
 
     private async Task RunAsync(TaskCompletionSource completion)
     {
+        Exception? callbackFailure = null;
         try
         {
             while (_pending && !_disposed)
@@ -47,16 +48,23 @@ internal sealed class AsyncSnapshotRefresh<T>(
                 }
                 catch (Exception exception)
                 {
-                    if (!_disposed && !_pending) failed(exception);
+                    if (!_disposed && !_pending)
+                    {
+                        try { failed(exception); }
+                        catch (Exception callbackError) { callbackFailure ??= callbackError; }
+                    }
                     continue;
                 }
-                if (!_disposed && !_pending) publish(snapshot);
+                if (!_disposed && !_pending)
+                {
+                    try { publish(snapshot); }
+                    catch (Exception callbackError) { callbackFailure ??= callbackError; }
+                }
             }
-            completion.TrySetResult();
-        }
-        catch (Exception exception)
-        {
-            completion.TrySetException(exception);
+
+            // 回调异常要交给调用方，但不能中断已经排队的刷新。
+            if (callbackFailure is null) completion.TrySetResult();
+            else completion.TrySetException(callbackFailure);
         }
         finally
         {

@@ -89,6 +89,17 @@ public sealed class AsyncSnapshotRefreshTests
     }
 
     [Fact]
+    public async Task FailingCollectionCallbackStillFaultsTheRequest()
+    {
+        var error = new InvalidOperationException("failure callback failed");
+        using var refresh = new AsyncSnapshotRefresh<int>(
+            () => Task.FromException<int>(new IOException("collection failed")),
+            _ => Assert.Fail("Unexpected publish"),
+            _ => throw error);
+        Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(refresh.RequestAsync));
+    }
+
+    [Fact]
     public async Task FailureDoesNotDisableNextRefresh()
     {
         var calls = 0;

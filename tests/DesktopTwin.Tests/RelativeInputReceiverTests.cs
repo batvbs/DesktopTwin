@@ -58,10 +58,17 @@ public sealed class RelativeInputReceiverTests
         finally
         {
             releaseGate.Set();
-            if (gateOwner is not null) await gateOwner.WaitAsync(TimeSpan.FromSeconds(5));
-            session.Dispose();
-            launch.TrySetResult();
-            if (receiver is not null) { await StopAsync(receiver); receiver.Dispose(); }
+            try
+            {
+                if (gateOwner is not null) await gateOwner.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                // gateOwner 超时也不能跳过会话释放和接收端清理。
+                session.Dispose();
+                launch.TrySetResult();
+                if (receiver is not null) { await StopAsync(receiver); receiver.Dispose(); }
+            }
         }
     }
 
@@ -275,18 +282,12 @@ public sealed class RelativeInputReceiverTests
             await WaitForStatusChangeAsync(session, passive, timeout.Token);
             var active = session.Status;
             await WaitForStatusChangeAsync(session, active, timeout.Token);
-            var previous = session.Status;
+            var beforeRevocation = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
             session.SetForegroundLease(false);
-            var changes = 0;
-            var observation = Stopwatch.StartNew();
-            while (observation.ElapsedMilliseconds < 1800)
-            {
-                var current = session.Status;
-                if (previous != current) { changes++; previous = current; }
-                await Task.Delay(5, timeout.Token);
-            }
-            Assert.InRange(changes, 1, 2);
+            await Task.Delay(1800, timeout.Token);
             var idle = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
+            // 按序列号计算期间产生的回复数，避免两次轮询之间合并多条回复。
+            Assert.InRange(idle.Sequence - beforeRevocation.Sequence, 1, 2);
             Assert.True(session.Ready);
             Assert.Equal(0, idle.HeldCount);
             Assert.Equal(0, idle.InjectedMoves);
@@ -412,12 +413,23 @@ public sealed class RelativeInputReceiverTests
     public async Task ReceiverRejectsWrongParentAndWrongSessionBeforeAcceptingInput()
     {
         using var pipe = NewPipe(out var name);
-        using var wrongSession = Start(name, Environment.ProcessId, Process.GetCurrentProcess().SessionId + 1);
-        await wrongSession.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(2, wrongSession.ExitCode);
-        using var wrongParent = Start(name, Environment.ProcessId + 1, Process.GetCurrentProcess().SessionId);
-        await wrongParent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(3, wrongParent.ExitCode);
+        Process? wrongSession = null;
+        Process? wrongParent = null;
+        try
+        {
+            wrongSession = Start(name, Environment.ProcessId, Process.GetCurrentProcess().SessionId + 1);
+            await wrongSession.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, wrongSession.ExitCode);
+            wrongParent = Start(name, Environment.ProcessId + 1, Process.GetCurrentProcess().SessionId);
+            await wrongParent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(3, wrongParent.ExitCode);
+        }
+        finally
+        {
+            // 等待超时也要杀掉可能卡住的接收端。
+            if (wrongSession is not null) { await StopAsync(wrongSession); wrongSession.Dispose(); }
+            if (wrongParent is not null) { await StopAsync(wrongParent); wrongParent.Dispose(); }
+        }
     }
 
     [Fact]

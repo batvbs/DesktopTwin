@@ -18,15 +18,15 @@ namespace DesktopTwinInputReceiver
                     {
                         var packet = RelativeInputProtocol.ReadPacket(pipe, pipe.RequestBytes);
                         var receivedAt = Stopwatch.GetTimestamp();
-                        if (watchdog.ExpiredAt(receivedAt))
+                        // 过期判断、应用输入和续租必须在同一把锁里完成，
+                        // 否则定时器可能恰好在这之间取消租约。
+                        if (!watchdog.ApplyIfLive(receivedAt, packet, lease))
                         {
                             // 定时器可能迟到；租约已经过期时不能再应用这条输入，
                             // 直接结束通道，finally 会释放仍按住按键/鼠标。
                             pipe.Cancel();
                             return;
                         }
-                        lease.Apply(packet);
-                        watchdog.Renew(lease.Armed, receivedAt);
                         ReceiverInput.WriteStatus(pipe.StatusBytes, session, lease);
                         pipe.Write(pipe.StatusBytes, 0, pipe.StatusBytes.Length);
                         if (packet.Operation == InputOperation.Close) return;
@@ -54,34 +54,33 @@ namespace DesktopTwinInputReceiver
                 _timer = new Timer(_ => Observe(), null, 20000, Timeout.Infinite);
             }
 
-            internal void Renew(bool armed, long receivedAt)
+            internal bool ApplyIfLive(long timestamp, InputPacket packet, InputLease lease)
             {
                 lock (_gate)
                 {
-                    if (_disposed) return;
-                    if (armed)
-                    {
-                        _expiresAt = receivedAt + RelativeInputProtocol.LeaseMilliseconds * Stopwatch.Frequency / 1000;
-                        if (!_armed) _timer.Change(RelativeInputProtocol.LeaseMilliseconds, Timeout.Infinite);
-                    }
-                    else if (_armed || _first)
-                    {
-                        _expiresAt = long.MaxValue;
-                        _timer.Change(Timeout.Infinite, Timeout.Infinite);
-                    }
-                    _armed = armed;
-                    _first = false;
+                    if (_disposed || (_expiresAt != long.MaxValue && timestamp >= _expiresAt))
+                        return false;
+                    lease.Apply(packet);
+                    RenewCore(lease.Armed, timestamp);
+                    return true;
                 }
             }
 
-            internal bool ExpiredAt(long timestamp)
+            private void RenewCore(bool armed, long receivedAt)
             {
-                lock (_gate)
+                if (_disposed) return;
+                if (armed)
                 {
-                    return !_disposed
-                           && _expiresAt != long.MaxValue
-                           && timestamp >= _expiresAt;
+                    _expiresAt = receivedAt + RelativeInputProtocol.LeaseMilliseconds * Stopwatch.Frequency / 1000;
+                    if (!_armed) _timer.Change(RelativeInputProtocol.LeaseMilliseconds, Timeout.Infinite);
                 }
+                else if (_armed || _first)
+                {
+                    _expiresAt = long.MaxValue;
+                    _timer.Change(Timeout.Infinite, Timeout.Infinite);
+                }
+                _armed = armed;
+                _first = false;
             }
 
             internal void Observe()
@@ -89,9 +88,11 @@ namespace DesktopTwinInputReceiver
                 lock (_gate)
                 {
                     if (_disposed || _expiresAt == long.MaxValue) return;
-                    var remaining = (_expiresAt - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
-                    if (remaining <= 0) { _pipe.Cancel(); return; }
-                    _timer.Change((int)remaining + 1, Timeout.Infinite);
+                    var remainingTicks = _expiresAt - Stopwatch.GetTimestamp();
+                    if (remainingTicks <= 0) { _pipe.Cancel(); return; }
+                    // 还有不足 1ms 时不能因为整数除法取整成 0 而提前取消。
+                    var remainingMs = (remainingTicks * 1000 + Stopwatch.Frequency - 1) / Stopwatch.Frequency;
+                    _timer.Change((int)remainingMs + 1, Timeout.Infinite);
                 }
             }
 

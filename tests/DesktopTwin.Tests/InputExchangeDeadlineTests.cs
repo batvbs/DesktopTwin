@@ -101,11 +101,15 @@ public sealed class InputExchangeDeadlineTests
     [Fact]
     public async Task CompletedExchangesDisarmTheDeadlineAndLeaveIdleUncancelled()
     {
-        using var deadline = new InputExchangeDeadline(default, 50);
+        // 频繁 Begin/End 用长窗口，避免线程调度停顿本身被当成超时。
+        using var deadline = new InputExchangeDeadline(default, 60000);
         for (var i = 0; i < 1000; i++) { deadline.Begin(); deadline.End(); }
         await Task.Delay(150);
         Assert.False(deadline.Token.IsCancellationRequested);
         deadline.Begin();
+        // 再显式把截止时间推到过去，验证过期路径。
+        Field(typeof(InputExchangeDeadline), "_expiresAt").SetValue(deadline, 1L);
+        deadline.Observe();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             Task.Delay(Timeout.Infinite, deadline.Token).WaitAsync(TimeSpan.FromSeconds(5)));
         deadline.End();

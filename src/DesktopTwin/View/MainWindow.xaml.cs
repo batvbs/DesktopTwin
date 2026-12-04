@@ -268,8 +268,16 @@ public partial class MainWindow : FluentWindow
 
     private void QueueDisplayResize()
     {
-        RdpHost.DesktopScaleFactor = GetWindowDisplaySettings().ScaleFactor;
+        var settings = GetWindowDisplaySettings();
+        RdpHost.DesktopScaleFactor = settings.ScaleFactor;
         _displayResizeTimer.Stop();
+        // 新目标已经明确不同，旧目标的兜底确认立即作废；
+        // 目标未变时保留原确认窗口。
+        if (_pendingDisplaySize is { } pending && pending != settings.DesktopSize)
+        {
+            _displayConfirmationTimer.Stop();
+            _pendingDisplaySize = null;
+        }
         if (_settings.Current.Session.AutomaticDesktopSize
             && IsVisible
             && WindowState != WindowState.Minimized)
@@ -445,6 +453,8 @@ public partial class MainWindow : FluentWindow
         {
             _wasMinimized = false;
             ReopenPopupsAfterRestore();
+            // 最小化期间跳过的自动分辨率请求在这里补发。
+            QueueDisplayResize();
         }
 
         if (_isFullscreen)
@@ -461,6 +471,7 @@ public partial class MainWindow : FluentWindow
             {
                 AppLog.Info("全屏窗口从最小化还原。");
                 ShowFullscreenBar();
+                QueueDisplayResize();
             }
 
             return;
@@ -559,6 +570,8 @@ public partial class MainWindow : FluentWindow
             }
 
             ReopenPopupsAfterRestore();
+            // 隐藏期间跳过的自动分辨率请求在这里补发。
+            QueueDisplayResize();
             return;
         }
 

@@ -84,6 +84,8 @@ internal sealed class RelativeInputSession : IDisposable
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         budget.CancelAfter(TimeSpan.FromSeconds(20));
         var arguments = $"--relative-input {PipeName} {Environment.ProcessId} {sessionId}";
+        // 解压期间用户可能已关闭相对输入；不要在预算已取消时再启动接收端。
+        budget.Token.ThrowIfCancellationRequested();
         var launchTask = launch is null
             ? ChildSessionProcessLauncher.LaunchInputReceiverAsync(sessionId, path, arguments, budget.Token)
             : launch(path, arguments, budget.Token);
@@ -136,11 +138,26 @@ internal sealed class RelativeInputSession : IDisposable
     }
     private void ValidatePeer(string path, uint sessionId)
     {
-        using var process = Process.GetProcessById(checked((int)PeerProcessId()));
-        var imagePath = process.MainModule?.FileName;
-        if (process.SessionId != sessionId || process.HasExited
-            || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Input receiver process/session does not match.");
+        Process process;
+        try
+        {
+            process = Process.GetProcessById(checked((int)PeerProcessId()));
+        }
+        catch (ArgumentException error)
+        {
+            // 接收端在拿到 PID 后已经退出：按启动/握手失败处理，
+            // 让控制器进入失败状态，而不是反复重启。
+            throw new IOException("Input receiver exited during validation.", error);
+        }
+
+        using (process)
+        {
+            var imagePath = process.MainModule?.FileName;
+            if (process.SessionId != sessionId || process.HasExited
+                || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Input receiver process/session does not match.");
+        }
+
         using var identity = WindowsIdentity.GetCurrent();
         SecurityIdentifier? peer = null;
         _pipe.RunAsClient(() => { using var client = WindowsIdentity.GetCurrent(); peer = client.User; });
