@@ -79,12 +79,14 @@ internal sealed class RelativeInputSession : IDisposable
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        // 先链接会话停止令牌，Dispose 时即使调用方传了 None 也能取消解压等待。
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         // Task.Run 的 token 只阻止启动，不能中断已在解压的任务；这里改用
         // WaitAsync 让等待本身可取消。Ensure 的临时文件名唯一且移动失败时
         // 会校验现有文件，后台继续完成不会产生并发写坏。
         var path = await Task.Run(() => EmbeddedProgram.Ensure("DesktopTwin.InputReceiver.exe"))
-            .WaitAsync(cancellationToken).ConfigureAwait(false);
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
+            .WaitAsync(budget.Token).ConfigureAwait(false);
+        // 20 秒预算从解压完成后开始，只约束启动和握手。
         budget.CancelAfter(TimeSpan.FromSeconds(20));
         var arguments = $"--relative-input {PipeName} {Environment.ProcessId} {sessionId}";
         // 解压期间用户可能已关闭相对输入；不要在预算已取消时再启动接收端。

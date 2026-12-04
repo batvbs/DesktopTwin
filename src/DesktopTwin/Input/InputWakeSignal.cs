@@ -31,6 +31,9 @@ internal sealed class InputWakeSignal : IDisposable, IValueTaskSource<byte>
 
     internal long Milliseconds => (long)_clock.GetElapsedTime(_origin).TotalMilliseconds;
 
+    /// <summary>当前是否停在空闲等待；测试用它确认唤醒已被处理完。</summary>
+    internal bool Waiting { get { lock (_gate) return _state == WakeState.Waiting; } }
+
     internal void Set()
     {
         lock (_gate)
