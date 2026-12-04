@@ -19,6 +19,15 @@ Start-Process ./DesktopTwin.exe -ArgumentList @('--control-pipe', $pipeName)
 
 回复为 `{"ok":true,"result":...}` 或 `{"ok":false,"error":"..."}`。连接与启动目标命令返回的 `accepted` 只表示已排队，已有流程独立完成并保留自己的超时与授权提示。已进入外部 COM 的调用不能由管道期限强行中止。若连接中断，操作可能已经执行；先重新截图或查询状态，不自动重试输入、连接或启动操作。截图使用已有窗口捕获接口，不由此协议导出。
 
+仓库提供 PowerShell 7 客户端，在仓库根目录使用上面启动时保存的 `$pipeName`：
+
+```powershell
+$response = & ./build/control-client.ps1 -PipeName $pipeName -RequestJson '{"command":"state"}' | ConvertFrom-Json
+$response | ConvertTo-Json -Depth 20
+```
+
+客户端每次建立一条本机管道连接，返回 JSON；调用者应检查 `ok` 和 `error`。参数 `-RequestJson` 接受下表中的请求，单次总超时默认 6500 毫秒，可用 `-TimeoutMilliseconds` 指定 1–30000 毫秒。客户端不会自动重试，连接或读取失败时不能假设请求未执行。此脚本只实现协议，不开启监听或扩大接口权限。
+
 | 请求 | 行为 |
 | --- | --- |
 | `{"command":"state"}` | 读取连接、窗口/原生画面边界、远端实际尺寸、焦点、光标和鼠标模式证据 |

@@ -57,6 +57,9 @@ jobs:
       - name: 校验常量单一来源
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build/verify-invariants.ps1
 
+      - name: 测试本地交互客户端协议
+        run: ./build/test-control-client.ps1
+
       - name: 单元测试
         run: >
           dotnet test tests/DesktopTwin.Tests/DesktopTwin.Tests.csproj -c Release --no-build --no-restore

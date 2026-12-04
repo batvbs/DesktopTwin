@@ -57,7 +57,7 @@ App 提供视窗工厂并保留具体 MainWindow 引用。会话服务只使用 
 
 连接配置的目标固定为 `127.0.0.1`，并设置 `ConnectToChildSession`。本机图形优化由 `RdpLocalGraphicsOptions` 在连接前分别尝试；失败不会阻断必要设置。控件返回成功不等于图形路径已协商成功。
 
-实验性相对鼠标由 `SessionSettings.RelativeMouseMode` 保存，默认关闭，由独立的会话内接收端处理。原生 RDP 始终保持绝对坐标；`RdpAbsoluteMouseOptions` 在连接前尽力将两项原生相对模式属性复位为 false，不再尝试启用或在登录后重新启用原生相对模式。不支持的可选属性不阻断普通连接，程序错误不静默吞掉。
+相对鼠标由 `SessionSettings.RelativeMouseMode` 保存，默认关闭，由独立的会话内接收端处理。原生 RDP 始终保持绝对坐标；`RdpAbsoluteMouseOptions` 在连接前尽力将两项原生相对模式属性复位为 false，不再尝试启用或在登录后重新启用原生相对模式。不支持的可选属性不阻断普通连接，程序错误不静默吞掉。
 
 鼠标开关直接发布状态，`RelativeInputController` 据此启动或关闭接收端，不创建视窗、不触发 RDP 设置重连。关闭后重新开启可重试失败的接收端。就绪通知只来自接收端握手；原生属性接受与模式回调不作为游戏输入成功证据。普通键鼠仍由 RDP 处理，捕获时的 Raw Input、光标限制及会话内 `SendInput` 由下文的输入通道负责。[RelativeMouseMode](https://learn.microsoft.com/en-us/windows/win32/termserv/imsrdpclientadvancedsettings6-relativemousemode)、[扩展属性](https://learn.microsoft.com/en-us/windows/win32/termserv/imsrdpextendedsettings-property)。
 
