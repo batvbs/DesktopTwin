@@ -58,6 +58,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     private readonly TextBlock _statusText;
     private readonly DispatcherTimer _refreshTimer;
+    private readonly AsyncSnapshotRefresh<DiagnosticSnapshot> _refresh;
 
     /// <summary>出现过的所有问题标识，用于判断「曾经有问题、现在没了」。</summary>
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
@@ -185,6 +186,13 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         Content = BuildLayout();
 
+        _refresh = new AsyncSnapshotRefresh<DiagnosticSnapshot>(
+            CollectSnapshotAsync,
+            ApplySnapshot,
+            exception => _statusText.Text = Locale.Format(
+                "Diag.Status.CheckFailed",
+                exception.GetBaseException().Message));
+
         _refreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromSeconds(2)
@@ -208,6 +216,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
         {
             _closed = true;
             _refreshTimer.Stop();
+            _refresh.Dispose();
         };
     }
 
@@ -386,7 +395,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
     private static StackPanel CreateSection() => new();
 
     /// <summary>
-    /// 重新检测并重建列表。
+    /// 重新检测并重建列表。采集在后台进行，UI 只负责发布结果。
     /// </summary>
     private void Refresh()
     {
@@ -395,20 +404,41 @@ internal sealed class DiagnosticsWindow : FluentWindow
             return;
         }
 
-        IReadOnlyList<ChildSessionEnvironmentCheck.Issue> issues;
-        try
+        _ = _refresh.RequestAsync();
+    }
+
+    private Task<DiagnosticSnapshot> CollectSnapshotAsync()
+    {
+        var showAll = _showAll;
+        var credentialHint = _credentialHint;
+        return Task.Run(() =>
         {
-            issues = _showAll
-                ? ChildSessionEnvironmentCheck.CollectAll(_credentialHint)
-                : ChildSessionEnvironmentCheck.Collect(_credentialHint);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-                                              or System.ComponentModel.Win32Exception)
+            var issues = showAll
+                ? ChildSessionEnvironmentCheck.CollectAll(credentialHint)
+                : ChildSessionEnvironmentCheck.Collect(credentialHint);
+            var state = ChildSessionEnvironmentCheck.GetTermsrvState();
+            return new DiagnosticSnapshot(
+                issues,
+                ChildSessionEnvironmentCheck.IsTermsrvVerifying,
+                state.Exists && state.Verified && state.Intact);
+        });
+    }
+
+    private sealed record DiagnosticSnapshot(
+        IReadOnlyList<ChildSessionEnvironmentCheck.Issue> Issues,
+        bool TermsrvPending,
+        bool TermsrvConclusive);
+
+    private void ApplySnapshot(DiagnosticSnapshot snapshot)
+    {
+        if (_closed)
         {
-            _statusText.Text = Locale.Format("Diag.Status.CheckFailed", exception.GetBaseException().Message);
             return;
         }
 
+        var issues = snapshot.Issues;
+        var termsrvPending = snapshot.TermsrvPending;
+        var termsrvConclusive = snapshot.TermsrvConclusive;
         var currentIds = new HashSet<string>(StringComparer.Ordinal);
 
         // 留一份给「反馈问题」：标题直接带上当前最主要的问题，省得用户再描述一遍。
@@ -432,9 +462,6 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         // 校验还没出结论时，termsrv 那一条会暂时不出现：这时不能把它记成「已解决」，
         // 否则界面会先打勾、几秒后又变回问题。
-        var termsrvPending = ChildSessionEnvironmentCheck.IsTermsrvVerifying;
-        var termsrvState = ChildSessionEnvironmentCheck.GetTermsrvState();
-        var termsrvConclusive = termsrvState.Exists && termsrvState.Verified && termsrvState.Intact;
         foreach (var id in _seen)
         {
             if (currentIds.Contains(id))
