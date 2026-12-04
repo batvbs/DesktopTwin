@@ -45,6 +45,23 @@ public sealed class DesktopViewportTests
         Assert.Equal(size, viewport.RenderSize);
     });
 
+    [Fact]
+    public void KeepAspectRatioDisabledFillsAvailableArea() => RunOnSta(() =>
+    {
+        var child = new Border();
+        var viewport = new DesktopViewport
+        {
+            Child = child,
+            KeepAspectRatio = false
+        };
+        var size = new Size(960, 1000);
+        viewport.Measure(size);
+        viewport.Arrange(new Rect(size));
+
+        AssertClose(960, child.ActualWidth);
+        AssertClose(1000, child.ActualHeight);
+    });
+
     private static void AssertClose(double expected, double actual) =>
         Assert.InRange(Math.Abs(expected - actual), 0, 0.01);
 

@@ -495,13 +495,19 @@ public partial class MainWindow : FluentWindow
         WindowTitleBar.Visibility = Visibility.Collapsed;
         TitleRow.Height = new GridLength(0);
 
-        // 去掉 RDP 宿主的 3px 边距。
+        // 去掉视口的 3px 边距。
         //
         // 那 3px 是给窗口边缘拖拽留的命中区（样式里只在 Maximized 时才归零），
         // 而全屏时窗口状态是 Normal，样式给的仍是 3,0,3,3——
         // 于是画面比屏幕窄 6px、矮 3px。此时就算分辨率完全一致，
         // 自适应缩放也会做一次非整数重采样（例如 2560 → 2554），画面必然发虚。
         // 全屏下没有边框可拖，这个边距只会帮倒忙。
+        RdpViewport.ClearValue(FrameworkElement.MarginProperty);
+        RdpViewport.Margin = new Thickness(0);
+
+        // 全屏的 1:1/黑边由既有 margin 逻辑控制，视口先退回铺满模式，
+        // 避免两层同时做 letterbox。
+        RdpViewport.SetCurrentValue(DesktopViewport.KeepAspectRatioProperty, false);
         RdpFormsHost.ClearValue(FrameworkElement.MarginProperty);
         RdpFormsHost.Margin = new Thickness(0);
 
@@ -547,7 +553,11 @@ public partial class MainWindow : FluentWindow
             WindowTitleBar.Visibility = Visibility.Visible;
             TitleRow.Height = GridLength.Auto;
 
-            // 还原样式里给 RDP 宿主留的 3px 命中区（全屏时被清成 0 了）。
+            // 还原视口的 3px 命中区，并恢复按内容比例留黑边。
+            RdpViewport.ClearValue(FrameworkElement.MarginProperty);
+            RdpViewport.SetCurrentValue(
+                DesktopViewport.KeepAspectRatioProperty,
+                _settings.Current.Session.KeepAspectRatio);
             RdpFormsHost.ClearValue(FrameworkElement.MarginProperty);
 
             SetCurrentValue(TopmostProperty, _settings.Current.Session.Topmost);

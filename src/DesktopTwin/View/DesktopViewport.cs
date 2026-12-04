@@ -17,10 +17,25 @@ public sealed class DesktopViewport : Decorator
             FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange),
         value => value is double ratio && double.IsFinite(ratio) && ratio > 0);
 
+    /// <summary>
+    /// 是否按 <see cref="AspectRatio"/> 居中留黑边。关闭时子元素直接铺满可用区域。
+    /// 全屏下由既有的 1:1/letterbox margin 逻辑接管，会临时关闭它。
+    /// </summary>
+    public static readonly DependencyProperty KeepAspectRatioProperty = DependencyProperty.Register(
+        nameof(KeepAspectRatio), typeof(bool), typeof(DesktopViewport),
+        new FrameworkPropertyMetadata(true,
+            FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange));
+
     public double AspectRatio
     {
         get => (double)GetValue(AspectRatioProperty);
         set => SetValue(AspectRatioProperty, value);
+    }
+
+    public bool KeepAspectRatio
+    {
+        get => (bool)GetValue(KeepAspectRatioProperty);
+        set => SetValue(KeepAspectRatioProperty, value);
     }
 
     protected override Size MeasureOverride(Size constraint)
@@ -40,6 +55,11 @@ public sealed class DesktopViewport : Decorator
 
     private Size FitSize(Size available)
     {
+        if (!KeepAspectRatio)
+        {
+            return available;
+        }
+
         if (double.IsPositiveInfinity(available.Width))
         {
             return double.IsPositiveInfinity(available.Height)
