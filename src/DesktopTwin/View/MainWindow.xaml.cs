@@ -245,9 +245,11 @@ public partial class MainWindow : FluentWindow
     internal RdpDisplaySettings GetWindowDisplaySettings()
     {
         var dpi = VisualTreeHelper.GetDpi(this);
+        // 视口样式在最大化/全屏时把 3px 命中区边距归零，这里也按同样条件扣减。
+        var chromeInset = _isFullscreen || WindowState == WindowState.Maximized;
         return RdpDisplaySettings.FromViewport(
-            Math.Max(0, DesktopArea.ActualWidth - (_isFullscreen ? 0 : 6)),
-            Math.Max(0, DesktopArea.ActualHeight - (_isFullscreen ? 0 : 3)),
+            Math.Max(0, DesktopArea.ActualWidth - (chromeInset ? 0 : 6)),
+            Math.Max(0, DesktopArea.ActualHeight - (chromeInset ? 0 : 3)),
             dpi.DpiScaleX);
     }
 
