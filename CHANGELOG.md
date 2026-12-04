@@ -2,6 +2,44 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-04
+
+本版把 MCP 桌面控制从 17 个工具扩展到 32 个，新增会话管理、UI Automation 和终端执行，
+并加强截图、进程权限与令牌存储。
+
+### 新增
+
+- 会话管理工具：查询状态、启动、注销、断开、重连、静音、修改分辨率和切换观看/控制模式。
+- UI Automation 工具：读取 UIA 树、按名称/自动化 ID/类名/控件类型查找元素、读取属性与文本，
+  以及执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click 和通过 ValuePattern 写值。
+- `desktop_terminal_exec`：在分身会话中执行命令并返回合并输出与退出码，可指定工作目录、
+  超时和提权；超时会结束整棵进程树。
+- `desktop_screenshot` 新增 `transport` 和 `scale`：可使用子会话 GDI 截图、RDP 控件
+  Windows.Graphics.Capture 截图，以及 1:1 的 `native` 截图。窗口被遮挡、最小化或隐藏时，
+  `viewport` 会复用常驻 WGC 会话，不把窗口拉到前台，也不改变可见性状态。
+- `desktop_launch_process` 和 `desktop_kill_process` 新增 `elevated`：即使分身端代理不可用，
+  仍可由主进程以最高令牌启动或结束进程；提权启动会尽力返回新进程的 PID。
+- 新增窗口、进程、UIA 和键鼠操作的会话归属校验，拒绝跨会话目标和结束后台代理自身。
+
+### 安全与权限
+
+- `SessionAgent` 默认以当前用户的管理员令牌运行，可操作同一用户的管理员窗口；
+  管理员权限启动失败时降级为普通权限，并在界面中提示降级影响。
+- MCP 令牌不再写入 `settings.json`，改为保存到
+  `%ProgramData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 仅授予
+  `Administrators` 与 `SYSTEM`，不继承父目录权限。令牌轮换后会重建监听器并通知用户。
+- 管理员代理的命名管道只允许同一用户的高完整性客户端，连接时校验会话归属和
+  HMAC-SHA256 挑战应答；管道名包含随机部分。
+- 限制 HTTP 请求体、请求头、主进程到分身的控制请求、管道响应和并发请求的大小，
+  超限请求会被拒绝或断开。
+
+### 修复
+
+- RDP 截图在缩放状态变化或会话重连后不再沿用旧坐标；`native`、`viewport` 与区域映射更稳定。
+- UIA 深度边界节点仍参与查找；元素 ID 缓存、异常信息和超时处理更准确。
+- 终端超时后清理整棵进程树并回传清理状态；启动目录和进程身份校验更严格。
+- 修正窄屏标题栏首次折叠，并精简启动管理文案。
+
 ## [0.3.4] - 2026-12-02
 
 ### 修复
