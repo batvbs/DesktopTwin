@@ -1653,6 +1653,15 @@ public sealed class ChildSessionService : IDisposable
 
         var regionLeft = left ?? 0;
         var regionTop = top ?? 0;
+        // 明显的非法区域在改窗口几何之前就拒绝；动态桌面尺寸相关的
+        // 越界检查仍放在等待之后，用最终快照再做一次。
+        if (regionLeft < 0
+            || regionTop < 0
+            || (width is <= 0)
+            || (height is <= 0))
+        {
+            return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
+        }
 
         var savedState = window.WindowState;
         var savedLeft = window.Left;
@@ -1749,6 +1758,8 @@ public sealed class ChildSessionService : IDisposable
                 || (long)regionLeft + regionWidth > desktopSize.Width
                 || (long)regionTop + regionHeight > desktopSize.Height)
             {
+                // 需要先让 finally 恢复为 native 截图临时改掉的窗口几何。
+                nativeApplied = false;
                 return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
             }
 

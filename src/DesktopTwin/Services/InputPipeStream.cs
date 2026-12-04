@@ -53,7 +53,11 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             {
                 Event = new IntPtr(_completion.SafeWaitHandle.DangerousGetHandle().ToInt64() | 1)
             }, _overlapped, false);
-            _context = GCHandle.Alloc(this, GCHandleType.Weak);
+            // 用强句柄而不是弱句柄：终结器运行前 GC 就会清空弱目标，
+            // 一旦关闭超时把清理推迟到完成回调，回调将再也找不到实例，
+            // pinned 缓冲/OVERLAPPED/管道引用会永久泄漏。这里由 Dispose
+            // 负责释放该句柄，正常路径不会延长对象生命周期。
+            _context = GCHandle.Alloc(this, GCHandleType.Normal);
             _wait = (createWait ?? CreateWait)(Marshal.GetFunctionPointerForDelegate(Callback), GCHandle.ToIntPtr(_context));
             if (_wait == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             _cancellation = stop.UnsafeRegister(CancelCallback, this);
@@ -188,7 +192,9 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
     {
         lock (_gate)
         {
-            if (!_deferredCleanup) return;
+            // 早期完成回调可能先于本轮关闭返回；若还有 I/O 在途，
+            // 必须留给它的完成回调来释放，不能提前拆掉 pinned 缓冲。
+            if (!_deferredCleanup || _inOperation) return;
             _deferredCleanup = false;
         }
         // 当前仍在完成回调里：关闭 wait 对象/等待回调不能在自身回调内做，

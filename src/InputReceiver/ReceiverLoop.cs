@@ -18,6 +18,13 @@ namespace DesktopTwinInputReceiver
                     {
                         var packet = RelativeInputProtocol.ReadPacket(pipe, pipe.RequestBytes);
                         var receivedAt = Stopwatch.GetTimestamp();
+                        if (watchdog.ExpiredAt(receivedAt))
+                        {
+                            // 定时器可能迟到；租约已经过期时不能再应用这条输入，
+                            // 直接结束通道，finally 会释放仍按住按键/鼠标。
+                            pipe.Cancel();
+                            return;
+                        }
                         lease.Apply(packet);
                         watchdog.Renew(lease.Armed, receivedAt);
                         ReceiverInput.WriteStatus(pipe.StatusBytes, session, lease);
@@ -64,6 +71,16 @@ namespace DesktopTwinInputReceiver
                     }
                     _armed = armed;
                     _first = false;
+                }
+            }
+
+            internal bool ExpiredAt(long timestamp)
+            {
+                lock (_gate)
+                {
+                    return !_disposed
+                           && _expiresAt != long.MaxValue
+                           && timestamp >= _expiresAt;
                 }
             }
 

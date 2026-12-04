@@ -1376,6 +1376,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     {
         _displayReady = true;
         _displayRequests.Reset();
+        var desktopSizeChanged = false;
         try
         {
             var client = GetRequiredOcx();
@@ -1388,13 +1389,20 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             if (width > 0 && height > 0)
             {
                 ReportedDesktopSize = new DrawingSize(width, height);
-                DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+                desktopSizeChanged = true;
             }
         }
         catch (Exception error) when (error is COMException
                                           or TargetInvocationException { InnerException: COMException })
         {
             AppLog.Warn("登录后读取远端桌面尺寸失败，等待尺寸回调。", error);
+        }
+
+        // 订阅者异常不能跳过登录完成的收尾步骤，也不能被误当成尺寸读取失败。
+        if (desktopSizeChanged)
+        {
+            try { DesktopSizeChanged?.Invoke(this, EventArgs.Empty); }
+            catch (Exception error) { AppLog.Warn("通知远端桌面尺寸变化失败。", error); }
         }
 
         _connectionAttemptInProgress = false;
