@@ -89,12 +89,13 @@ internal static class McpTokenStore
             return rotated;
         }
 
-        if (Interlocked.Exchange(ref _rotationRequired, 0) != 0)
+        if (Volatile.Read(ref _rotationRequired) != 0)
         {
             // 上次因 MCP 关闭只做了目录修复，没有生成令牌；现在启用
             // MCP，必须轮换，而不能把旧令牌重新迁回。
             var rotated = McpSecretStore.CreateBase64Url(TokenBytes);
             Write(rotated);
+            Interlocked.Exchange(ref _rotationRequired, 0);
             Interlocked.Exchange(ref _tokenRotated, 1);
             return rotated;
         }

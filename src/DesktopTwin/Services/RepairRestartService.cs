@@ -57,7 +57,8 @@ internal static class RepairRestartService
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
                                               or PlatformNotSupportedException
-                                              or PrivilegeNotHeldException)
+                                              or PrivilegeNotHeldException
+                                              or InvalidOperationException)
         {
             AppLog.Warn("加固修复目录失败，拒绝创建 SYSTEM 重启任务。", exception);
             return new EnvironmentFixer.Result(
