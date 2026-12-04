@@ -975,6 +975,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
         // 首次扫描可能还没完成：先等当前/新一轮扫描发布结果，标题才带得上问题名。
         try { await _refresh.RequestAsync(); }
         catch (Exception exception) { AppLog.Warn("打开反馈页面前刷新诊断失败。", exception); }
+        if (_closed) return;
 
         var copied = true;
         try

@@ -14,6 +14,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private bool _ownsClip;
     private nint _surface;
     private bool _filterAttached;
+    private bool _restorePending;
     private uint _legacyButtons;
     private bool _observedPending;
     private nint _observedHwnd;
@@ -43,7 +44,8 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     {
         if (Handle != inputWindow) throw new InvalidOperationException("Observe the RDP surface before capturing it.");
         if (Active) return;
-        _previousRegistration = RawMouseNative.RegisteredMouse();
+        // 上一次恢复失败时保留原始注册信息，不能被这次的接管覆盖。
+        if (!_restorePending) _previousRegistration = RawMouseNative.RegisteredMouse();
         Active = true;
         try
         {
@@ -92,14 +94,32 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     internal void Stop()
     {
         ReleaseConfinement();
-        if (!Active) return;
+        if (Active)
+        {
+            _restorePending = true;
+            Active = false;
+            _deltas.Reset();
+        }
+        if (!_restorePending) return;
         try
         {
-            if (RawMouseNative.RegisteredMouse()?.Window == Handle)
+            var registered = RawMouseNative.RegisteredMouse();
+            if (registered?.Window == Handle)
+            {
                 RawMouseNative.Register(_previousRegistration ?? new RawMouseNative.Device { Page = 1, Usage = 2, Flags = 1 });
+                _restorePending = false;
+            }
+            else
+            {
+                // 别的窗口已经接管注册，恢复目标不存在了。
+                _restorePending = false;
+            }
         }
-        catch (System.ComponentModel.Win32Exception error) { AppLog.Warn("恢复原有鼠标注册失败。", error); }
-        finally { Active = false; _deltas.Reset(); }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            // 保留 _restorePending，Stop/Detach 后续还能重试。
+            AppLog.Warn("恢复原有鼠标注册失败。", error);
+        }
     }
     internal void Detach()
     {

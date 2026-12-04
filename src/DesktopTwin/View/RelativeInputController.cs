@@ -159,6 +159,7 @@ internal sealed class RelativeInputController : IDisposable
             _session = session;
             _sessionId = id;
             Failure = null;
+            ObserveCompletion(session);
             if (!start.IsCancellationRequested && _window.DataContext is MainWindowViewModel vm)
                 vm.NotifyRelativeInputReady();
         }
@@ -176,6 +177,32 @@ internal sealed class RelativeInputController : IDisposable
             if (ReferenceEquals(_starting, start)) { _starting = null; Synchronize(); }
         }
     }
+    /// <summary>
+    /// 监听接收端循环结束。轮询可能刚好在失败前后停止，这里保证终止仍会
+    /// 被处理：失败进入提示，正常结束则丢弃旧会话并重新按状态同步。
+    /// </summary>
+    private void ObserveCompletion(RelativeInputSession session)
+    {
+        _ = session.Completion.ContinueWith(
+            _ => _window.Dispatcher.BeginInvoke(new Action<RelativeInputSession>(OnSessionCompleted), session),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private void OnSessionCompleted(RelativeInputSession session)
+    {
+        if (_disposed || !ReferenceEquals(_session, session)) return;
+        if (session.Failure is { } failure)
+        {
+            Fail(new InvalidOperationException(failure));
+            return;
+        }
+
+        StopSession();
+        Synchronize();
+    }
+
     private void Fail(Exception error)
     {
         Failure = error.GetBaseException().Message;
