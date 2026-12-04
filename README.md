@@ -5,14 +5,12 @@
 同一台电脑、同一个 Windows 用户，同时开两份全屏程序——一份在你原来的桌面上，一份在窗口里。
 窗口里的那一份有自己的任务栏、自己的桌面、自己的键鼠焦点，不会抢走你正在用的鼠标。
 
-> 本项目把开源项目 [BetterGI](https://github.com/babalae/better-genshin-impact) 中的「桌面分身」功能抽取为独立软件，
+> 本项目把开源项目 [BetterGI](https://github.com/babalae/better-genshin-impact) 中的「桌面分身」功能抽取为独立软件，与BetterGI 的差异见 [已知限制](#已知限制) 与 [ROADMAP](ROADMAP.md)。
 > 只保留与分身相关的部分，不包含任何游戏自动化功能。代码源自 BetterGI，遵循 GPL-3.0。
 
 ---
 
 ## 它到底做了什么
-
-> 这一点与原版 BetterGI 的差异见 [已知限制](#已知限制) 与 [ROADMAP](ROADMAP.md)。
 
 Windows 本身支持「子会话」（[Child Session](https://learn.microsoft.com/zh-cn/windows/win32/termserv/child-sessions)）：在同一个登录用户下，额外开一个隐藏的桌面会话。
 RDP 客户端可以把某个会话的画面渲染到自己的窗口里，而 `ConnectToChildSession` 这个接口允许**连接本机自己的子会话**。
