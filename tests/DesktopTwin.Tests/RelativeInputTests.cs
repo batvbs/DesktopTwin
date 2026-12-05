@@ -45,7 +45,7 @@ public sealed class RelativeInputTests
         {
             var gesture = new CaptureReleaseGesture();
             gesture.ObserveMessage(0x104, alt, true);
-            gesture.ObserveModifiers(false, false);
+            gesture.ObserveModifiers(true, false);
             gesture.ObserveMessage(0x100, control, false);
             Assert.True(gesture.Released);
             gesture.ClearModifiers();
@@ -55,6 +55,46 @@ public sealed class RelativeInputTests
             gesture.ObserveMessage(0x101, 0x41, false);
             Assert.False(gesture.Released);
         }
+    }
+
+    [Fact]
+    public void ReleasingOneCtrlKeepsTheOtherCtrlHeld()
+    {
+        var gesture = new CaptureReleaseGesture();
+        gesture.ObserveMessage(0x100, 0xA2, false);
+        gesture.ObserveMessage(0x100, 0xA3, false);
+        gesture.ObserveMessage(0x101, 0xA2, false);
+        gesture.ObserveMessage(0x100, 0x12, false);
+        Assert.True(gesture.Released);
+    }
+
+    [Fact]
+    public void PhysicalModifierPollClearsAStaleMissedKeyUp()
+    {
+        var gesture = new CaptureReleaseGesture();
+        gesture.ObserveMessage(0x100, 0x12, false);
+        gesture.ObserveMessage(0x100, 0x11, false);
+        Assert.True(gesture.Released);
+        gesture.ObserveMessage(0x101, 0x11, false);
+        gesture.ObserveModifiers(false, false);
+        gesture.ObserveMessage(0x203, 1, false);
+        Assert.False(gesture.Released);
+    }
+
+    [Fact]
+    public void KeyUpReconcilesAStalePolledModifierBeforeTheOtherModifier()
+    {
+        var altFirst = new CaptureReleaseGesture();
+        altFirst.ObserveModifiers(true, false);
+        altFirst.ObserveMessage(0x101, 0x12, false);
+        altFirst.ObserveMessage(0x100, 0x11, false);
+        Assert.False(altFirst.Released);
+
+        var controlFirst = new CaptureReleaseGesture();
+        controlFirst.ObserveModifiers(false, true);
+        controlFirst.ObserveMessage(0x101, 0x11, false);
+        controlFirst.ObserveMessage(0x100, 0x12, false);
+        Assert.False(controlFirst.Released);
     }
 
     [Fact]
@@ -142,6 +182,8 @@ public sealed class RelativeInputTests
         Assert.Equal(new[] { InputOperation.Key, InputOperation.Button, InputOperation.Move, InputOperation.Key, InputOperation.Button },
             output.Select(packet => packet.Operation));
         Assert.All(output.TakeLast(2), packet => Assert.Equal(0, packet.Y));
+        Assert.Equal(0x11, output[^2].X);
+        Assert.Equal(1, output[^1].X);
         lease.Reset();
         Assert.Equal(5, output.Count);
     }
@@ -197,10 +239,15 @@ public sealed class RelativeInputTests
         failed = true;
         Assert.Throws<IOException>(lease.Reset);
         Assert.Equal(3, releases.Count);
+        Assert.Equal(1, releases.Count(p => p.Operation == InputOperation.Key && p.X == 0x11));
+        Assert.Equal(1, releases.Count(p => p.Operation == InputOperation.Button && p.X == 1));
+        Assert.Equal(1, releases.Count(p => p.Operation == InputOperation.Button && p.X == 2));
         Assert.Equal(1, lease.HeldCount);
         failed = false;
         lease.Reset();
         Assert.Equal(0, lease.HeldCount);
+        Assert.Equal(4, releases.Count);
+        Assert.Equal(2, releases.Count(p => p.Operation == InputOperation.Key && p.X == 0x11));
     }
 
     [Fact]

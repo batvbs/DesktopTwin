@@ -230,12 +230,18 @@ internal sealed class McpHostController : IMcpHostController
             return McpHostResult.Failure("invalid_arguments", "参数 muted 必须是布尔值。");
         }
 
-        var audioResult = await OnUiAsync(
-            () => _session.SetAudioMuted(muted),
+        var status = await OnUiAsync(
+            () =>
+            {
+                // 状态必须和这次操作在同一个 UI 回调里取，否则另一请求
+                // 可能已改变静音状态，导致 applied 描述 A、muted 描述 B。
+                var audioResult = _session.SetAudioMuted(muted);
+                var snapshot = BuildStatus();
+                snapshot["applying"] = audioResult.ReconnectStarted;
+                snapshot["applied"] = audioResult.AppliedImmediately;
+                return snapshot;
+            },
             cancellationToken).ConfigureAwait(false);
-        var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
-        status["applying"] = audioResult.ReconnectStarted;
-        status["applied"] = audioResult.AppliedImmediately;
         return McpHostResult.Success(status);
     }
 
@@ -251,21 +257,26 @@ internal sealed class McpHostController : IMcpHostController
                 "参数 width 与 height 必须是整数。");
         }
 
-        bool applying;
         try
         {
-            applying = await OnUiAsync(
-                () => _session.SetDesktopSize(width, height),
+            var status = await OnUiAsync(
+                () =>
+                {
+                    // SetDesktopSize、BuildStatus 和操作标志必须在同一个
+                    // UI 回调里完成，避免另一个请求插入后状态错配。
+                    var result = _session.SetDesktopSize(width, height);
+                    var snapshot = BuildStatus();
+                    snapshot["applying"] = result.Applying;
+                    snapshot["reconnecting"] = result.ReconnectStarted;
+                    return snapshot;
+                },
                 cancellationToken).ConfigureAwait(false);
+            return McpHostResult.Success(status);
         }
         catch (ArgumentOutOfRangeException exception)
         {
             return McpHostResult.Failure("invalid_resolution", exception.Message);
         }
-
-        var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
-        status["applying"] = applying;
-        return McpHostResult.Success(status);
     }
 
     private async Task<McpHostResult> SetInputModeAsync(

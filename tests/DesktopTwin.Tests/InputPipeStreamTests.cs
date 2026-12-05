@@ -146,7 +146,7 @@ public sealed class InputPipeStreamTests
     });
 
     [Fact]
-    public Task WarmSynchronousAndSuspendedOwnedIoAllocateNoManagedObjects() => WithPipeAsync((server, client) =>
+    public Task CallerThreadSynchronousAndSuspendedOwnedIoAllocateNoManagedObjects() => WithPipeAsync((server, client) =>
     {
         var request = new byte[9]; var status = new byte[36];
         using var io = new InputPipeStream(server, request, status, default);
@@ -172,7 +172,7 @@ public sealed class InputPipeStreamTests
             var buffered = io.ReadAsync(status);
             if (!buffered.IsCompletedSuccessfully || buffered.Result != 36) throw new IOException("Buffered reply changed.");
         }
-    });
+    }).WaitAsync(TimeSpan.FromSeconds(30));
 
     private static void ConsumeCompleted(ValueTask operation)
     {

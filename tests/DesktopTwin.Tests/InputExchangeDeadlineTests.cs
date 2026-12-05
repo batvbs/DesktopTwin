@@ -170,8 +170,10 @@ public sealed class InputExchangeDeadlineTests
         for (var i = 0; i < 32; i++)
         {
             using var deadline = new InputExchangeDeadline(default, 10);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = deadline.Token.Register(() => entered.TrySetResult());
             deadline.Begin();
-            await Task.Delay(10);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await Task.Run(deadline.Dispose).WaitAsync(TimeSpan.FromSeconds(5));
             deadline.End();
         }

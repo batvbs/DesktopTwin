@@ -19,6 +19,10 @@ public sealed class RelativeInputPumpTests
         clock.Timer.FireQueued();
         Assert.Equal(2, rig.Published);
         clock.Advance(1);
+        using (var rearm = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (!clock.Timer.Scheduled) await Task.Delay(1, rearm.Token);
+        }
         clock.Timer.FireQueued();
         await rig.WaitPublishedAsync(3);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -252,7 +256,8 @@ public sealed class RelativeInputPumpTests
         await using var rig = new Rig { Until = 100 };
         rig.Stream.FailGrant = true;
         rig.ExpectFailure();
-        await Assert.ThrowsAsync<IOException>(() => rig.Run());
+        await Assert.ThrowsAsync<IOException>(
+            () => rig.Run().WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(2, rig.Stream.Count);
         Assert.Equal(1, rig.Published);
     }
@@ -273,6 +278,8 @@ public sealed class RelativeInputPumpTests
         internal Action? BeforeTakeRequest;
         private bool _failureExpected;
 
+        private long CurrentNow() => _useSignalClock ? Signal.Milliseconds : Volatile.Read(ref Now);
+
         internal Rig(TimeProvider? clock = null)
         {
             Signal = new InputWakeSignal(clock);
@@ -281,7 +288,21 @@ public sealed class RelativeInputPumpTests
         }
         internal Task Run()
         {
-            _run = new RelativeInputPump(_transport, Queue, Signal, () => Volatile.Read(ref Until), Take,
+            _run = new RelativeInputPump(_transport, Queue, Signal,
+                () => new InputLeaseSnapshot(Volatile.Read(ref Until), Queue.RevocationVersion),
+                revocation => Queue.RevocationVersion == revocation && Volatile.Read(ref Until) > CurrentNow(),
+                revocation =>
+                {
+                    if (Queue.RevocationVersion != revocation
+                        || Volatile.Read(ref Until) > CurrentNow())
+                    {
+                        return false;
+                    }
+
+                    Queue.Clear(revocation);
+                    return true;
+                },
+                Take,
                 _ => { Interlocked.Increment(ref Published); _publishedSignal.Release(); },
                 _useSignalClock ? null : () => Volatile.Read(ref Now)).RunAsync(17, Stop.Token);
             return _run;

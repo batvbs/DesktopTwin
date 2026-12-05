@@ -54,6 +54,37 @@ internal sealed class InputExchangeDeadline : IDisposable
         }
     }
 
+    /// <summary>
+    /// 在返回结果前原子确认本次交换成功；如果计时器已经先判定过期，
+    /// 本次交换必须失败，不能把成功结果留给下一次交换去发现超时。
+    /// </summary>
+    internal bool TryComplete()
+    {
+        lock (_gate)
+        {
+            if (_disposed || _expired)
+            {
+                return false;
+            }
+
+            if (_expiresAt != 0 && Stopwatch.GetTimestamp() >= _expiresAt)
+            {
+                // 计时器回调可能还没被调度；完成时间已经越过截止时间，
+                // 仍按超时处理，避免把本次过期留给下一次交换。
+                _expired = true;
+                _expiresAt = 0;
+                StopTimer(_timer, IntPtr.Zero, 0, 0);
+                _timer.ReleasePendingOwner();
+                return false;
+            }
+
+            _expiresAt = 0;
+            StopTimer(_timer, IntPtr.Zero, 0, 0);
+            _timer.ReleasePendingOwner();
+            return true;
+        }
+    }
+
     internal void Observe()
     {
         lock (_gate)

@@ -24,7 +24,7 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
     private GCHandle _requestPin, _statusPin, _context, _root;
     private IntPtr _handle, _overlapped, _wait, _requestAddress, _statusAddress;
     private bool _handleOwned, _disposed, _inOperation, _awaitingResult, _writing;
-    private bool _deferredCleanup, _cleanupStarted, _cleanedUp;
+    private bool _deferredCleanup, _cleanupStarted, _cleanedUp, _managedCompleted;
     private readonly TimeSpan _pendingShutdownTimeout;
     private int _length;
     private static readonly TimeSpan DefaultPendingShutdownTimeout = TimeSpan.FromSeconds(2);
@@ -59,14 +59,21 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             _root = GCHandle.Alloc(null, GCHandleType.Normal);
             _wait = (createWait ?? CreateWait)(Marshal.GetFunctionPointerForDelegate(Callback), GCHandle.ToIntPtr(_context));
             if (_wait == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-            _cancellation = stop.UnsafeRegister(CancelCallback, this);
+            _cancellation = stop.UnsafeRegister(static state =>
+            {
+                if (state is IntPtr handle
+                    && GCHandle.FromIntPtr(handle).Target is InputPipeStream owner)
+                {
+                    owner.CancelPending();
+                }
+            }, GCHandle.ToIntPtr(_context));
         }
         catch { Dispose(false); throw; }
     }
 
     ~InputPipeStream() { Dispose(false); }
     internal static bool IsIoWorker => _completingIo || Thread.CurrentThread.IsThreadPoolThread;
-    internal bool IsIoPending { get { lock (_gate) return _inOperation; } }
+    internal bool IsIoPending { get { lock (_gate) return _inOperation && !_managedCompleted; } }
 
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
@@ -85,15 +92,16 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            _stop.ThrowIfCancellationRequested();
             if (_inOperation || _awaitingResult) throw new InvalidOperationException("Input IO must be serialized and consumed once.");
             if (token.CanBeCanceled && token != _stop) throw new ArgumentException("IO must use the transport token.", nameof(token));
-            _stop.ThrowIfCancellationRequested();
             if (!MemoryMarshal.TryGetArray(buffer, out var segment) || segment.Array != (writing ? _request : _status))
                 throw new ArgumentException("IO requires transport-owned buffers.", nameof(buffer));
             bytes = 0; version = 0;
             if (buffer.Length == 0) return false;
             _writing = writing; _length = buffer.Length;
             _inOperation = true;
+            _managedCompleted = false;
             // 在途 I/O 期间强引用自身，完成回调才能通过弱上下文找回实例。
             _root.Target = this;
             Marshal.WriteIntPtr(_overlapped, 0, IntPtr.Zero);
@@ -149,26 +157,61 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
             }
         }
         if (!signal) return;
+        // 原生完成、取消和 Dispose 三者竞争唯一的完成权；认领必须和
+        // 发布决定在同一把锁里，否则两个 SetResult/SetException 会撞车。
+        lock (_gate)
+        {
+            if (_managedCompleted) return;
+            _managedCompleted = true;
+        }
+
         if (failure is null) _source.SetResult(bytes);
         else _source.SetException(failure);
     }
 
     private void CancelPending()
     {
-        lock (_gate) { if (_inOperation) CancelIoEx(_handle, _overlapped); }
-    }
+        var completeManaged = false;
+        lock (_gate)
+        {
+            if (!_inOperation)
+            {
+                return;
+            }
 
-    private static void CancelCallback(object? state) { if (state is InputPipeStream owner) owner.CancelPending(); }
+            CancelIoEx(_handle, _overlapped);
+            if (_awaitingResult && !_managedCompleted)
+            {
+                // 原生 CancelIoEx 不保证回调及时到达；先把托管等待完成，
+                // 让泵/会话可以立即退出。缓冲区仍由延迟清理保活到回调。
+                _managedCompleted = true;
+                completeManaged = true;
+            }
+        }
+
+        if (completeManaged)
+        {
+            _source.RunContinuationsAsynchronously = true;
+            try { _source.SetException(new OperationCanceledException(_stop)); }
+            catch (InvalidOperationException) { }
+        }
+    }
 
     protected override void Dispose(bool disposing)
     {
         bool pending;
+        var completeManaged = false;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
             pending = _inOperation;
             if (pending) CancelIoEx(_handle, _overlapped);
+            if (_awaitingResult && !_managedCompleted)
+            {
+                _managedCompleted = true;
+                completeManaged = true;
+            }
         }
         _cancellation.Dispose();
         if (pending && !_completion.WaitOne(_pendingShutdownTimeout))
@@ -183,6 +226,12 @@ internal sealed class InputPipeStream : Stream, IValueTaskSource<int>, IValueTas
                     _deferredCleanup = true;
                 }
             }
+        }
+        if (completeManaged)
+        {
+            _source.RunContinuationsAsynchronously = true;
+            try { _source.SetException(new IOException("Input pipe disposed.")); }
+            catch (InvalidOperationException) { }
         }
         if (_deferredCleanup) return;
         if (pending) CompletePending(disposing);

@@ -289,9 +289,9 @@ public sealed class RelativeInputReceiverTests
             await WaitForStatusChangeAsync(session, active, timeout.Token);
             var beforeRevocation = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
             session.SetForegroundLease(false);
-            // 先确定收到撤销回复，再用固定静默期验证之后不再有回复。
-            await WaitForStatusChangeAsync(session, beforeRevocation, timeout.Token);
-            var revoked = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
+            // 先等到撤销回复（以及可能迟到的授予回复）都到齐，再测静默：
+            // 只比较一次序号变化无法区分是撤销回复还是上一条心跳回复。
+            var revoked = await WaitForStableStatusAsync(session, beforeRevocation, timeout.Token);
             await Task.Delay(1800, timeout.Token);
             var idle = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
             Assert.Equal(revoked.Sequence, idle.Sequence);
@@ -312,6 +312,24 @@ public sealed class RelativeInputReceiverTests
         RelativeInputStatus? previous, CancellationToken cancellationToken)
     {
         while (previous == session.Status) await Task.Delay(5, cancellationToken);
+    }
+
+    private static async Task<RelativeInputStatus> WaitForStableStatusAsync(
+        RelativeInputSession session, RelativeInputStatus? previous, CancellationToken cancellationToken)
+    {
+        await WaitForStatusChangeAsync(session, previous, cancellationToken);
+        var stable = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
+        while (true)
+        {
+            await Task.Delay(250, cancellationToken);
+            var current = session.Status ?? throw new InvalidOperationException("Missing receiver status.");
+            if (current.Sequence == stable.Sequence)
+            {
+                return stable;
+            }
+
+            stable = current;
+        }
     }
 
     [Fact]
@@ -461,10 +479,14 @@ public sealed class RelativeInputReceiverTests
             await pipe.ReadExactlyAsync(new byte[12], timeout.Token);
             var request = new byte[RelativeInputProtocol.PacketBytes];
             RelativeInputProtocol.WritePacket(request, new(InputOperation.Heartbeat, 1));
+            var grantedAt = Stopwatch.GetTimestamp();
             await pipe.WriteAsync(request, timeout.Token);
             await pipe.ReadExactlyAsync(new byte[RelativeInputProtocol.StatusBytes], timeout.Token);
             await pipe.WriteAsync(new byte[] { (byte)InputOperation.Move }, timeout.Token);
             await receiver.WaitForExitAsync(timeout.Token);
+            var elapsed = Stopwatch.GetElapsedTime(grantedAt);
+            Assert.True(elapsed >= TimeSpan.FromSeconds(1),
+                $"receiver exited before the lease could expire: {elapsed}");
             Assert.Equal(1, receiver.ExitCode);
         }
         finally { await StopAsync(receiver); }

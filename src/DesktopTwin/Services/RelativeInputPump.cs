@@ -6,7 +6,8 @@ using DesktopTwin.Input;
 namespace DesktopTwin.Services;
 
 internal sealed class RelativeInputPump(RelativeInputTransport transport, InputPacketQueue queue, InputWakeSignal signal,
-    Func<long> leaseUntil, Func<bool> takeStatusRequest, Action<RelativeInputStatus> publish,
+    Func<InputLeaseSnapshot> readLease, Func<long, bool> isLeaseLive, Func<long, bool> clearExpiredLease,
+    Func<bool> takeStatusRequest, Action<RelativeInputStatus> publish,
     Func<long>? milliseconds = null)
 {
     private const int HeartbeatMilliseconds = 50;
@@ -21,7 +22,8 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
         while (!stop.IsCancellationRequested)
         {
             signal.ClearPending();
-            var allowed = _now() < leaseUntil();
+            var lease = readLease();
+            var allowed = _now() < lease.Deadline;
             var requested = takeStatusRequest();
             var exchanged = false;
             var revocation = queue.RevocationVersion;
@@ -35,8 +37,9 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             }
             if (allowed != armed)
             {
-                // 发送前再读一次租约，避免在过期边缘发出启用心跳。
-                allowed = _now() < leaseUntil();
+                // 读快照后租约可能刚好变化；发送授予/撤销前再确认一次。
+                lease = readLease();
+                allowed = _now() < lease.Deadline;
                 publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, allowed ? 1 : 0), sessionId).ConfigureAwait(false));
                 armed = allowed;
                 exchangedAt = _now();
@@ -45,24 +48,47 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             if (queue.RevocationVersion != acknowledgedRevocation) continue;
             if (!armed)
             {
-                if (_now() < leaseUntil()) continue;
-                queue.Clear(acknowledgedRevocation);
+                // 状态查询可能刚授予或续期租约；用会话锁内的当前期限判断，
+                // 不能拿之前读到的旧快照清空刚获得授权的输入。
+                if (isLeaseLive(acknowledgedRevocation)
+                    || !clearExpiredLease(acknowledgedRevocation))
+                {
+                    continue;
+                }
             }
             else
             {
                 while (!stop.IsCancellationRequested && queue.TryTake(acknowledgedRevocation, out var packet))
                 {
-                    if (_now() >= leaseUntil())
+                    if (queue.RevocationVersion != acknowledgedRevocation) break;
+                    // 期限判断必须在会话锁内读取当前值：若租约已续期，
+                    // 出队的包仍属于同一代次，应继续发送。
+                    if (!isLeaseLive(acknowledgedRevocation)
+                        && clearExpiredLease(acknowledgedRevocation))
                     {
-                        queue.Clear(acknowledgedRevocation);
                         publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, 0), sessionId).ConfigureAwait(false));
                         armed = false;
                         exchangedAt = _now();
                         exchanged = true;
                         break;
                     }
+
                     takeStatusRequest();
                     if (queue.RevocationVersion != acknowledgedRevocation) break;
+                    if (!isLeaseLive(acknowledgedRevocation)
+                        && clearExpiredLease(acknowledgedRevocation))
+                    {
+                        publish(await transport.ExchangeAsync(
+                            new(InputOperation.Heartbeat, 0),
+                            sessionId).ConfigureAwait(false));
+                        armed = false;
+                        exchangedAt = _now();
+                        exchanged = true;
+                        break;
+                    }
+
+                    if (queue.RevocationVersion != acknowledgedRevocation) break;
+
                     publish(await transport.ExchangeAsync(packet, sessionId).ConfigureAwait(false));
                     exchangedAt = _now();
                     exchanged = true;
@@ -71,8 +97,9 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             if (queue.RevocationVersion != acknowledgedRevocation) continue;
             if (!exchanged && (requested || (armed && _now() - exchangedAt >= HeartbeatMilliseconds)))
             {
-                // 心跳发出前租约可能刚好过期；此时补发一个关闭心跳。
-                var stillAllowed = armed && _now() < leaseUntil();
+                // 发送心跳前用会话锁内的当前租约判断；续期后不能因为
+                // 之前读到的旧期限而误发撤销。
+                var stillAllowed = armed && isLeaseLive(acknowledgedRevocation);
                 publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, stillAllowed ? 1 : 0), sessionId).ConfigureAwait(false));
                 armed = stillAllowed;
                 exchangedAt = _now();
@@ -82,7 +109,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             var now = _now();
             var wait = armed
                 ? (int)Math.Clamp(
-                    Math.Min(HeartbeatMilliseconds - (now - exchangedAt), leaseUntil() - now),
+                    Math.Min(HeartbeatMilliseconds - (now - exchangedAt), readLease().Deadline - now),
                     0,
                     HeartbeatMilliseconds)
                 : Timeout.Infinite;

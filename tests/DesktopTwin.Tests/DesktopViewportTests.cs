@@ -45,6 +45,39 @@ public sealed class DesktopViewportTests
         Assert.Equal(size, viewport.RenderSize);
     });
 
+    [Theory]
+    [InlineData(2560, 1080, 1280, 0, 1280, 720, 640, 180)]
+    [InlineData(2560, 1080, 0, 720, 1280, 720, 640, 180)]
+    [InlineData(1000, 1000, 800, 0, 800, 450, 100, 275)]
+    public void ContentLimitsAreAppliedBeforeAspectFitting(
+        double width,
+        double height,
+        double maxWidth,
+        double maxHeight,
+        double expectedWidth,
+        double expectedHeight,
+        double expectedX,
+        double expectedY) => RunOnSta(() =>
+    {
+        var child = new Border();
+        var viewport = new DesktopViewport
+        {
+            Child = child,
+            AspectRatio = 16d / 9d,
+            MaxContentWidth = maxWidth > 0 ? maxWidth : double.PositiveInfinity,
+            MaxContentHeight = maxHeight > 0 ? maxHeight : double.PositiveInfinity
+        };
+        var size = new Size(width, height);
+        viewport.Measure(size);
+        viewport.Arrange(new Rect(size));
+
+        AssertClose(expectedWidth, child.ActualWidth);
+        AssertClose(expectedHeight, child.ActualHeight);
+        var origin = child.TranslatePoint(new Point(), viewport);
+        AssertClose(expectedX, origin.X);
+        AssertClose(expectedY, origin.Y);
+    });
+
     [Fact]
     public void KeepAspectRatioDisabledFillsAvailableArea() => RunOnSta(() =>
     {

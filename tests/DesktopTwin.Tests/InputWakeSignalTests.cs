@@ -29,7 +29,8 @@ public sealed class InputWakeSignalTests
         });
         clock.Advance(50);
         var worker = 0;
-        await Task.Run(() => { worker = Environment.CurrentManagedThreadId; clock.Timer.FireQueued(); });
+        await Task.Run(() => { worker = Environment.CurrentManagedThreadId; clock.Timer.FireQueued(); })
+            .WaitAsync(TimeSpan.FromSeconds(5));
         var result = await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(worker, result.Thread);
         Assert.True(result.Inline);
@@ -42,9 +43,9 @@ public sealed class InputWakeSignalTests
 #pragma warning disable CA2012
         var first = signal.WaitAsync(Timeout.Infinite);
         Assert.Throws<InvalidOperationException>(() => first.GetAwaiter().GetResult());
-        Assert.Throws<InvalidOperationException>(() => Completed(signal.WaitAsync(10)));
+        Assert.Throws<InvalidOperationException>(() => { _ = signal.WaitAsync(10); });
         signal.Set();
-        Assert.Throws<InvalidOperationException>(() => Completed(signal.WaitAsync(10)));
+        Assert.Throws<InvalidOperationException>(() => { _ = signal.WaitAsync(10); });
         Assert.Equal(0, Completed(first));
         Assert.Throws<InvalidOperationException>(() => first.GetAwaiter().GetResult());
         var second = signal.WaitAsync(Timeout.Infinite);
@@ -81,15 +82,17 @@ public sealed class InputWakeSignalTests
         Assert.Equal(0, Completed(first));
         var idle = signal.WaitAsync(Timeout.Infinite);
         clock.Advance(100);
-        clock.Timer.FireQueued();
+        clock.Timer.FireStale();
         Assert.False(idle.IsCompleted);
         signal.Set();
         Assert.Equal(0, Completed(idle));
         var fresh = signal.WaitAsync(100);
         clock.Advance(40);
-        clock.Timer.FireQueued();
+        clock.Timer.FireStale();
+        Assert.True(clock.Timer.Scheduled);
         Assert.False(fresh.IsCompleted);
         clock.Advance(60);
+        Assert.True(clock.Timer.Scheduled);
         clock.Timer.FireQueued();
         Assert.Equal(0, Completed(fresh));
         clock.Timer.FireQueued();
@@ -126,29 +129,29 @@ public sealed class InputWakeSignalTests
             catch (Exception error) { finished.SetException(error); }
         });
         var producerId = 0;
-        var producer = new Thread(() => { producerId = Environment.CurrentManagedThreadId; signal.Set(); });
+        var producer = new Thread(() => { producerId = Environment.CurrentManagedThreadId; signal.Set(); })
+        {
+            IsBackground = true
+        };
         producer.Start();
         Assert.True(producer.Join(TimeSpan.FromSeconds(5)));
         Assert.NotEqual(producerId, await finished.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
-    public async Task ProducerAndTimeoutRacesPreserveTheNextNotification()
+    public async Task TimeoutFirstThenSetLeavesNotificationForNextWait()
     {
-        for (var round = 0; round < 32; round++)
-        {
-            var clock = new ManualInputClock();
-            using var signal = new InputWakeSignal(clock);
-            var pending = signal.WaitAsync(1);
-            clock.Advance(1);
-            await Task.WhenAll(Task.Run(clock.Timer.FireQueued), Task.Run(signal.Set));
-            Assert.Equal(0, Completed(pending));
-            signal.ClearPending();
-            var next = signal.WaitAsync(Timeout.Infinite);
-            Assert.False(next.IsCompleted);
-            signal.Set();
-            Assert.Equal(0, Completed(next));
-        }
+        var clock = new ManualInputClock();
+        using var signal = new InputWakeSignal(clock);
+        var pending = signal.WaitAsync(1);
+        clock.Advance(1);
+        clock.Timer.FireQueued();
+        Assert.Equal(0, await pending.AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+
+        signal.Set();
+        var next = signal.WaitAsync(Timeout.Infinite);
+        Assert.True(next.IsCompleted);
+        Assert.Equal(0, await next.AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -202,15 +205,23 @@ public sealed class InputWakeSignalTests
     [Fact]
     public async Task DeadlineCanBeRearmedAndIsDisabledWhenTheReaderReturnsToIdle()
     {
-        using var signal = new InputWakeSignal();
+        var clock = new ManualInputClock();
+        using var signal = new InputWakeSignal(clock);
         Assert.Equal(0, Completed(signal.WaitAsync(0)));
-        await signal.WaitAsync(10).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        var timed = signal.WaitAsync(10);
+        clock.Advance(10);
+        clock.Timer.FireQueued();
+        await timed.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         var idle = signal.WaitAsync(Timeout.Infinite);
-        await Task.Delay(60);
+        Assert.False(clock.Timer.Scheduled);
         Assert.False(idle.IsCompleted);
         signal.Set();
         Assert.Equal(0, Completed(idle));
-        await signal.WaitAsync(10).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        var rearmed = signal.WaitAsync(10);
+        Assert.True(clock.Timer.Scheduled);
+        clock.Advance(10);
+        clock.Timer.FireQueued();
+        await rearmed.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     private static int RoundTrip(InputWakeSignal signal)

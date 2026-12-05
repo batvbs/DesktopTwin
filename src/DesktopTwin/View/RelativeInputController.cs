@@ -1,5 +1,6 @@
 ﻿using System;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -37,7 +38,10 @@ internal sealed class RelativeInputController : IDisposable
         _window = window;
         _settings = settings;
         _service = service;
-        _capture = new RelativeMouseCapture(Send, ObserveGesture);
+        _capture = new RelativeMouseCapture(
+            Send,
+            ObserveGesture,
+            () => Send(new InputPacket(InputOperation.ReleasePointer)));
         _activity = new RelativeInputActivity(allowed => _session?.SetForegroundLease(allowed),
             () => _session?.RequestStatus(), TimeProvider.System);
         _poll = new DispatcherTimer(DispatcherPriority.Input) { Interval = RelativeInputActivity.DiscoveryInterval };
@@ -60,6 +64,11 @@ internal sealed class RelativeInputController : IDisposable
         _host = _window.RdpHost;
         _host.LoginCompleted += OnLogin;
     }
+
+    /// <summary>
+    /// 替换 RDP 控件前先撤销相对输入，避免旧会话继续接收捕获到的鼠标。
+    /// </summary>
+    internal void StopForHostRebind() => StopSession();
 
     private void OnLogin(object? sender, EventArgs e) { _failed = false; Failure = null; StopSession(); Synchronize(); }
     private void OnActivityChanged(object? sender, EventArgs e) => Synchronize();
@@ -116,6 +125,14 @@ internal sealed class RelativeInputController : IDisposable
     {
         var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
         _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
+        if (alt && Captured)
+        {
+            // Alt 会临时把鼠标交还给原生 RDP。必须立即结束相对捕获，
+            // 否则原生收到按下、过滤器收到抬起，消息会不配对。
+            ReleasePointer();
+            return false;
+        }
+
         var inputWindow = ChildSessionNativeMethods.GetRdpInputWindow(_window.RdpHost.Handle);
         if (inputWindow == 0) { Release(); return false; }
         _capture.Observe(inputWindow, _window.RdpHost.Handle);
@@ -123,7 +140,7 @@ internal sealed class RelativeInputController : IDisposable
         var point = CursorInput.Cursor();
         var inside = point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
         var capture = !alt && !_gesture.Released && Status?.CursorVisible == false && inside
-            && (Captured || !_capture.HasLegacyButtons)
+            && (Captured || (!_capture.HasLegacyButtons && !AnyMouseButtonDown()))
             && ChildSessionNativeMethods.IsRdpInputWindowFocused(_window.RdpHost.Handle);
         if (!capture) { ReleasePointer(); return true; }
         _capture.Start(inputWindow, bounds);
@@ -149,7 +166,8 @@ internal sealed class RelativeInputController : IDisposable
         }
         catch (OperationCanceledException) when (start.IsCancellationRequested) { }
         catch (Exception error) when (error is System.IO.IOException or Win32Exception or InvalidOperationException
-            or OperationCanceledException or UnauthorizedAccessException or SessionLaunchReceiptMismatchException)
+            or OperationCanceledException or UnauthorizedAccessException or COMException
+            or SessionLaunchReceiptMismatchException)
         {
             // ConnectAsync 内部已重试过一次；这里再失败就是终态，必须通知用户，
             // 否则 finally 会继续同步并反复重启接收端。
@@ -195,6 +213,13 @@ internal sealed class RelativeInputController : IDisposable
         AppLog.Warn("会话内游戏鼠标不可用。", error);
         if (_window.DataContext is MainWindowViewModel vm) vm.NotifyRelativeInputFailure(Failure);
     }
+    private static bool AnyMouseButtonDown() =>
+        RawMouseNative.GetAsyncKeyState(0x01) < 0
+        || RawMouseNative.GetAsyncKeyState(0x02) < 0
+        || RawMouseNative.GetAsyncKeyState(0x04) < 0
+        || RawMouseNative.GetAsyncKeyState(0x05) < 0
+        || RawMouseNative.GetAsyncKeyState(0x06) < 0;
+
     private void ReleasePointer()
     {
         if (Captured) Send(new InputPacket(InputOperation.ReleasePointer));

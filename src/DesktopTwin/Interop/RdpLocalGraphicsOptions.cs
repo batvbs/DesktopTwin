@@ -8,13 +8,13 @@ internal static class RdpLocalGraphicsOptions
 {
     internal readonly record struct Acceptance(bool FrameBuffer, bool HardwareDecoding);
 
-    internal static Acceptance Apply(Action<string, bool> write)
+    internal static Acceptance Apply(Action<string, bool> write, bool enabled = true)
     {
         bool TryWrite(string property)
         {
             try
             {
-                write(property, true);
+                write(property, enabled);
                 return true;
             }
             catch (Exception exception) when (exception is COMException or MissingMemberException

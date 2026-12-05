@@ -4,12 +4,17 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using DesktopTwin.Input;
+using DesktopTwin.Interop;
+using Microsoft.Win32.SafeHandles;
 
 namespace DesktopTwin.Services;
+
+internal readonly record struct InputLeaseSnapshot(long Deadline, long Revocation);
 
 internal sealed class RelativeInputSession : IDisposable
 {
@@ -24,6 +29,7 @@ internal sealed class RelativeInputSession : IDisposable
     private Task _loop = Task.CompletedTask;
     private readonly TaskCompletionSource _startup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _started;
+    private readonly object _leaseGate = new();
     private long _armedUntil;
     private int _statusRequested;
     private int _disposed;
@@ -41,20 +47,59 @@ internal sealed class RelativeInputSession : IDisposable
     internal RelativeInputSession(TimeProvider? clock)
     {
         _signal = new InputWakeSignal(clock);
-        _pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
-        _transport = new RelativeInputTransport(_pipe, _stop.Token);
+        // CurrentUserOnly 在 Windows 上还会校验完整性级别；主程序提权、
+        // 接收端普通权限时会拒绝连接。这里改为显式 ACL，只授权当前用户 SID。
+        var user = WindowsIdentity.GetCurrent().User
+            ?? throw new InvalidOperationException("无法确定当前用户 SID。");
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(
+            user,
+            PipeAccessRights.FullControl,
+            AccessControlType.Allow));
+        _pipe = NamedPipeServerStreamAcl.Create(
+            PipeName,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
+            0,
+            0,
+            security,
+            HandleInheritability.None,
+            PipeAccessRights.TakeOwnership);
+
+        // 主程序可能以高完整性运行，而接收端以普通权限运行。
+        // 命名管道默认继承创建者的完整性级别；给管道写一个 Medium + NW
+        // 的强制完整性标签，允许同用户的普通权限接收端读写，同时保留
+        // 上面的用户 SID DACL 限制。
+        try
+        {
+            ApplyMediumIntegrityLabel(_pipe.SafePipeHandle);
+            _transport = new RelativeInputTransport(_pipe, _stop.Token);
+        }
+        catch
+        {
+            _pipe.Dispose();
+            _signal.Dispose();
+            _stop.Dispose();
+            throw;
+        }
     }
 
     internal static async Task<RelativeInputSession> ConnectAsync(uint sessionId, CancellationToken cancellationToken,
         Func<string, string, CancellationToken, Task>? launch = null)
     {
+        // 登录身份只在请求时固定一次；重试也不能重新采样，否则同一会话号
+        // 被注销并重新登录后，第二次尝试会启动到新的登录里。
+        var expectedLogonTimeUtc = ChildSessionNativeMethods.TryGetSessionLogonTime(sessionId)
+            ?? throw new InvalidOperationException("无法确认目标分身会话的登录身份。");
         for (var attempt = 0; ; attempt++)
         {
             var session = new RelativeInputSession();
             try
             {
-                await session.StartAsync(sessionId, cancellationToken, launch).ConfigureAwait(false);
+                await session.StartAsync(sessionId, expectedLogonTimeUtc, cancellationToken, launch)
+                    .ConfigureAwait(false);
                 return session;
             }
             catch (SessionLaunchReceiptMismatchException error) when (attempt == 0 && !cancellationToken.IsCancellationRequested)
@@ -67,15 +112,29 @@ internal sealed class RelativeInputSession : IDisposable
         }
     }
 
-    internal async Task StartAsync(uint sessionId, CancellationToken cancellationToken,
+    internal Task StartAsync(uint sessionId, CancellationToken cancellationToken,
+        Func<string, string, CancellationToken, Task>? launch = null)
+    {
+        var expectedLogonTimeUtc = ChildSessionNativeMethods.TryGetSessionLogonTime(sessionId)
+            ?? throw new InvalidOperationException("无法确认目标分身会话的登录身份。");
+        return StartAsync(sessionId, expectedLogonTimeUtc, cancellationToken, launch);
+    }
+
+    internal async Task StartAsync(uint sessionId, DateTime expectedLogonTimeUtc,
+        CancellationToken cancellationToken,
         Func<string, string, CancellationToken, Task>? launch = null)
     {
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("Input receiver already started.");
-        try { await StartCoreAsync(sessionId, launch, cancellationToken).ConfigureAwait(false); }
+        try
+        {
+            await StartCoreAsync(sessionId, expectedLogonTimeUtc, launch, cancellationToken)
+                .ConfigureAwait(false);
+        }
         finally { _startup.TrySetResult(); }
     }
 
-    private async Task StartCoreAsync(uint sessionId, Func<string, string, CancellationToken, Task>? launch,
+    private async Task StartCoreAsync(uint sessionId, DateTime expectedLogonTimeUtc,
+        Func<string, string, CancellationToken, Task>? launch,
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -92,7 +151,8 @@ internal sealed class RelativeInputSession : IDisposable
         // 解压期间用户可能已关闭相对输入；不要在预算已取消时再启动接收端。
         budget.Token.ThrowIfCancellationRequested();
         var launchTask = launch is null
-            ? ChildSessionProcessLauncher.LaunchInputReceiverAsync(sessionId, path, arguments, budget.Token)
+            ? ChildSessionProcessLauncher.LaunchInputReceiverAsync(
+                sessionId, path, arguments, budget.Token, expectedLogonTimeUtc)
             : launch(path, arguments, budget.Token);
         var handshake = AcceptPeerAsync(path, sessionId, budget.Token);
         try
@@ -137,7 +197,7 @@ internal sealed class RelativeInputSession : IDisposable
 
     private uint PeerProcessId()
     {
-        if (!GetNamedPipeClientProcessId(_pipe.SafePipeHandle.DangerousGetHandle(), out var pid))
+        if (!GetNamedPipeClientProcessId(_pipe.SafePipeHandle, out var pid))
             throw new IOException("Cannot identify input receiver.");
         return pid;
     }
@@ -171,10 +231,73 @@ internal sealed class RelativeInputSession : IDisposable
 
     internal void SetForegroundLease(bool allowed)
     {
-        var now = _signal.Milliseconds;
-        var previous = Interlocked.Exchange(ref _armedUntil, allowed ? now + 250 : 0);
-        if (previous != 0 && (!allowed || previous <= now)) _queue.Revoke();
-        if (allowed ? previous <= now : previous != 0) Signal();
+        const long SafetyMarginMilliseconds = 5;
+        lock (_leaseGate)
+        {
+            var now = _signal.Milliseconds;
+            var previous = _armedUntil;
+            var wasActive = previous > now + SafetyMarginMilliseconds;
+
+            if (allowed && wasActive)
+            {
+                // 旧租约仍然有效：只延长期限，队列代次不变。检查与发布
+                // 都在锁内完成，泵不会看到“延长后的期限 + 旧队列”。
+                _armedUntil = now + 250;
+                Signal();
+                return;
+            }
+
+            // 从没有租约/已过期状态进入：先撤销旧队列并递增代次，
+            // 再发布新期限。顺序反了会让泵用新期限取到旧输入的包。
+            if (previous != 0 || allowed)
+            {
+                _queue.Revoke();
+            }
+
+            _armedUntil = allowed ? now + 250 : 0;
+            if (allowed || previous != 0)
+            {
+                Signal();
+            }
+        }
+    }
+
+    internal InputLeaseSnapshot ReadLease()
+    {
+        lock (_leaseGate)
+        {
+            // 期限与队列代次在同一把锁下读取，泵拿到的是一致快照。
+            return new InputLeaseSnapshot(_armedUntil, _queue.RevocationVersion);
+        }
+    }
+
+    internal bool IsLeaseLive(long revocation)
+    {
+        lock (_leaseGate)
+        {
+            return _queue.RevocationVersion == revocation
+                   && _armedUntil > _signal.Milliseconds;
+        }
+    }
+
+    internal bool ClearIfLeaseExpired(long revocation)
+    {
+        lock (_leaseGate)
+        {
+            if (_queue.RevocationVersion != revocation)
+            {
+                return false;
+            }
+
+            if (_armedUntil > _signal.Milliseconds)
+            {
+                // 期间已经续期：保留队列，包仍可按同一代次发送。
+                return false;
+            }
+
+            _queue.Clear(revocation);
+            return true;
+        }
     }
 
     internal void RequestStatus()
@@ -199,7 +322,7 @@ internal sealed class RelativeInputSession : IDisposable
         try
         {
             var pump = new RelativeInputPump(_transport, _queue, _signal,
-                () => Interlocked.Read(ref _armedUntil), TakeStatusRequest, PublishStatus);
+                ReadLease, IsLeaseLive, ClearIfLeaseExpired, TakeStatusRequest, PublishStatus);
             await pump.RunAsync(sessionId, _stop.Token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException or ObjectDisposedException or Win32Exception)
@@ -227,13 +350,103 @@ internal sealed class RelativeInputSession : IDisposable
         if (Volatile.Read(ref _started) == 0) _startup.TrySetResult();
         _ = _startup.Task.ContinueWith(async _ =>
         {
-            await _loop.ConfigureAwait(false);
+            try
+            {
+                await _loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                AppLog.Warn("相对输入停止超时，继续释放会话资源。");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception error)
+            {
+                AppLog.Warn("相对输入循环异常结束。", error);
+            }
+
             _transport.Dispose();
             _signal.Dispose();
             _stop.Dispose();
         }, CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
+    private static void ApplyMediumIntegrityLabel(SafePipeHandle pipe)
+    {
+        const uint SddlRevision1 = 1;
+        const int SeKernelObject = 6;
+        const uint LabelSecurityInformation = 0x00000010;
+
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor(
+                "S:(ML;;NW;;;ME)",
+                SddlRevision1,
+                out var descriptor,
+                out _))
+        {
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+
+        try
+        {
+            if (!GetSecurityDescriptorSacl(
+                    descriptor,
+                    out var saclPresent,
+                    out var sacl,
+                    out _)
+                || !saclPresent)
+            {
+                throw new Win32Exception("无法创建命名管道的完整性标签。");
+            }
+
+            var error = SetSecurityInfo(
+                pipe,
+                SeKernelObject,
+                LabelSecurityInformation,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                sacl);
+            if (error != 0)
+            {
+                throw new Win32Exception((int)error);
+            }
+        }
+        finally
+        {
+            _ = LocalFree(descriptor);
+        }
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(
+        string sddl,
+        uint revision,
+        out IntPtr descriptor,
+        out uint size);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSecurityDescriptorSacl(
+        IntPtr descriptor,
+        [MarshalAs(UnmanagedType.Bool)] out bool present,
+        out IntPtr sacl,
+        [MarshalAs(UnmanagedType.Bool)] out bool defaulted);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint SetSecurityInfo(
+        SafePipeHandle handle,
+        int objectType,
+        uint securityInfo,
+        IntPtr owner,
+        IntPtr group,
+        IntPtr dacl,
+        IntPtr sacl);
+
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint pid);
+    private static extern IntPtr LocalFree(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
 }

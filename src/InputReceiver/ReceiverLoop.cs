@@ -1,6 +1,7 @@
 ﻿using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using DesktopTwin.Input;
 
@@ -11,6 +12,7 @@ namespace DesktopTwinInputReceiver
         internal static int Run(ReceiverPipeStream pipe, int session, InputLease lease)
         {
             var resetFailed = false;
+            Exception loopError = null;
             try
             {
                 using (var watchdog = new LeaseWatchdog(pipe))
@@ -33,17 +35,53 @@ namespace DesktopTwinInputReceiver
                     }
                 }
             }
+            catch (Exception error)
+            {
+                // 先保留原始传输错误；如果清理也无法释放输入，退出码 5 优先。
+                loopError = error;
+            }
             finally
             {
-                try { lease.Reset(); }
-                catch (Win32Exception error)
+                // 取消后不要立刻放弃：目标前台可能在高完整性应用上短暂拒绝
+                // SendInput。保持通道已 disarm，在有限时间内重试剩余释放。
+                var deadline = Stopwatch.GetTimestamp() + 30L * Stopwatch.Frequency;
+                while (lease.HeldCount > 0 && Stopwatch.GetTimestamp() < deadline)
                 {
-                    resetFailed = true;
-                    Console.Error.WriteLine("Failed to release held input: " + error.Message);
+                    try { lease.Reset(); }
+                    catch (Exception error)
+                    {
+                        Console.Error.WriteLine("Failed to release held input: " + error.Message);
+                    }
+
+                    if (lease.HeldCount == 0) break;
+                    Thread.Sleep(50);
+                }
+
+                resetFailed = lease.HeldCount != 0;
+                if (resetFailed)
+                {
+                    Console.Error.WriteLine(
+                        "Failed to release held input after retries; held=" + lease.HeldCount);
                 }
             }
 
-            return resetFailed ? 5 : 0;
+            if (resetFailed)
+            {
+                if (loopError != null)
+                {
+                    Console.Error.WriteLine(
+                        "Input loop failed before cleanup: " + loopError);
+                }
+
+                return 5;
+            }
+
+            if (loopError != null)
+            {
+                ExceptionDispatchInfo.Capture(loopError).Throw();
+            }
+
+            return 0;
         }
 
         internal sealed class LeaseWatchdog : IDisposable

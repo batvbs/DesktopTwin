@@ -1,5 +1,7 @@
 ﻿using System;
 using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -70,7 +72,6 @@ public partial class MainWindow : FluentWindow
     private WindowChrome? _windowChromeBeforeFullscreen;
     private int _nativeStyleBeforeFullscreen;
     private bool _nativeStyleSaved;
-    private uint? _dwmBorderThicknessBeforeFullscreen;
     private Brush _backgroundBeforeFullscreen = Brushes.Black;
     private Thickness _borderThicknessBeforeFullscreen;
     private Brush _borderBrushBeforeFullscreen = Brushes.Transparent;
@@ -85,7 +86,13 @@ public partial class MainWindow : FluentWindow
     private readonly DispatcherTimer _displayConfirmationTimer;
     private RdpDisplaySettings? _pendingDisplaySettings;
     private int _displayRetryCount;
+    private bool _displayRequestRejected;
     private bool _displayResizeFailureNotified;
+    private const int MaxAutomaticResolutionReconnects = 2;
+    private DrawingSize? _automaticResolutionTarget;
+    private int _automaticResolutionReconnectCount;
+    private bool _automaticResolutionGaveUp;
+    private bool _wasAutomaticResolution;
 
     /// <summary>
     /// 凭据框轮询间隔。取 400ms：比 AutoLoginService 的 600ms 略快，
@@ -155,6 +162,7 @@ public partial class MainWindow : FluentWindow
 
         var old = RdpHost;
         RdpFormsHost.Child = null;
+        RelativeInput.StopForHostRebind();
         old.LoginCompleted -= OnDisplayLoginCompleted;
         old.Dispose();
         RdpHost = replacement;
@@ -378,20 +386,53 @@ public partial class MainWindow : FluentWindow
         QueueDisplayResize();
     }
 
+    /// <summary>
+    /// 同一个自动分辨率目标跨登录保留重连次数；目标变化时才重置。
+    /// </summary>
+    private void TrackAutomaticResolutionTarget(DrawingSize target)
+    {
+        if (_automaticResolutionTarget == target)
+        {
+            return;
+        }
+
+        _automaticResolutionTarget = target;
+        _automaticResolutionReconnectCount = 0;
+        _automaticResolutionGaveUp = false;
+        _displayResizeFailureNotified = false;
+    }
+
+    private void ResetAutomaticResolutionRecovery()
+    {
+        _automaticResolutionReconnectCount = 0;
+        _automaticResolutionGaveUp = false;
+        _displayResizeFailureNotified = false;
+    }
+
     private void QueueDisplayResize()
     {
         var settings = GetWindowDisplaySettings();
+        if (_settings.Current.Session.AutomaticDesktopSize)
+        {
+            RdpHost.UpdatePendingReconnectDesktopSize(settings.DesktopSize);
+        }
         RdpHost.DesktopScaleFactor = settings.ScaleFactor;
         _displayResizeTimer.Stop();
         // 新目标已经明确不同，旧目标的兜底确认立即作废；
         // 目标未变时保留原确认窗口。
-        if (_pendingDisplaySettings is { } pending && pending.DesktopSize != settings.DesktopSize)
+        if (_pendingDisplaySettings is { } pending && pending != settings)
         {
             _displayConfirmationTimer.Stop();
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayRequestRejected = false;
+        }
+        if (_settings.Current.Session.AutomaticDesktopSize)
+        {
+            TrackAutomaticResolutionTarget(settings.DesktopSize);
         }
         if (_settings.Current.Session.AutomaticDesktopSize
+            && !_automaticResolutionGaveUp
             && IsVisible
             && WindowState != WindowState.Minimized)
         {
@@ -410,6 +451,46 @@ public partial class MainWindow : FluentWindow
         }
 
         var settings = GetWindowDisplaySettings();
+        if (!RdpHost.LoginComplete)
+        {
+            // 登录尚未完成时请求不会真正发送，不能进入失败/重连判定。
+            // 登录完成回调会重新排队当前目标。
+            _displayConfirmationTimer.Stop();
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            _displayRequestRejected = false;
+            return;
+        }
+
+        TrackAutomaticResolutionTarget(settings.DesktopSize);
+        if (_automaticResolutionGaveUp)
+        {
+            // 同一目标已经用尽重连预算，等目标变化或用户改设置后再试。
+            _displayConfirmationTimer.Stop();
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            _displayRequestRejected = false;
+            return;
+        }
+
+        // 同一目标的确认窗口和重试预算必须保留；窗口持续调整时不能
+        // 每次 tick 都把 3 秒截止时间和重试次数清零。
+        if (_pendingDisplaySettings is { } pendingTarget
+            && pendingTarget == settings
+            && _displayConfirmationTimer.IsEnabled)
+        {
+            if (SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize))
+            {
+                _displayConfirmationTimer.Stop();
+                _pendingDisplaySettings = null;
+                _displayRetryCount = 0;
+                ResetAutomaticResolutionRecovery();
+                if (_isFullscreen) ReapplyFullscreenScaling();
+            }
+
+            return;
+        }
+
         var client = RdpHost.ClientSize;
         if (!_settings.Current.Session.UsesMainDesktopAutomaticSize
             && client.Width > 0
@@ -432,6 +513,7 @@ public partial class MainWindow : FluentWindow
             _displayConfirmationTimer.Stop();
             _pendingDisplaySettings = settings;
             _displayRetryCount = 0;
+            _displayRequestRejected = true;
             if (RdpHost.ConnectedState == 1)
             {
                 _displayConfirmationTimer.Start();
@@ -444,9 +526,16 @@ public partial class MainWindow : FluentWindow
         _displayConfirmationTimer.Stop();
         _pendingDisplaySettings = null;
         _displayRetryCount = 0;
+        _displayRequestRejected = false;
 
-        if (RdpHost.ConnectedState != 1 || SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize))
+        if (RdpHost.ConnectedState != 1)
         {
+            return;
+        }
+
+        if (SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize))
+        {
+            ResetAutomaticResolutionRecovery();
             if (_isFullscreen) ReapplyFullscreenScaling();
             return;
         }
@@ -460,19 +549,26 @@ public partial class MainWindow : FluentWindow
         _displayConfirmationTimer.Stop();
         if (!_settings.Current.Session.AutomaticDesktopSize
             || RdpHost.ConnectedState != 1
+            || !RdpHost.LoginComplete
+            || !IsVisible
+            || WindowState == WindowState.Minimized
             || _pendingDisplaySettings is not { } pending)
         {
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayRequestRejected = false;
             return;
         }
 
         // 有的服务端不会及时触发尺寸回调，确认前主动读回一次。
         RdpHost.RefreshReportedDesktopSize();
-        if (SizeMatches(RdpHost.ReportedDesktopSize, pending.DesktopSize))
+        if (!_displayRequestRejected
+            && SizeMatches(RdpHost.ReportedDesktopSize, pending.DesktopSize))
         {
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayRequestRejected = false;
+            ResetAutomaticResolutionRecovery();
             if (_isFullscreen) ReapplyFullscreenScaling();
             return;
         }
@@ -485,9 +581,12 @@ public partial class MainWindow : FluentWindow
             if (RdpHost.UpdateDesktopDisplay(retry))
             {
                 _pendingDisplaySettings = retry;
+                _displayRequestRejected = false;
                 _displayConfirmationTimer.Start();
                 return;
             }
+
+            _displayRequestRejected = true;
         }
 
         // 重试仍失败：重连 RDP，用连接的初始桌面尺寸强制切换。
@@ -503,13 +602,39 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        var target = GetWindowDisplaySettings().DesktopSize;
+        TrackAutomaticResolutionTarget(target);
+        if (_automaticResolutionReconnectCount >= MaxAutomaticResolutionReconnects)
+        {
+            _automaticResolutionGaveUp = true;
+            AppLog.Warn(
+                $"自动分辨率目标 {target.Width}×{target.Height} 已重连 "
+                + $"{_automaticResolutionReconnectCount} 次仍未确认，停止自动重连。");
+            NotifyDisplayResizeFailure();
+            return;
+        }
+
+        _automaticResolutionReconnectCount++;
+
         if (DataContext is MainWindowViewModel viewModel)
         {
             viewModel.NotifyAutomaticResolutionReconnecting();
         }
 
-        if (!_childSessionService.ReconnectForAutomaticResolution())
+        try
         {
+            if (!_childSessionService.ReconnectForAutomaticResolution())
+            {
+                NotifyDisplayResizeFailure();
+            }
+        }
+        catch (Exception error) when (error is COMException
+                                          or InvalidOperationException
+                                          or Win32Exception
+                                          or IOException)
+        {
+            // 定时器回调里不能让重连异常冒出去；记录并提示自动分辨率不可用。
+            AppLog.Warn("自动分辨率重连失败。", error);
             NotifyDisplayResizeFailure();
         }
     }
@@ -538,6 +663,12 @@ public partial class MainWindow : FluentWindow
     {
         base.OnDpiChanged(oldDpi, newDpi);
         UpdateViewportContentLimit();
+        // DPI 变化会改变同一 DIP 尺寸对应的物理像素；等布局完成后按新
+        // DPI 重新计算自动分辨率目标。
+        if (_settings.Current.Session.AutomaticDesktopSize)
+        {
+            Dispatcher.BeginInvoke(new Action(QueueDisplayResize), DispatcherPriority.Background);
+        }
     }
 
     /// <inheritdoc />
@@ -604,6 +735,22 @@ public partial class MainWindow : FluentWindow
             or nameof(MainWindowViewModel.IsAutomaticFullscreenResolution)
             or nameof(MainWindowViewModel.DesktopAspectRatio))
         {
+            if (e.PropertyName is nameof(MainWindowViewModel.IsAutomaticResolution)
+                or nameof(MainWindowViewModel.IsAutomaticFullscreenResolution))
+            {
+                // 只有用户显式从固定分辨率切到自动分辨率时才重置预算；
+                // DesktopSizeChanged 引发的绑定刷新不能清空重连上限。
+                if (DataContext is MainWindowViewModel viewModel)
+                {
+                    if (viewModel.IsAutomaticResolution && !_wasAutomaticResolution)
+                    {
+                        ResetAutomaticResolutionRecovery();
+                    }
+
+                    _wasAutomaticResolution = viewModel.IsAutomaticResolution;
+                }
+            }
+
             UpdateViewportContentLimit();
         }
     }
@@ -823,6 +970,15 @@ public partial class MainWindow : FluentWindow
         _maxHeightBeforeFullscreen = MaxHeight;
         _smartSizingBeforeFullscreen = _settings.Current.Session.SmartSizing;
 
+        // 必须在修改 WindowStyle/ResizeMode 之前保存原生样式：
+        // WPF 会随托管属性同步改写 WS_CAPTION/WS_THICKFRAME，之后再读就晚了。
+        var nativeHandle = new WindowInteropHelper(this).Handle;
+        if (nativeHandle != IntPtr.Zero && !_nativeStyleSaved)
+        {
+            _nativeStyleBeforeFullscreen = WindowNativeMethods.GetWindowStyle(nativeHandle);
+            _nativeStyleSaved = true;
+        }
+
         _isFullscreen = true;
         IsFullscreen = true;
         UpdateViewportContentLimit();
@@ -903,6 +1059,7 @@ public partial class MainWindow : FluentWindow
         // 全屏的 1:1/黑边由既有 margin 逻辑控制，视口先退回铺满模式，
         // 避免两层同时做 letterbox。
         RdpViewport.SetCurrentValue(DesktopViewport.KeepAspectRatioProperty, false);
+        RdpViewport.ForceNoAspectRatio = true;
         RdpFormsHost.ClearValue(FrameworkElement.MarginProperty);
         RdpFormsHost.Margin = new Thickness(0);
 
@@ -938,13 +1095,7 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        if (!_nativeStyleSaved)
-        {
-            _nativeStyleBeforeFullscreen = WindowNativeMethods.GetWindowStyle(handle);
-            _nativeStyleSaved = true;
-        }
-
-        var nativeStyle = _nativeStyleBeforeFullscreen
+        var nativeStyle = WindowNativeMethods.GetWindowStyle(handle)
             & ~(WindowNativeMethods.WsCaption
                 | WindowNativeMethods.WsThickFrame
                 | WindowNativeMethods.WsBorder);
@@ -952,13 +1103,6 @@ public partial class MainWindow : FluentWindow
         WindowNativeMethods.SetDwmBorderColor(
             handle,
             WindowNativeMethods.DwmColorNone);
-        if (_dwmBorderThicknessBeforeFullscreen is null
-            && WindowNativeMethods.TryGetDwmFrameBorderThickness(handle, out var thickness))
-        {
-            _dwmBorderThicknessBeforeFullscreen = thickness;
-        }
-
-        WindowNativeMethods.SetDwmFrameBorderThickness(handle, 0);
         WindowNativeMethods.ApplyWindowFrame(handle);
 
         // 主题切换时 WPF-UI 可能重新写回 1px 边框，这里再压一次。
@@ -1004,23 +1148,24 @@ public partial class MainWindow : FluentWindow
             {
                 if (_nativeStyleSaved)
                 {
+                    var borderMask = WindowNativeMethods.WsCaption
+                                     | WindowNativeMethods.WsThickFrame
+                                     | WindowNativeMethods.WsBorder;
+                    var currentStyle = WindowNativeMethods.GetWindowStyle(restoreHandle);
                     WindowNativeMethods.SetWindowStyle(
                         restoreHandle,
-                        _nativeStyleBeforeFullscreen);
+                        (currentStyle & ~borderMask)
+                        | (_nativeStyleBeforeFullscreen & borderMask));
                 }
 
                 WindowNativeMethods.SetDwmBorderColor(
                     restoreHandle,
                     WindowNativeMethods.DwmColorDefault);
-                if (_dwmBorderThicknessBeforeFullscreen is { } thickness)
-                {
-                    WindowNativeMethods.SetDwmFrameBorderThickness(
-                        restoreHandle,
-                        thickness);
-                }
-
-                _dwmBorderThicknessBeforeFullscreen = null;
                 WindowNativeMethods.ApplyWindowFrame(restoreHandle);
+                _nativeStyleSaved = false;
+            }
+            else
+            {
                 _nativeStyleSaved = false;
             }
 
@@ -1037,6 +1182,7 @@ public partial class MainWindow : FluentWindow
             // 还原视口的 3px 命中区，并恢复「有效」的保持宽高比：
             // 自动分辨率下必须继续忽略该设置，不能把原始设置直接写回去。
             RdpViewport.ClearValue(FrameworkElement.MarginProperty);
+            RdpViewport.ForceNoAspectRatio = false;
             var effectiveKeepAspectRatio = DataContext is MainWindowViewModel viewModel
                 ? viewModel.EffectiveKeepAspectRatio
                 : _settings.Current.Session.KeepAspectRatio
@@ -1214,9 +1360,10 @@ public partial class MainWindow : FluentWindow
         }
 
         var session = _settings.Current.Session;
-        var desktopSize = session.AutomaticDesktopSize
-            ? RdpHost.ReadReportedDesktopSize() ?? _childSessionService.RenderedDesktopSize
-            : new DrawingSize(session.DesktopWidth, session.DesktopHeight);
+        var desktopSize = RdpHost.ReadReportedDesktopSize()
+            ?? (session.AutomaticDesktopSize
+                ? _childSessionService.RenderedDesktopSize
+                : new DrawingSize(session.DesktopWidth, session.DesktopHeight));
         var desktopWidth = desktopSize.Width;
         var desktopHeight = desktopSize.Height;
         var client = RdpHost.ClientSize;
@@ -1270,8 +1417,9 @@ public partial class MainWindow : FluentWindow
         var areaHeight = monitorHeight / dpi.DpiScaleY;
 
         // 规则 2：屏幕和客户区都足够大且用户选了 1:1，按原始像素居中、四周留黑边。
-        var displayCoversDesktop = monitorWidth >= desktopWidth && monitorHeight >= desktopHeight;
-        if (displayCoversDesktop && desktopFitsTarget && !session.SmartSizing)
+        // 规则 2：实际客户区能完整容纳桌面，且用户没有要求自适应 → 1:1 原样居中。
+        // 不能只看显示器尺寸：客户区少 1px 时 1:1 会让控件出现滚动条。
+        if (desktopFitsTarget && !session.SmartSizing)
         {
             _childSessionService.SetSmartSizing(false, persist: false);
 
@@ -1288,10 +1436,18 @@ public partial class MainWindow : FluentWindow
         _childSessionService.SetSmartSizing(true, persist: false);
         if (!desktopFitsTarget)
         {
-            // 桌面比实际客户区大（高 DPI 边框/取整）时必须等比缩放，
-            // 否则 SmartSizing 会把画面横向或纵向拉变形。
-            AppLog.Info("全屏缩放选择：桌面超出客户区 → 等比缩放铺满。");
-            ApplyLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
+            // 桌面比实际客户区大时，只有用户开启“保持宽高比”才做 letterbox；
+            // 关闭时让 SmartSizing 自行铺满，不再额外加黑边。
+            if (session.KeepAspectRatio)
+            {
+                AppLog.Info("全屏缩放选择：桌面超出客户区 → 等比缩放留黑边。");
+                ApplyLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
+            }
+            else
+            {
+                RdpFormsHost.Margin = new Thickness(0);
+                AppLog.Info("全屏缩放选择：桌面超出客户区且关闭保持宽高比 → 自适应铺满。");
+            }
         }
         else
         {
@@ -1406,7 +1562,7 @@ public partial class MainWindow : FluentWindow
             }
         }
 
-        if (message == WmDisplayChange && _isFullscreen)
+        if (message == WmDisplayChange)
         {
             // 等系统把新的显示信息落定再重新贴合：在消息处理里立刻读
             // monitor rect，拿到的可能还是旧的尺寸。
@@ -1420,6 +1576,13 @@ public partial class MainWindow : FluentWindow
         if (message == WmExitSizeMove && !_isFullscreen)
         {
             EnsureTitleBarVisible();
+            // 自动（全屏）跟随窗口所在显示器；普通窗口移到另一台显示器后
+            // 尺寸可能没变，不会触发放大/缩小回调，需要显式重新提交。
+            if (_settings.Current.Session.AutomaticDesktopSize
+                && _settings.Current.Session.UsesMainDesktopAutomaticSize)
+            {
+                RequestAutomaticDesktopSize();
+            }
         }
 
         return IntPtr.Zero;
@@ -1451,14 +1614,20 @@ public partial class MainWindow : FluentWindow
 
     private void OnDisplaySettingsChanged()
     {
-        if (!_isFullscreen || !IsLoaded)
+        if (!IsLoaded)
         {
             return;
         }
 
-        // 重新贴合新尺寸；缩放模式与模糊提示都在 UpdateFullscreenScaling 里一并处理。
-        ApplyFullscreenBounds();
-        if (_settings.Current.Session.AutomaticDesktopSize)
+        // 全屏需要按新的显示器尺寸重新摆放；普通窗口的自动（全屏）
+        // 也需要重新提交当前显示器分辨率。
+        if (_isFullscreen)
+        {
+            ApplyFullscreenBounds();
+        }
+
+        if (_settings.Current.Session.AutomaticDesktopSize
+            && (_isFullscreen || _settings.Current.Session.UsesMainDesktopAutomaticSize))
         {
             RequestAutomaticDesktopSize();
         }

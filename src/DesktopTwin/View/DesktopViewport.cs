@@ -26,6 +26,20 @@ public sealed class DesktopViewport : Decorator
         new FrameworkPropertyMetadata(true,
             FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange));
 
+    /// <summary>
+    /// 全屏强制铺满时使用；不受窗口模式绑定到 KeepAspectRatio 的更新影响。
+    /// </summary>
+    public static readonly DependencyProperty ForceNoAspectRatioProperty = DependencyProperty.Register(
+        nameof(ForceNoAspectRatio), typeof(bool), typeof(DesktopViewport),
+        new FrameworkPropertyMetadata(false,
+            FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange));
+
+    public bool ForceNoAspectRatio
+    {
+        get => (bool)GetValue(ForceNoAspectRatioProperty);
+        set => SetValue(ForceNoAspectRatioProperty, value);
+    }
+
     public double AspectRatio
     {
         get => (double)GetValue(AspectRatioProperty);
@@ -81,35 +95,31 @@ public sealed class DesktopViewport : Decorator
 
     private Size FitSize(Size available)
     {
-        Size fitted;
-        if (!KeepAspectRatio)
-        {
-            fitted = available;
-        }
-        else if (double.IsPositiveInfinity(available.Width))
-        {
-            fitted = double.IsPositiveInfinity(available.Height)
-                ? available
-                : new Size(available.Height * AspectRatio, available.Height);
-        }
-        else
-        {
-            var width = Math.Min(available.Width, available.Height * AspectRatio);
-            fitted = new Size(width, width / AspectRatio);
-        }
-
-        // 1:1 显示时限制在桌面原生尺寸；窗口更大就居中留黑边，
-        // 不再把控件放大到露出 ActiveX 灰色空白区。
+        // 先把内容上限作用在可用区域上，再做等比适配。
+        // 如果先等比再分别截断宽/高，设置单边上限时会破坏宽高比。
         if (double.IsFinite(MaxContentWidth) && MaxContentWidth > 0)
         {
-            fitted.Width = Math.Min(fitted.Width, MaxContentWidth);
+            available.Width = Math.Min(available.Width, MaxContentWidth);
         }
 
         if (double.IsFinite(MaxContentHeight) && MaxContentHeight > 0)
         {
-            fitted.Height = Math.Min(fitted.Height, MaxContentHeight);
+            available.Height = Math.Min(available.Height, MaxContentHeight);
         }
 
-        return fitted;
+        if (!KeepAspectRatio || ForceNoAspectRatio)
+        {
+            return available;
+        }
+
+        if (double.IsPositiveInfinity(available.Width))
+        {
+            return double.IsPositiveInfinity(available.Height)
+                ? available
+                : new Size(available.Height * AspectRatio, available.Height);
+        }
+
+        var width = Math.Min(available.Width, available.Height * AspectRatio);
+        return new Size(width, width / AspectRatio);
     }
 }

@@ -462,9 +462,11 @@ public partial class MainWindowViewModel : ObservableObject
 
     /// <summary>
     /// 「保持宽高比」只在开启自适应缩放时生效。
-    /// 1:1 显示时画面本来就不缩放，用它裁切/留边没有意义。
+    /// 自动跟随窗口时，视口必须能跟着窗口任意变大/变小，不能被旧桌面比例限制；
+    /// 自动（全屏）和固定分辨率仍保留等比行为。
     /// </summary>
-    public bool EffectiveKeepAspectRatio => KeepAspectRatio && IsAdaptive;
+    public bool EffectiveKeepAspectRatio =>
+        KeepAspectRatio && IsAdaptive && !IsAutomaticWindowResolution;
 
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
@@ -2991,7 +2993,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     internal void NotifyAutomaticResolutionReconnecting() =>
         ShowNotification(
-            Locale.Get("Notify.AutomaticResolution.Title"),
+            Locale.Get("Notify.AutomaticResolution.ReconnectingTitle"),
             Locale.Get("Notify.AutomaticResolution.Reconnecting"),
             InfoBarSeverity.Informational,
             TimeSpan.FromSeconds(10));

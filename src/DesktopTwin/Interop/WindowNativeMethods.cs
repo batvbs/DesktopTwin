@@ -50,9 +50,6 @@ internal static class WindowNativeMethods
     /// <summary>DWMWA_BORDER_COLOR。</summary>
     internal const int DwmwaBorderColor = 34;
 
-    /// <summary>DWMWA_VISIBLE_FRAME_BORDER_THICKNESS。</summary>
-    internal const int DwmwaVisibleFrameBorderThickness = 37;
-
     /// <summary>DWMWA_COLOR_NONE：不绘制 DWM 边框。</summary>
     internal const uint DwmColorNone = 0xFFFFFFFE;
 
@@ -84,22 +81,6 @@ internal static class WindowNativeMethods
     /// <summary>设置 DWM 窗口边框颜色；旧系统不支持时返回 false。</summary>
     internal static bool SetDwmBorderColor(IntPtr window, uint color) =>
         DwmSetWindowAttribute(window, DwmwaBorderColor, ref color, sizeof(uint)) == 0;
-
-    /// <summary>读取 DWM 可见边框厚度；旧系统不支持时返回 false。</summary>
-    internal static bool TryGetDwmFrameBorderThickness(IntPtr window, out uint thickness) =>
-        DwmGetWindowAttribute(
-            window,
-            DwmwaVisibleFrameBorderThickness,
-            out thickness,
-            sizeof(uint)) == 0;
-
-    /// <summary>设置 DWM 可见边框厚度；旧系统不支持时返回 false。</summary>
-    internal static bool SetDwmFrameBorderThickness(IntPtr window, uint thickness) =>
-        DwmSetWindowAttribute(
-            window,
-            DwmwaVisibleFrameBorderThickness,
-            ref thickness,
-            sizeof(uint)) == 0;
 
     /// <summary>
     /// 设置窗口位置时不改变所有者窗口的 Z 序。
@@ -359,13 +340,6 @@ internal static class WindowNativeMethods
         IntPtr window,
         int attribute,
         ref uint value,
-        int size);
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmGetWindowAttribute(
-        IntPtr window,
-        int attribute,
-        out uint value,
         int size);
 
     // 注意 EntryPoint：C# 方法名带了 Core 后缀避免与上面的包装方法重名，

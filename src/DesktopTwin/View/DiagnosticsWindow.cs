@@ -49,6 +49,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
     /// <summary>最近一次渲染的结论，供「反馈问题」拼标题用。</summary>
     private IReadOnlyList<ChildSessionEnvironmentCheck.Issue> _lastIssues = [];
+    private bool _snapshotPublished;
 
     /// <summary>「启动失败」横幅：说明这次是被启动失败带进来的。</summary>
     private readonly StackPanel _startupBanner;
@@ -203,7 +204,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
         {
             Interval = TimeSpan.FromSeconds(2)
         };
-        _refreshTimer.Tick += (_, _) => Refresh();
+        _refreshTimer.Tick += (_, _) => _ = _refresh.PollAsync();
         _refreshTimer.Start();
 
         Loaded += (_, _) => Refresh();
@@ -449,6 +450,7 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         // 留一份给「反馈问题」：标题直接带上当前最主要的问题，省得用户再描述一遍。
         _lastIssues = issues;
+        _snapshotPublished = true;
 
         foreach (var issue in issues)
         {
@@ -850,6 +852,35 @@ internal sealed class DiagnosticsWindow : FluentWindow
 
         // 弹窗是非模态的：先占住标志，避免连点两次打开两个窗口、注册两个 SYSTEM 任务。
         _restartInProgress = true;
+
+        // Restart scope must be based on a freshly published snapshot; an old
+        // list can miss a newly detected termsrv.dll repair.
+        _snapshotPublished = false;
+        try
+        {
+            await _refresh.RequestAsync();
+        }
+        catch (Exception exception)
+        {
+            _restartInProgress = false;
+            _statusText.Text = Locale.Format(
+                "Diag.Status.CheckFailed",
+                exception.GetBaseException().Message);
+            AppLog.Warn("重启前刷新诊断失败。", exception);
+            return;
+        }
+
+        if (_closed || _fixInProgress || !_snapshotPublished)
+        {
+            _restartInProgress = false;
+            if (!_closed && !_fixInProgress)
+            {
+                _statusText.Text = Locale.Format(
+                    "Diag.Status.CheckFailed",
+                    Locale.Get("Diag.Status.NotReady"));
+            }
+            return;
+        }
 
         // termsrv.dll 是文件级修复：只重启服务不会替换文件，必须走「重启电脑」。
         var repairTermsrv = RepairRestartService.RequiresTermsrvFileRepair(_lastIssues);

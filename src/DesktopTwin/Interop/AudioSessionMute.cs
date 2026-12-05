@@ -24,6 +24,7 @@ internal static class AudioSessionMute
         var processSessions = 0;
         var appliedSessions = 0;
         var sessionProcessIds = new List<uint>();
+        var scanFailed = false;
         object? enumeratorObject = null;
 
         try
@@ -31,6 +32,8 @@ internal static class AudioSessionMute
             enumeratorObject = new MmDeviceEnumeratorComObject();
             var enumerator = (IMMDeviceEnumerator)enumeratorObject;
             var devices = new List<IMMDevice>();
+            try
+            {
 
             // 默认端点通常就是 RDP 声音的输出端点，优先用它，
             // 避免部分 Server 版本上 IMMDeviceCollection 封送失败。
@@ -45,22 +48,34 @@ internal static class AudioSessionMute
                 devices.Add(device);
             }
 
-            // 再尽量枚举所有活动端点，覆盖声音被路由到非默认设备的情况。
-            // IMMDeviceCollection 的 COM 封送在部分系统上会 E_NOINTERFACE，
-            // 这里吞掉并继续使用默认端点。
+            // 再枚举所有活动端点，覆盖声音被路由到非默认设备的情况。
+            // 任一端点/会话无法检查时标记扫描失败，调用方会回退到重连。
             try
             {
-                if (enumerator.EnumAudioEndpoints(Render, DeviceStateActive, out var collection) == 0
-                    && collection is not null)
+                var enumResult = enumerator.EnumAudioEndpoints(
+                    Render,
+                    DeviceStateActive,
+                    out var collection);
+                if (enumResult == 0 && collection is not null)
                 {
                     try
                     {
-                        collection.GetCount(out var count);
-                        for (var index = 0; index < count; index++)
+                        if (collection.GetCount(out var count) != 0)
                         {
-                            if (collection.Item(index, out var device) == 0 && device is not null)
+                            scanFailed = true;
+                        }
+                        else
+                        {
+                            for (var index = 0; index < count; index++)
                             {
-                                devices.Add(device);
+                                if (collection.Item(index, out var device) == 0 && device is not null)
+                                {
+                                    devices.Add(device);
+                                }
+                                else
+                                {
+                                    scanFailed = true;
+                                }
                             }
                         }
                     }
@@ -69,25 +84,38 @@ internal static class AudioSessionMute
                         Release(collection);
                     }
                 }
+                else
+                {
+                    scanFailed = true;
+                }
             }
             catch (InvalidCastException error)
             {
+                scanFailed = true;
                 AppLog.Warn("枚举 WASAPI 端点失败，改用默认端点。", error);
             }
 
             foreach (var device in devices)
             {
-                try
+                var result = MuteDevice(device, processId, muted);
+                seenSessions += result.Seen;
+                processSessions += result.Process;
+                appliedSessions += result.Applied;
+                sessionProcessIds.AddRange(result.ProcessIds);
+                scanFailed |= result.Failed;
+            }
+            }
+            finally
+            {
+                // 采集到一半或扫描中途抛异常时也要释放已取得的端点；
+                // 同一 COM 对象可能被多个查询返回，只释放一次。
+                var released = new HashSet<IMMDevice>(ReferenceEqualityComparer.Instance);
+                foreach (var device in devices)
                 {
-                    var result = MuteDevice(device, processId, muted);
-                    seenSessions += result.Seen;
-                    processSessions += result.Process;
-                    appliedSessions += result.Applied;
-                    sessionProcessIds.AddRange(result.ProcessIds);
-                }
-                finally
-                {
-                    Release(device);
+                    if (released.Add(device))
+                    {
+                        Release(device);
+                    }
                 }
             }
         }
@@ -109,8 +137,10 @@ internal static class AudioSessionMute
         AppLog.Info(
             $"WASAPI 音频会话静音：muted={muted}，会话 {seenSessions}，"
             + $"本进程会话 {processSessions}，成功 {appliedSessions}，"
-            + $"会话进程 [{string.Join(", ", sessionProcessIds)}]。");
-        return appliedSessions > 0;
+            + $"扫描失败={scanFailed}，会话进程 [{string.Join(", ", sessionProcessIds)}]。");
+        // 只有完整扫描了所有端点、且所有命中的同进程会话都达到目标状态
+        // 才算立即生效；否则调用方应回退到重连。
+        return !scanFailed && processSessions > 0 && appliedSessions == processSessions;
     }
 
     private static MuteResult MuteDevice(IMMDevice device, uint processId, bool muted)
@@ -123,33 +153,60 @@ internal static class AudioSessionMute
                 out var managerObject) != 0
             || managerObject is not IAudioSessionManager2 manager)
         {
-            return new MuteResult();
+            return new MuteResult { Failed = true };
         }
 
         try
         {
             if (manager.GetSessionEnumerator(out var sessions) != 0 || sessions is null)
             {
-                return new MuteResult();
+                return new MuteResult { Failed = true };
             }
 
             try
             {
-                sessions.GetCount(out var count);
+                if (sessions.GetCount(out var count) != 0)
+                {
+                    return new MuteResult { Failed = true };
+                }
+
                 var result = new MuteResult();
                 for (var index = 0; index < count; index++)
                 {
                     if (sessions.GetSession(index, out var control) != 0 || control is null)
                     {
+                        result.Failed = true;
                         continue;
                     }
 
                     try
                     {
                         result.Seen++;
-                        if (control is not IAudioSessionControl2 control2
-                            || control2.GetProcessId(out var sessionProcessId) != 0)
+                        if (control is not IAudioSessionControl2 control2)
                         {
+                            result.Failed = true;
+                            continue;
+                        }
+
+                        var pidResult = control2.GetProcessId(out var sessionProcessId);
+                        if (pidResult != 0)
+                        {
+                            // 包括 AUDCLNT_S_NO_SINGLE_PROCESS：共享会话不能
+                            // 当作 DesktopTwin 独占，回退重连更安全。
+                            result.Failed = true;
+                            continue;
+                        }
+
+                        if (sessionProcessId == 0)
+                        {
+                            // 系统提示音会话不属于任何用户进程；跳过，不算扫描失败。
+                            if (control2.IsSystemSoundsSession() == 0)
+                            {
+                                continue;
+                            }
+
+                            // 多进程会话仍会给出初始进程号；没有进程号就无法安全归属。
+                            result.Failed = true;
                             continue;
                         }
 
@@ -162,6 +219,7 @@ internal static class AudioSessionMute
                         result.Process++;
                         if (control is not ISimpleAudioVolume volume)
                         {
+                            result.Failed = true;
                             continue;
                         }
 
@@ -169,6 +227,7 @@ internal static class AudioSessionMute
                         if (volume.SetMute(muted, ref context) != 0
                             || volume.GetMute(out var actual) != 0)
                         {
+                            result.Failed = true;
                             continue;
                         }
 
@@ -212,6 +271,8 @@ internal static class AudioSessionMute
 
         public int Applied { get; set; }
 
+        public bool Failed { get; set; }
+
         public List<uint> ProcessIds { get; } = new();
     }
 
@@ -245,7 +306,7 @@ internal static class AudioSessionMute
     }
 
     [ComImport]
-    [Guid("0BD7A1BE-7A1A-44DB-8397-C8A5B2D2C4B9")]
+    [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceCollection
     {

@@ -48,6 +48,27 @@ public sealed class AsyncSnapshotRefreshTests
     }
 
     [Fact]
+    public async Task PollDuringSlowCollectionDoesNotStarvePublication()
+    {
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var published = 0;
+        using var refresh = new AsyncSnapshotRefresh<int>(() =>
+        {
+            calls++;
+            return release.Task;
+        }, value => published = value, _ => Assert.Fail("Unexpected collection failure"));
+
+        var pending = refresh.RequestAsync();
+        Assert.Same(pending, refresh.PollAsync());
+        release.SetResult(7);
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, calls);
+        Assert.Equal(7, published);
+    }
+
+    [Fact]
     public async Task ClosingDiscardsLateSuccessAndFailure()
     {
         foreach (var fail in new[] { false, true })
