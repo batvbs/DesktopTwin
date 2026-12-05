@@ -50,7 +50,6 @@ namespace DesktopTwinInputReceiver
         ~ReceiverPipeStream() { Dispose(false); }
 
         internal bool IsIoPending { get { lock (_gate) return _inOperation; } }
-        internal bool IsWritePending { get { lock (_gate) return _inOperation && _writing; } }
 
         internal void Cancel()
         {

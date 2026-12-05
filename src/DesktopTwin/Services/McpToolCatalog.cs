@@ -70,7 +70,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_session_set_resolution",
-                "Change the child desktop resolution. The change applies by reconnecting RDP; the returned applying flag tells whether a reconnect was started.",
+                "Change the child desktop resolution. When connected, it first applies the new size directly; if that does not take effect it retries once and then reconnects RDP. The applying flag tells whether a reconnect was started.",
                 """
                 {"type":"object","properties":{"width":{"type":"integer","minimum":200,"maximum":8192},"height":{"type":"integer","minimum":200,"maximum":8192}},"required":["width","height"],"additionalProperties":false}
                 """),

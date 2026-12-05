@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,7 +20,6 @@ internal sealed class RelativeInputController : IDisposable
     private readonly RelativeMouseCapture _capture;
     private readonly DispatcherTimer _poll;
     private readonly RelativeInputActivity _activity;
-    private readonly HashSet<ushort> _injectedKeys = [];
     private RelativeInputSession? _session;
     private CancellationTokenSource? _starting;
     private uint? _sessionId;
@@ -31,12 +29,8 @@ internal sealed class RelativeInputController : IDisposable
     private bool _disposed;
     internal bool Captured => _capture.Active;
     internal bool Ready => _session?.Ready == true;
-    internal bool Polling => _poll.IsEnabled;
     internal RelativeInputStatus? Status => _session?.Status;
     internal string? Failure { get; private set; }
-    internal long RawMoves => _capture.RawMoves;
-    internal long NativeClicks => _capture.ObservedClicks;
-    internal long NativeKeys => _capture.ObservedKeys;
 
     internal RelativeInputController(MainWindow window, SettingsService settings, ChildSessionService service)
     {
@@ -71,17 +65,6 @@ internal sealed class RelativeInputController : IDisposable
     private void OnActivityChanged(object? sender, EventArgs e) => Synchronize();
     private void OnVisibility(object sender, DependencyPropertyChangedEventArgs e) => Synchronize();
     private bool Send(InputPacket packet) => _session?.TrySend(packet) == true;
-    internal bool SendKey(ushort scan, bool up)
-    {
-        if (!Ready) return false;
-        if (!up) { _injectedKeys.Add(scan); Synchronize(); }
-        var sent = _activity.Authorized && Send(new InputPacket(InputOperation.Key, scan, up ? 0 : 1));
-        if (up || !sent) _injectedKeys.Remove(scan);
-        return sent;
-    }
-    internal bool Move(int x, int y) => Captured && Send(new InputPacket(InputOperation.Move, x, y));
-    internal bool Click() => Captured && Send(new InputPacket(InputOperation.Button, 1, 1))
-        && Send(new InputPacket(InputOperation.Button, 1, 0));
 
     private void ObserveGesture(int message, int key, bool alt)
     {
@@ -124,7 +107,8 @@ internal sealed class RelativeInputController : IDisposable
             return;
         }
         var inputAvailable = UpdateCapture();
-        _activity.Update(true, Captured, _injectedKeys.Count != 0, inputAvailable);
+        // 键盘仍由 RDP 原生输入转发；这里只根据鼠标捕获状态决定是否授权相对输入。
+        _activity.Update(true, Captured, false, inputAvailable);
         if (_activity.PollInterval is { } interval && _poll.Interval != interval) _poll.Interval = interval;
         _poll.Start();
     }
@@ -136,7 +120,7 @@ internal sealed class RelativeInputController : IDisposable
         if (inputWindow == 0) { Release(); return false; }
         _capture.Observe(inputWindow, _window.RdpHost.Handle);
         WindowNativeMethods.TryGetWindowRect(_window.RdpHost.Handle, out var bounds);
-        var point = DiagnosticInput.Cursor();
+        var point = CursorInput.Cursor();
         var inside = point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
         var capture = !alt && !_gesture.Released && Status?.CursorVisible == false && inside
             && (Captured || !_capture.HasLegacyButtons)
@@ -221,7 +205,6 @@ internal sealed class RelativeInputController : IDisposable
         ReleasePointer();
         _capture.ClearLegacyButtons();
         _gesture.ClearModifiers();
-        _injectedKeys.Clear();
     }
     private void StopSession()
     {

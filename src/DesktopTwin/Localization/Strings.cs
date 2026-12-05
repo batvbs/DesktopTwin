@@ -607,7 +607,6 @@ internal static class Strings
         Pair("Notify.RelativeMouse.Requested", "游戏鼠标已启用。游戏隐藏光标时自动捕获；按 Alt 操作菜单，Ctrl+Alt 释放鼠标，再点击画面恢复。"),
         Pair("Notify.RelativeMouse.Disabled", "已关闭游戏鼠标（发送鼠标移动）。"),
         Pair("Notify.RelativeMouse.ChannelFailed", "游戏鼠标暂不可用：{0}。普通桌面操作继续，关闭再开启该选项可重试。"),
-        Pair("Notify.RelativeMouse.NextConnect", "游戏鼠标设置将在连接后启用。"),
         Pair("Notify.SettingsSwitchFailed.Title", "设置切换失败"),
         Pair("Notify.SystemShortcuts.Applying", "RDP 正在自动重新连接，连接完成后系统组合键设置生效。"),
         Pair("Notify.SystemShortcuts.NextConnect", "当前没有分身会话，系统组合键设置将在下次连接时生效。"),

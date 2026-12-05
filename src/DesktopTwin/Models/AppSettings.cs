@@ -148,7 +148,8 @@ public sealed class SessionSettings
     public bool SendSystemShortcutsToRemote { get; set; } = true;
 
     /// <summary>
-    /// 是否关闭分身声音。切换需重连 RDP。
+    /// 是否关闭分身声音。已连接且音频重定向开启时优先用本机音频会话
+    /// 立即静音/恢复；静音模式建立的连接恢复声音需要重连 RDP。
     /// </summary>
     public bool AudioMuted { get; set; }
 
@@ -180,7 +181,7 @@ public sealed class SessionSettings
     /// 默认开启：分身在同一个账户下登录，Windows 会把用户和公共启动项在子会话里再跑一遍；
     /// 单实例程序还会通过协议 / IPC 把窗口拉回主桌面，用户看到的就是「主桌面又冒出来一堆」。
     /// 需要隔离时把这一项关掉：连接前临时禁用、断开时按原样恢复（见 <c>StartupSnoozeService</c>）。
-    /// 启动项隔离属于新功能，默认不启用，避免升级后行为悄然变化。
+    /// 启动项隔离默认关闭（即本项保持 true），避免升级后行为悄然变化。
     /// </summary>
     public bool StartupAppsEnabled { get; set; } = true;
 }

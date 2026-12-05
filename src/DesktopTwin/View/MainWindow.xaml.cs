@@ -845,7 +845,7 @@ public partial class MainWindow : FluentWindow
 
         // FluentWindow 默认的 WindowChrome worker 会参与非客户区命中测试，
         // 即使把 ResizeBorderThickness 设 0，边缘仍可能显示缩放光标。
-        // 全屏期间直接移除 WindowChrome，退出时再还原。
+        // 全屏期间换成一个零边框 WindowChrome，退出时再还原。
         _windowChromeBeforeFullscreen = WindowChrome.GetWindowChrome(this);
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {

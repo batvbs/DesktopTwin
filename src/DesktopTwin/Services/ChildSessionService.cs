@@ -1677,7 +1677,7 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 切换分身桌面分辨率。需要重连 RDP 才生效。
+    /// 切换分身桌面分辨率。优先直接切换；失败重试一次，仍失败才重连 RDP。
     /// </summary>
     public bool SetDesktopSize(int width, int height)
     {

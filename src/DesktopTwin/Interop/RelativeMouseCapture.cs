@@ -25,9 +25,6 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     internal bool HasLegacyButtons => _legacyButtons != 0;
     internal void ClearLegacyButtons() => _legacyButtons = 0;
     internal bool Active { get; private set; }
-    internal long RawMoves { get; private set; }
-    internal long ObservedClicks { get; private set; }
-    internal long ObservedKeys { get; private set; }
 
     internal void Observe(nint inputWindow, nint surface)
     {
@@ -71,7 +68,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         }
         ReleaseConfinement();
         _clip = new WindowNativeMethods.NativeRect { Left = x, Top = y, Right = x + 1, Bottom = y + 1 };
-        DiagnosticInput.MoveTo(x, y);
+        CursorInput.MoveTo(x, y);
         if (!RawMouseNative.ClipCursor(ref _clip)) throw new System.ComponentModel.Win32Exception();
         _ownsClip = true;
     }
@@ -183,8 +180,6 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 else _legacyButtons |= bit;
             }
         }
-        if (message.Msg is 0x201 or 0x203) ObservedClicks++;
-        if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105) ObservedKeys++;
         if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105 or 0x201 or 0x203)
             observe(message.Msg, (int)message.WParam, alt);
     }
@@ -203,7 +198,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 var area = (packet.Mouse.Flags & 2) != 0 ? SystemInformation.VirtualScreen : Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
                 var delta = _deltas.Read(packet.Header.Device, packet.Mouse.Flags,
                     packet.Mouse.X, packet.Mouse.Y, area.Width, area.Height);
-                if (delta != (0, 0)) { RawMoves++; send(new InputPacket(InputOperation.Move, delta.X, delta.Y)); }
+                if (delta != (0, 0)) send(new InputPacket(InputOperation.Move, delta.X, delta.Y));
             }
             message.Result = RawMouseNative.DefWindowProc(message.HWnd, (uint)message.Msg, message.WParam, message.LParam);
             return;

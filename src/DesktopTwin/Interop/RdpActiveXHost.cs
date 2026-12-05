@@ -104,9 +104,6 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         BackColor = System.Drawing.Color.Black;
     }
 
-    /// <summary>是否正处于首次连接/重连的建立阶段。</summary>
-    internal bool IsConnectionAttemptInProgress => _connectionAttemptInProgress;
-
     internal int ConnectedState
     {
         get
@@ -580,11 +577,6 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     /// <summary>
-    /// 主动读回 RDP 控件的 DesktopWidth/DesktopHeight。
-    /// 某些服务端接受 UpdateSessionDisplaySettings 后不会及时触发
-    /// OnRemoteDesktopSizeChange，确认定时器需要主动刷新一次。
-    /// </summary>
-    /// <summary>
     /// 只读取当前 RDP 桌面尺寸，不更新缓存、不触发事件。
     /// 用于全屏缩放判断，避免缓存的尺寸过期导致误判 1:1 而出现滚动条。
     /// </summary>
@@ -616,6 +608,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         }
     }
 
+    /// <summary>
+    /// 主动读回 RDP 控件的 DesktopWidth/DesktopHeight。
+    /// 某些服务端接受 UpdateSessionDisplaySettings 后不会及时触发
+    /// OnRemoteDesktopSizeChange，确认定时器需要主动刷新一次。
+    /// </summary>
     internal void RefreshReportedDesktopSize()
     {
         if (ReadReportedDesktopSize() is not { } size || ReportedDesktopSize == size) return;
