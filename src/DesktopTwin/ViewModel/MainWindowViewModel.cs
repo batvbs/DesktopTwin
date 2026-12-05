@@ -97,7 +97,11 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _isAdaptive = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
     private bool _keepAspectRatio = true;
+
+    [ObservableProperty]
+    private bool _isLocalGraphicsAccelerationEnabled = true;
 
     [ObservableProperty]
     private WindowPosition? _normalWindowPosition;
@@ -190,6 +194,7 @@ public partial class MainWindowViewModel : ObservableObject
         _startupAppsEnabled = settings.Current.Session.StartupAppsEnabled;
         _isAdaptive = childSessionService.SmartSizingEnabled;
         _keepAspectRatio = childSessionService.KeepAspectRatio;
+        _isLocalGraphicsAccelerationEnabled = childSessionService.LocalGraphicsAccelerationEnabled;
         _normalWindowPosition = childSessionService.NormalWindowPosition;
         _smallWindowPosition = childSessionService.SmallWindowPosition;
         _sendSystemShortcutsToRemote = childSessionService.SendSystemShortcutsToRemote;
@@ -445,6 +450,12 @@ public partial class MainWindowViewModel : ObservableObject
                 : 16d / 9d;
         }
     }
+
+    /// <summary>
+    /// 自动分辨率下始终铺满窗口，忽略「保持宽高比」；
+    /// 固定分辨率下仍按用户的勾选决定是否留黑边。
+    /// </summary>
+    public bool EffectiveKeepAspectRatio => KeepAspectRatio && !IsAutomaticResolution;
 
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
@@ -2250,6 +2261,7 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsCustomResolutionSelected));
         OnPropertyChanged(nameof(CurrentResolutionText));
         OnPropertyChanged(nameof(DesktopAspectRatio));
+        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
     }
 
     [RelayCommand]
@@ -2283,6 +2295,19 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         KeepAspectRatio = _childSessionService.KeepAspectRatio;
+        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
+    }
+
+    [RelayCommand]
+    private void ToggleLocalGraphicsAcceleration()
+    {
+        if (!Execute(() => _childSessionService.SetLocalGraphicsAcceleration(
+                !IsLocalGraphicsAccelerationEnabled)))
+        {
+            return;
+        }
+
+        IsLocalGraphicsAccelerationEnabled = _childSessionService.LocalGraphicsAccelerationEnabled;
     }
 
     [RelayCommand(CanExecute = nameof(CanToggleSendSystemShortcutsToRemote))]
@@ -2933,6 +2958,13 @@ public partial class MainWindowViewModel : ObservableObject
             InfoBarSeverity.Warning,
             TimeSpan.FromSeconds(10));
 
+    internal void NotifyAutomaticResolutionReconnecting() =>
+        ShowNotification(
+            Locale.Get("Notify.AutomaticResolution.Title"),
+            Locale.Get("Notify.AutomaticResolution.Reconnecting"),
+            InfoBarSeverity.Informational,
+            TimeSpan.FromSeconds(10));
+
     private void ShowNotification(
         string title,
         string message,
@@ -2969,6 +3001,7 @@ public partial class MainWindowViewModel : ObservableObject
         IsTopmost = _childSessionService.TopmostEnabled;
         IsAdaptive = _childSessionService.SmartSizingEnabled;
         KeepAspectRatio = _childSessionService.KeepAspectRatio;
+        IsLocalGraphicsAccelerationEnabled = _childSessionService.LocalGraphicsAccelerationEnabled;
         SendSystemShortcutsToRemote = _childSessionService.SendSystemShortcutsToRemote;
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         IsAudioMuted = _childSessionService.AudioMuted;

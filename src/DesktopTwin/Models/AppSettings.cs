@@ -143,6 +143,12 @@ public sealed class SessionSettings
     public bool RelativeMouseMode { get; set; }
 
     /// <summary>
+    /// 本机画面加速：连接时请求 RDP 共享帧缓冲与硬件解码。
+    /// 默认开启；切换需要重连。属性不被服务端接受时会自动回退。
+    /// </summary>
+    public bool LocalGraphicsAcceleration { get; set; } = true;
+
+    /// <summary>
     /// 窗口是否置顶。
     /// </summary>
     public bool Topmost { get; set; }

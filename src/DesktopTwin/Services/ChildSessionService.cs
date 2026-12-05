@@ -345,6 +345,38 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>游戏鼠标/相对输入是否启用。</summary>
     public bool RelativeMouseModeEnabled => _settings.Current.Session.RelativeMouseMode;
 
+    /// <summary>本机画面加速是否启用；切换需重连 RDP。</summary>
+    public bool LocalGraphicsAccelerationEnabled => _settings.Current.Session.LocalGraphicsAcceleration;
+
+    /// <summary>切换本机画面加速。返回是否已发起重连。</summary>
+    public bool SetLocalGraphicsAcceleration(bool enabled)
+    {
+        ThrowIfDisposed();
+        if (LocalGraphicsAccelerationEnabled == enabled)
+        {
+            return false;
+        }
+
+        _settings.Current.Session.LocalGraphicsAcceleration = enabled;
+        _settings.SaveSoon();
+        var window = EnsureDesktopWindow();
+        window.RdpHost.SetLocalGraphicsEnabled(enabled);
+        if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
+        {
+            RefreshState(Locale.Get(enabled
+                ? "Svc.Status.LocalGraphicsNextConnect"
+                : "Svc.Status.LocalGraphicsOffNextConnect"));
+            return false;
+        }
+
+        return ReconnectForRdpSettingChange(
+            window,
+            RdpSettingChange.LocalGraphics,
+            Locale.Get(enabled
+                ? "Svc.Status.LocalGraphicsOn"
+                : "Svc.Status.LocalGraphicsOff"));
+    }
+
     /// <summary>切换游戏鼠标；控制器会立即响应，不需要重连。</summary>
     public void SetRelativeMouseMode(bool enabled)
     {
@@ -478,11 +510,33 @@ public sealed class ChildSessionService : IDisposable
     {
         ThrowIfDisposed();
         _settings.Current.Session.AutomaticDesktopSize = true;
-        _settings.Current.Session.SmartSizing = true;
         _settings.SaveSoon();
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
         _desktopWindow?.RequestAutomaticDesktopSize();
         RefreshState(Locale.Get("Svc.Status.AutomaticResolution"));
+    }
+
+    /// <summary>
+    /// 自动分辨率兜底：按当前窗口视口重连 RDP，强制远端接受新的桌面尺寸。
+    /// </summary>
+    public bool ReconnectForAutomaticResolution()
+    {
+        ThrowIfDisposed();
+        if (!_settings.Current.Session.AutomaticDesktopSize)
+        {
+            return false;
+        }
+
+        var window = EnsureDesktopWindow();
+        if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
+        {
+            return false;
+        }
+
+        return ReconnectForRdpSettingChange(
+            window,
+            RdpSettingChange.Resolution,
+            Locale.Get("Svc.Status.AutomaticResolutionReconnecting"));
     }
 
     /// <summary>
@@ -2984,6 +3038,7 @@ public sealed class ChildSessionService : IDisposable
     {
         window.RdpHost.SetCredentialProvider(ProvideAutoLoginCredential);
         window.RdpHost.SetSmartSizing(_settings.Current.Session.SmartSizing);
+        window.RdpHost.SetLocalGraphicsEnabled(_settings.Current.Session.LocalGraphicsAcceleration);
         window.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
         window.RdpHost.SetAudioMuted(AudioMuted);
         window.RdpHost.SetInputBlocked(WatchModeEnabled);
@@ -4131,6 +4186,9 @@ public sealed class ChildSessionService : IDisposable
             return false;
         }
 
+        // 新一次设置切换作废上一轮还在等待/延时中的重试，避免两次重连叠加；
+        // 新的重连会带上当前所有待应用设置。
+        _settingsReconnectGeneration++;
         var previousSettingChanges = _pendingRdpSettingChanges;
         _pendingRdpSettingChanges |= settingChange;
         _rdpSettingsReconnectRetriesRemaining = RdpSettingsReconnectRetryCount;
@@ -4159,6 +4217,7 @@ public sealed class ChildSessionService : IDisposable
         None = 0,
         SystemShortcuts = 1,
         Audio = 2,
-        Resolution = 4
+        Resolution = 4,
+        LocalGraphics = 8
     }
 }

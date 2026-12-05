@@ -233,13 +233,20 @@
                                                  Header="{loc:Loc Menu.KeepAspectRatio}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding KeepAspectRatio, Mode=OneWay}" />
+                                    <Separator />
+                                    <ui:MenuItem Command="{Binding ToggleLocalGraphicsAccelerationCommand}"
+                                                 Header="{loc:Loc Menu.LocalGraphicsAcceleration}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsLocalGraphicsAccelerationEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.LocalGraphicsAcceleration.ToolTip}" />
+                                </ui:MenuItem>
+                                <ui:MenuItem Header="{loc:Loc Menu.Shortcuts}">
                                     <ui:MenuItem Command="{Binding ToggleRelativeMouseModeCommand}"
                                                  Header="{loc:Loc Menu.RelativeMouseMode}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding IsRelativeMouseModeEnabled, Mode=OneWay}"
                                                  ToolTip="{loc:Loc Menu.RelativeMouseMode.ToolTip}" />
-                                </ui:MenuItem>
-                                <ui:MenuItem Header="{loc:Loc Menu.Shortcuts}">
+                                    <Separator />
                                     <ui:MenuItem Command="{Binding ToggleSendSystemShortcutsToRemoteCommand}"
                                                  Header="{loc:Loc Menu.SendSystemShortcuts}"
                                                  IsCheckable="True"
@@ -422,7 +429,7 @@
 
             <view:DesktopViewport x:Name="RdpViewport"
                                   AspectRatio="{Binding DesktopAspectRatio}"
-                                  KeepAspectRatio="{Binding KeepAspectRatio}"
+                                  KeepAspectRatio="{Binding EffectiveKeepAspectRatio}"
                                   Visibility="{Binding IsConnectionPromptVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                 <view:DesktopViewport.Style>
                     <Style TargetType="{x:Type view:DesktopViewport}">

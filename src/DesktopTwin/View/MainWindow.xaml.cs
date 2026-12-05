@@ -76,7 +76,8 @@ public partial class MainWindow : FluentWindow
     private DispatcherTimer? _cursorWatchTimer;
     private readonly DispatcherTimer _displayResizeTimer;
     private readonly DispatcherTimer _displayConfirmationTimer;
-    private DrawingSize? _pendingDisplaySize;
+    private RdpDisplaySettings? _pendingDisplaySettings;
+    private int _displayRetryCount;
     private bool _displayResizeFailureNotified;
 
     /// <summary>
@@ -154,7 +155,8 @@ public partial class MainWindow : FluentWindow
         RdpHost.LoginCompleted += OnDisplayLoginCompleted;
         // 旧控件的确认计时器对新控件没有意义，登录后重新开始。
         _displayConfirmationTimer.Stop();
-        _pendingDisplaySize = null;
+        _pendingDisplaySettings = null;
+        _displayRetryCount = 0;
         // 相对输入控制器也订阅了旧实例的登录事件，必须一起迁移，
         // 否则新实例登录后无法清除失败状态/重新拉起接收端。
         RelativeInput.RebindRdpHost(old);
@@ -276,10 +278,11 @@ public partial class MainWindow : FluentWindow
         _displayResizeTimer.Stop();
         // 新目标已经明确不同，旧目标的兜底确认立即作废；
         // 目标未变时保留原确认窗口。
-        if (_pendingDisplaySize is { } pending && pending != settings.DesktopSize)
+        if (_pendingDisplaySettings is { } pending && pending.DesktopSize != settings.DesktopSize)
         {
             _displayConfirmationTimer.Stop();
-            _pendingDisplaySize = null;
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
         }
         if (_settings.Current.Session.AutomaticDesktopSize
             && IsVisible
@@ -299,43 +302,99 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        // 全屏下由 UpdateFullscreenScaling 决定 1:1 还是等比缩放，
-        // 这里再打开 SmartSizing 会把刚设置的 1:1 覆盖掉。
-        if (!_isFullscreen) RdpHost.SetSmartSizing(true);
         var settings = GetWindowDisplaySettings();
         if (!RdpHost.UpdateDesktopDisplay(settings))
         {
-            NotifyDisplayResizeFailure();
+            // 第一次被拒也进入确认流程：确认超时后会再试一次，仍失败才重连。
+            _displayConfirmationTimer.Stop();
+            _pendingDisplaySettings = settings;
+            _displayRetryCount = 0;
+            if (RdpHost.ConnectedState == 1)
+            {
+                _displayConfirmationTimer.Start();
+            }
             return;
         }
 
         // 新请求已受理，旧请求的兜底确认必须作废：例如先请求 1600×900，
         // 确认前又缩回主机已报告的 1920×1080，旧定时器不能误报失败。
         _displayConfirmationTimer.Stop();
-        _pendingDisplaySize = null;
+        _pendingDisplaySettings = null;
+        _displayRetryCount = 0;
 
-        if (RdpHost.ConnectedState != 1 || RdpHost.ReportedDesktopSize == settings.DesktopSize)
+        if (RdpHost.ConnectedState != 1 || SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize))
         {
+            if (_isFullscreen) ReapplyFullscreenScaling();
             return;
         }
 
-        _pendingDisplaySize = settings.DesktopSize;
+        _pendingDisplaySettings = settings;
         _displayConfirmationTimer.Start();
     }
 
     private void OnDisplayConfirmationTick(object? sender, EventArgs e)
     {
         _displayConfirmationTimer.Stop();
-        if (_settings.Current.Session.AutomaticDesktopSize
-            && RdpHost.ConnectedState == 1
-            && _pendingDisplaySize is { } size
-            && RdpHost.ReportedDesktopSize != size)
+        if (!_settings.Current.Session.AutomaticDesktopSize
+            || RdpHost.ConnectedState != 1
+            || _pendingDisplaySettings is not { } pending)
+        {
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            return;
+        }
+
+        // 有的服务端不会及时触发尺寸回调，确认前主动读回一次。
+        RdpHost.RefreshReportedDesktopSize();
+        if (SizeMatches(RdpHost.ReportedDesktopSize, pending.DesktopSize))
+        {
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            if (_isFullscreen) ReapplyFullscreenScaling();
+            return;
+        }
+
+        if (_displayRetryCount == 0)
+        {
+            // 第一次失败：按当前视口再请求一次，不打扰用户。
+            _displayRetryCount = 1;
+            var retry = GetWindowDisplaySettings();
+            if (RdpHost.UpdateDesktopDisplay(retry))
+            {
+                _pendingDisplaySettings = retry;
+                _displayConfirmationTimer.Start();
+                return;
+            }
+        }
+
+        // 重试仍失败：重连 RDP，用连接的初始桌面尺寸强制切换。
+        TryReconnectForAutomaticResolution();
+    }
+
+    private void TryReconnectForAutomaticResolution()
+    {
+        _pendingDisplaySettings = null;
+        _displayRetryCount = 0;
+        if (!_settings.Current.Session.AutomaticDesktopSize)
+        {
+            return;
+        }
+
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.NotifyAutomaticResolutionReconnecting();
+        }
+
+        if (!_childSessionService.ReconnectForAutomaticResolution())
         {
             NotifyDisplayResizeFailure();
         }
-
-        _pendingDisplaySize = null;
     }
+
+    private static bool SizeMatches(DrawingSize? reported, DrawingSize requested) =>
+        reported is { } size
+        && Math.Abs(size.Width - requested.Width) <= 2
+        && Math.Abs(size.Height - requested.Height) <= 2;
 
     private void NotifyDisplayResizeFailure()
     {
@@ -862,6 +921,16 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        // 规则 1.5：自动分辨率下，窗口尺寸还没追上时先临时铺满。
+        // 否则会退回 1:1 并出现右侧/底部滚动条；这只是运行时缩放，
+        // 不改用户「自适应缩放」设置。
+        if (session.AutomaticDesktopSize)
+        {
+            _childSessionService.SetSmartSizing(true, persist: false);
+            RdpFormsHost.Margin = new Thickness(0);
+            return;
+        }
+
         var dpi = VisualTreeHelper.GetDpi(this);
         var areaWidth = monitorWidth / dpi.DpiScaleX;
         var areaHeight = monitorHeight / dpi.DpiScaleY;
@@ -902,7 +971,8 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     private void ApplyFullscreenLetterbox(double areaWidth, double areaHeight, double targetRatio)
     {
-        if (!_settings.Current.Session.KeepAspectRatio
+        if (_settings.Current.Session.AutomaticDesktopSize
+            || !_settings.Current.Session.KeepAspectRatio
             || areaWidth <= 0
             || areaHeight <= 0
             || !double.IsFinite(targetRatio)

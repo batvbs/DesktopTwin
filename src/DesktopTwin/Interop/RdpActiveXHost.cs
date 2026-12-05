@@ -63,6 +63,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     private bool _smartSizingEnabled = true;
     private readonly RdpSmartSizingController _smartSizing;
     private bool _displayReady;
+    private bool _localGraphicsEnabled = true;
     private readonly RdpDisplayRequestController _displayRequests;
     internal DrawingSize? ReportedDesktopSize { get; private set; }
     [System.ComponentModel.DesignerSerializationVisibility(
@@ -94,6 +95,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _displayRequests = new RdpDisplayRequestController(ApplyDesktopDisplay, TimeProvider.System);
         Dock = DockStyle.Fill;
     }
+
+    /// <summary>是否正处于首次连接/重连的建立阶段。</summary>
+    internal bool IsConnectionAttemptInProgress => _connectionAttemptInProgress;
 
     internal int ConnectedState
     {
@@ -364,13 +368,20 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             TrySetExtendedProperty(extendedSettings, "EnableZoom", true);
             TrySetExtendedProperty(extendedSettings, nameof(DesktopScaleFactor), DesktopScaleFactor);
             TrySetExtendedProperty(extendedSettings, "DeviceScaleFactor", (uint)100);
-            var accepted = RdpLocalGraphicsOptions.Apply((name, enabled) =>
+            if (_localGraphicsEnabled)
             {
-                object value = enabled;
-                extendedSettings.set_Property(name, ref value);
-            });
-            AppLog.Info($"本机画面加速：共享帧缓冲属性接受={accepted.FrameBuffer}，"
-                + $"硬件解码属性接受={accepted.HardwareDecoding}。属性接受不代表运行时已经启用。");
+                var accepted = RdpLocalGraphicsOptions.Apply((name, enabled) =>
+                {
+                    object value = enabled;
+                    extendedSettings.set_Property(name, ref value);
+                });
+                AppLog.Info($"本机画面加速：共享帧缓冲属性接受={accepted.FrameBuffer}，"
+                    + $"硬件解码属性接受={accepted.HardwareDecoding}。属性接受不代表运行时已经启用。");
+            }
+            else
+            {
+                AppLog.Info("本机画面加速已关闭，不请求共享帧缓冲/硬件解码属性。");
+            }
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
 
@@ -456,6 +467,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// <summary>控件当前实际生效的自适应缩放状态（可能被临时覆盖，未写回设置）。</summary>
     internal bool IsSmartSizingActive => _smartSizingEnabled;
 
+    /// <summary>连接时是否请求本机画面加速属性；切换需重连。</summary>
+    internal void SetLocalGraphicsEnabled(bool enabled) => _localGraphicsEnabled = enabled;
+
     internal void SetSmartSizing(bool enabled)
     {
         _smartSizingEnabled = enabled;
@@ -506,6 +520,38 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             AppLog.Warn("RDP 未接受窗口分辨率更新，保留当前桌面与等比显示，不自动重连。", error);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 主动读回 RDP 控件的 DesktopWidth/DesktopHeight。
+    /// 某些服务端接受 UpdateSessionDisplaySettings 后不会及时触发
+    /// OnRemoteDesktopSizeChange，确认定时器需要主动刷新一次。
+    /// </summary>
+    internal void RefreshReportedDesktopSize()
+    {
+        if (!_displayReady || !IsHandleCreated || ConnectedState != 1) return;
+        try
+        {
+            var client = GetRequiredOcx();
+            var width = Convert.ToInt32(
+                GetComProperty(client, "DesktopWidth"),
+                CultureInfo.InvariantCulture);
+            var height = Convert.ToInt32(
+                GetComProperty(client, "DesktopHeight"),
+                CultureInfo.InvariantCulture);
+            if (width <= 0 || height <= 0) return;
+            var size = new DrawingSize(width, height);
+            if (ReportedDesktopSize == size) return;
+            ReportedDesktopSize = size;
+            AppLog.Info($"RDP 尺寸读回确认 {width}×{height}。");
+            DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+            _smartSizing.ScheduleRefresh();
+        }
+        catch (Exception error) when (error is COMException
+                                          or TargetInvocationException { InnerException: COMException })
+        {
+            AppLog.Warn("读回远端桌面尺寸失败。", error);
         }
     }
 
@@ -1157,6 +1203,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
     internal void ReconnectToChildSession(DrawingSize desktopSize)
     {
+        // 连接还在建立时断开容易把刚登录的会话直接注销；先记下目标尺寸，
+        // 登录完成并稳定一小段时间后再重连。
+        if (_connectionAttemptInProgress)
+        {
+            _pendingReconnectDesktopSize = desktopSize;
+            return;
+        }
+
         if (_disconnectRequested || _pendingReconnectDesktopSize.HasValue)
         {
             _pendingReconnectDesktopSize = desktopSize;
@@ -1410,6 +1464,27 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _lastConnectionDiagnostic = null;
         LoginCompleted?.Invoke(this, EventArgs.Empty);
         _smartSizing.ScheduleRefresh();
+
+        // 连接建立期间收到的分辨率切换请求：等登录稳定后再按新尺寸重连，
+        // 避免在连接过程中断开导致会话被异常注销。
+        if (_pendingReconnectDesktopSize is { } deferred
+            && (ReportedDesktopSize is not { } reported
+                || Math.Abs(deferred.Width - reported.Width) > 2
+                || Math.Abs(deferred.Height - reported.Height) > 2))
+        {
+            _pendingReconnectDesktopSize = null;
+            ReconnectAfterLoginAsync(deferred);
+        }
+    }
+
+    private async void ReconnectAfterLoginAsync(DrawingSize desktopSize)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(true); }
+        catch (Exception) { return; }
+
+        if (IsDisposed || Disposing || _connectionAttemptInProgress) return;
+        try { BeginInvoke(new Action(() => ReconnectToChildSession(desktopSize))); }
+        catch (InvalidOperationException) { }
     }
 
     private void OnDisconnected(int disconnectReason)
