@@ -195,7 +195,13 @@
                                     <ui:MenuItem Command="{Binding UseAutomaticResolutionCommand}"
                                                  Header="{loc:Loc Menu.Resolution.Automatic}"
                                                  IsCheckable="True"
-                                                 IsChecked="{Binding IsAutomaticResolution, Mode=OneWay}" />
+                                                 IsChecked="{Binding IsAutomaticWindowResolution, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.Resolution.Automatic.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding UseAutomaticFullscreenResolutionCommand}"
+                                                 Header="{loc:Loc Menu.Resolution.AutomaticFullscreen}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsAutomaticFullscreenResolution, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.Resolution.AutomaticFullscreen.ToolTip}" />
                                     <Separator />
                                     <ui:MenuItem Command="{Binding SelectResolutionCommand}"
                                                  CommandParameter="1920x1080"

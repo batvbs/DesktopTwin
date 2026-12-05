@@ -63,7 +63,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     private bool _smartSizingEnabled = true;
     private readonly RdpSmartSizingController _smartSizing;
     private bool _displayReady;
-    private bool _localGraphicsEnabled = true;
+    private bool _localGraphicsEnabled;
     private readonly RdpDisplayRequestController _displayRequests;
     internal DrawingSize? ReportedDesktopSize { get; private set; }
     [System.ComponentModel.DesignerSerializationVisibility(
@@ -94,6 +94,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             RefreshSmartSizing);
         _displayRequests = new RdpDisplayRequestController(ApplyDesktopDisplay, TimeProvider.System);
         Dock = DockStyle.Fill;
+        BackColor = System.Drawing.Color.Black;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // AxHost 默认背景是系统灰色；未覆盖满时会在黑底窗口里露出灰条。
+        BackColor = System.Drawing.Color.Black;
     }
 
     /// <summary>是否正处于首次连接/重连的建立阶段。</summary>
@@ -113,6 +121,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 CultureInfo.InvariantCulture);
         }
     }
+
+    /// <summary>
+    /// 当前这条 RDP 连接建立时是否关闭了音频重定向（静音启动/静音重连）。
+    /// 关闭时服务器不会发送音频，恢复声音只能重新连接；开启时可用 WASAPI
+    /// 在本机音频会话上静音/恢复，无需重连。
+    /// 每次 ConnectToChildSession 都会按本次实际写入/读回的模式重新设置。
+    /// </summary>
+    internal bool AudioRedirectionDisabledForCurrentConnection { get; private set; }
 
     /// <summary>
     /// 设置自动登录凭据的来源。每次发起连接时都会调用一次，取不到就退回交互式输入。
@@ -226,6 +242,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _displayReady = false;
         ReportedDesktopSize = null;
         _displayRequests.Reset();
+        AudioRedirectionDisabledForCurrentConnection = _audioMuted;
 
         ChildSessionNativeMethods.ClearRdpInputWindowCache(Handle);
         var client = GetRequiredOcx();
@@ -292,10 +309,49 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             AppLog.Warn("KeyboardHookMode 设置或读回失败，继续连接。", exception);
         }
         RunComStep(Locale.Get("Rdp.Step.AudioRedirection"), () =>
-            SetComProperty(
-                securedSettings,
-                "AudioRedirectionMode",
-                _audioMuted ? DisableRemoteAudio : RedirectAudioToClient));
+        {
+            var expectedAudioMode = _audioMuted ? DisableRemoteAudio : RedirectAudioToClient;
+            SetComProperty(securedSettings, "AudioRedirectionMode", expectedAudioMode);
+            var securedActual = GetComProperty(securedSettings, "AudioRedirectionMode");
+
+            // 不同版本的 ActiveX 可能只认 AdvancedSettings 上的一份副本；
+            // 两份都写，并记录读回值，便于确认重连后音频模式是否真的生效。
+            object? advancedActual = null;
+            try
+            {
+                var advancedSettings = GetComProperty(client, "AdvancedSettings5")
+                    ?? GetComProperty(client, "AdvancedSettings");
+                if (advancedSettings is not null)
+                {
+                    SetComProperty(advancedSettings, "AudioRedirectionMode", expectedAudioMode);
+                    advancedActual = GetComProperty(advancedSettings, "AudioRedirectionMode");
+                }
+            }
+            catch (Exception error) when (error is COMException
+                                              or TargetInvocationException { InnerException: COMException }
+                                              or InvalidCastException)
+            {
+                AppLog.Warn("写入 AdvancedSettings.AudioRedirectionMode 失败。", error);
+            }
+
+            AppLog.Info(
+                $"音频重定向模式：期望 {expectedAudioMode}，"
+                + $"SecuredSettings2 读回 {securedActual ?? "(空)"}，"
+                + $"AdvancedSettings 读回 {advancedActual ?? "(空)"}。");
+
+            // 以读回值判断本次连接究竟有没有音频流；读不到时退回本次请求值。
+            // 每次连接（包括重连）都会重新计算，避免沿用上一条连接的状态。
+            var securedDisabled = TryReadAudioRedirectionDisabled(securedActual);
+            var advancedDisabled = TryReadAudioRedirectionDisabled(advancedActual);
+            var disabled = securedDisabled == true || advancedDisabled == true;
+            if (securedDisabled is null && advancedDisabled is null)
+            {
+                disabled = _audioMuted;
+            }
+
+            AudioRedirectionDisabledForCurrentConnection = disabled;
+            AppLog.Info($"本次连接音频重定向：{(disabled ? "关闭（静音）" : "开启")}。");
+        });
         RunComStep(Locale.Get("Rdp.Step.ShellGate"), () =>
         {
             // 正常路径在连接前已清空 StartProgram/WorkDir，让标准 Explorer 成为
@@ -375,12 +431,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                     object value = enabled;
                     extendedSettings.set_Property(name, ref value);
                 });
-                AppLog.Info($"本机画面加速：共享帧缓冲属性接受={accepted.FrameBuffer}，"
+                AppLog.Info($"硬件加速：共享帧缓冲属性接受={accepted.FrameBuffer}，"
                     + $"硬件解码属性接受={accepted.HardwareDecoding}。属性接受不代表运行时已经启用。");
             }
             else
             {
-                AppLog.Info("本机画面加速已关闭，不请求共享帧缓冲/硬件解码属性。");
+                AppLog.Info("硬件加速已关闭，不请求共享帧缓冲/硬件解码属性。");
             }
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
@@ -528,9 +584,17 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// 某些服务端接受 UpdateSessionDisplaySettings 后不会及时触发
     /// OnRemoteDesktopSizeChange，确认定时器需要主动刷新一次。
     /// </summary>
-    internal void RefreshReportedDesktopSize()
+    /// <summary>
+    /// 只读取当前 RDP 桌面尺寸，不更新缓存、不触发事件。
+    /// 用于全屏缩放判断，避免缓存的尺寸过期导致误判 1:1 而出现滚动条。
+    /// </summary>
+    internal DrawingSize? ReadReportedDesktopSize()
     {
-        if (!_displayReady || !IsHandleCreated || ConnectedState != 1) return;
+        if (!_displayReady || !IsHandleCreated || ConnectedState != 1)
+        {
+            return ReportedDesktopSize;
+        }
+
         try
         {
             var client = GetRequiredOcx();
@@ -540,19 +604,25 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             var height = Convert.ToInt32(
                 GetComProperty(client, "DesktopHeight"),
                 CultureInfo.InvariantCulture);
-            if (width <= 0 || height <= 0) return;
-            var size = new DrawingSize(width, height);
-            if (ReportedDesktopSize == size) return;
-            ReportedDesktopSize = size;
-            AppLog.Info($"RDP 尺寸读回确认 {width}×{height}。");
-            DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
-            _smartSizing.ScheduleRefresh();
+            return width > 0 && height > 0
+                ? new DrawingSize(width, height)
+                : ReportedDesktopSize;
         }
         catch (Exception error) when (error is COMException
                                           or TargetInvocationException { InnerException: COMException })
         {
             AppLog.Warn("读回远端桌面尺寸失败。", error);
+            return ReportedDesktopSize;
         }
+    }
+
+    internal void RefreshReportedDesktopSize()
+    {
+        if (ReadReportedDesktopSize() is not { } size || ReportedDesktopSize == size) return;
+        ReportedDesktopSize = size;
+        AppLog.Info($"RDP 尺寸读回确认 {size.Width}×{size.Height}。");
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+        _smartSizing.ScheduleRefresh();
     }
 
     private void ApplyDesktopDisplay(RdpDisplaySettings settings) =>
@@ -859,6 +929,32 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     {
         _audioMuted = muted;
     }
+
+    private static bool? TryReadAudioRedirectionDisabled(object? value)
+    {
+        if (value is null or DBNull)
+        {
+            return null;
+        }
+
+        try
+        {
+            return Convert.ToInt32(value, CultureInfo.InvariantCulture) switch
+            {
+                RedirectAudioToClient => false,
+                DisableRemoteAudio => true,
+                _ => null
+            };
+        }
+        catch (Exception error) when (error is FormatException
+                                          or InvalidCastException
+                                          or OverflowException)
+        {
+            return null;
+        }
+    }
+
+
 
     internal bool AbsoluteMouseModeResetAccepted { get; private set; }
 

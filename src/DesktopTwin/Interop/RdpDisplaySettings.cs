@@ -9,15 +9,35 @@ internal readonly record struct RdpDisplaySettings(Size DesktopSize, uint ScaleF
     internal static RdpDisplaySettings FromViewport(double width, double height, double dpiScale)
     {
         if (!double.IsFinite(dpiScale) || dpiScale <= 0) dpiScale = 1;
-        var pixelWidth = EvenWithinBounds(
-            (int)Math.Clamp(Math.Round(width * dpiScale),
-                SessionSettings.MinDesktopWidth, SessionSettings.MaxDesktopWidth),
+        return FromPixels(
+            Pixels(Math.Max(0, width) * dpiScale),
+            Pixels(Math.Max(0, height) * dpiScale),
+            dpiScale);
+    }
+
+    /// <summary>
+    /// 直接用 RDP 控件的客户区像素计算远端桌面尺寸。
+    /// 像素尺寸只能向下取整，绝不能比控件客户区大 1px，否则 1:1 显示会出滚动条。
+    /// </summary>
+    internal static RdpDisplaySettings FromClientPixels(int pixelWidth, int pixelHeight, double dpiScale)
+    {
+        if (!double.IsFinite(dpiScale) || dpiScale <= 0) dpiScale = 1;
+        return FromPixels(pixelWidth, pixelHeight, dpiScale);
+    }
+
+    private static RdpDisplaySettings FromPixels(int pixelWidth, int pixelHeight, double dpiScale)
+    {
+        var width = EvenWithinBounds(
+            Math.Clamp(pixelWidth, SessionSettings.MinDesktopWidth, SessionSettings.MaxDesktopWidth),
             SessionSettings.MinDesktopWidth,
             SessionSettings.MaxDesktopWidth);
-        var pixelHeight = (int)Math.Clamp(Math.Round(height * dpiScale),
+        var height = Math.Clamp(pixelHeight,
             SessionSettings.MinDesktopHeight, SessionSettings.MaxDesktopHeight);
-        return new(new Size(pixelWidth, pixelHeight), (uint)Math.Clamp(Math.Round(dpiScale * 100), 100, 500));
+        return new(new Size(width, height), (uint)Math.Clamp(Math.Round(dpiScale * 100), 100, 500));
     }
+
+    private static int Pixels(double value) =>
+        (int)Math.Clamp(Math.Floor(double.IsFinite(value) ? value : 0), 0, int.MaxValue);
 
     // MS-RDPEDISP 的 DISPLAYCONTROL_MONITOR_LAYOUT.Width 必须是偶数。
     // 先向下取偶；只有下限本身是奇数且已经贴住下限时才向上取偶。

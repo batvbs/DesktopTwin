@@ -38,6 +38,32 @@ public sealed class DesktopViewport : Decorator
         set => SetValue(KeepAspectRatioProperty, value);
     }
 
+    /// <summary>
+    /// 内容最大宽度（DIP）。用于 1:1 显示时把 RDP 控件限制在桌面原生尺寸，
+    /// 避免控件比桌面大而露出 ActiveX 的灰色空白区。
+    /// </summary>
+    public static readonly DependencyProperty MaxContentWidthProperty = DependencyProperty.Register(
+        nameof(MaxContentWidth), typeof(double), typeof(DesktopViewport),
+        new FrameworkPropertyMetadata(double.PositiveInfinity,
+            FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange));
+
+    public static readonly DependencyProperty MaxContentHeightProperty = DependencyProperty.Register(
+        nameof(MaxContentHeight), typeof(double), typeof(DesktopViewport),
+        new FrameworkPropertyMetadata(double.PositiveInfinity,
+            FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange));
+
+    public double MaxContentWidth
+    {
+        get => (double)GetValue(MaxContentWidthProperty);
+        set => SetValue(MaxContentWidthProperty, value);
+    }
+
+    public double MaxContentHeight
+    {
+        get => (double)GetValue(MaxContentHeightProperty);
+        set => SetValue(MaxContentHeightProperty, value);
+    }
+
     protected override Size MeasureOverride(Size constraint)
     {
         Child?.Measure(FitSize(constraint));
@@ -55,19 +81,35 @@ public sealed class DesktopViewport : Decorator
 
     private Size FitSize(Size available)
     {
+        Size fitted;
         if (!KeepAspectRatio)
         {
-            return available;
+            fitted = available;
         }
-
-        if (double.IsPositiveInfinity(available.Width))
+        else if (double.IsPositiveInfinity(available.Width))
         {
-            return double.IsPositiveInfinity(available.Height)
+            fitted = double.IsPositiveInfinity(available.Height)
                 ? available
                 : new Size(available.Height * AspectRatio, available.Height);
         }
+        else
+        {
+            var width = Math.Min(available.Width, available.Height * AspectRatio);
+            fitted = new Size(width, width / AspectRatio);
+        }
 
-        var width = Math.Min(available.Width, available.Height * AspectRatio);
-        return new Size(width, width / AspectRatio);
+        // 1:1 显示时限制在桌面原生尺寸；窗口更大就居中留黑边，
+        // 不再把控件放大到露出 ActiveX 灰色空白区。
+        if (double.IsFinite(MaxContentWidth) && MaxContentWidth > 0)
+        {
+            fitted.Width = Math.Min(fitted.Width, MaxContentWidth);
+        }
+
+        if (double.IsFinite(MaxContentHeight) && MaxContentHeight > 0)
+        {
+            fitted.Height = Math.Min(fitted.Height, MaxContentHeight);
+        }
+
+        return fitted;
     }
 }

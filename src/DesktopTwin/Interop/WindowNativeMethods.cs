@@ -37,6 +37,70 @@ internal static class WindowNativeMethods
     /// </summary>
     internal const uint SwpNoActivate = 0x0010;
 
+    /// <summary>窗口位置变化后重新计算非客户区。</summary>
+    internal const uint SwpFrameChanged = 0x0020;
+
+    /// <summary>GWL_STYLE。</summary>
+    internal const int GwlStyle = -16;
+
+    internal const int WsCaption = 0x00C00000;
+    internal const int WsThickFrame = 0x00040000;
+    internal const int WsBorder = 0x00800000;
+
+    /// <summary>DWMWA_BORDER_COLOR。</summary>
+    internal const int DwmwaBorderColor = 34;
+
+    /// <summary>DWMWA_VISIBLE_FRAME_BORDER_THICKNESS。</summary>
+    internal const int DwmwaVisibleFrameBorderThickness = 37;
+
+    /// <summary>DWMWA_COLOR_NONE：不绘制 DWM 边框。</summary>
+    internal const uint DwmColorNone = 0xFFFFFFFE;
+
+    /// <summary>DWMWA_COLOR_DEFAULT：恢复 DWM 默认边框。</summary>
+    internal const uint DwmColorDefault = 0xFFFFFFFF;
+
+    /// <summary>读取窗口原生样式。</summary>
+    internal static int GetWindowStyle(IntPtr window) => GetWindowLong32(window, GwlStyle);
+
+    /// <summary>写入窗口原生样式。</summary>
+    internal static void SetWindowStyle(IntPtr window, int style) =>
+        _ = SetWindowLong32(window, GwlStyle, style);
+
+    /// <summary>样式修改后刷新非客户区。</summary>
+    internal static bool ApplyWindowFrame(IntPtr window) =>
+        SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0,
+            SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+
+    /// <summary>把当前系统光标强制设为标准箭头。</summary>
+    internal static void SetArrowCursor()
+    {
+        var cursor = LoadCursor(IntPtr.Zero, 32512); // IDC_ARROW
+        if (cursor != IntPtr.Zero)
+        {
+            _ = SetCursor(cursor);
+        }
+    }
+
+    /// <summary>设置 DWM 窗口边框颜色；旧系统不支持时返回 false。</summary>
+    internal static bool SetDwmBorderColor(IntPtr window, uint color) =>
+        DwmSetWindowAttribute(window, DwmwaBorderColor, ref color, sizeof(uint)) == 0;
+
+    /// <summary>读取 DWM 可见边框厚度；旧系统不支持时返回 false。</summary>
+    internal static bool TryGetDwmFrameBorderThickness(IntPtr window, out uint thickness) =>
+        DwmGetWindowAttribute(
+            window,
+            DwmwaVisibleFrameBorderThickness,
+            out thickness,
+            sizeof(uint)) == 0;
+
+    /// <summary>设置 DWM 可见边框厚度；旧系统不支持时返回 false。</summary>
+    internal static bool SetDwmFrameBorderThickness(IntPtr window, uint thickness) =>
+        DwmSetWindowAttribute(
+            window,
+            DwmwaVisibleFrameBorderThickness,
+            ref thickness,
+            sizeof(uint)) == 0;
+
     /// <summary>
     /// 设置窗口位置时不改变所有者窗口的 Z 序。
     /// </summary>
@@ -277,6 +341,32 @@ internal static class WindowNativeMethods
         int width,
         int height,
         uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "LoadCursorW")]
+    private static extern IntPtr LoadCursor(IntPtr instance, int cursor);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr cursor);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong32(IntPtr window, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLong32(IntPtr window, int index, int value);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(
+        IntPtr window,
+        int attribute,
+        ref uint value,
+        int size);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(
+        IntPtr window,
+        int attribute,
+        out uint value,
+        int size);
 
     // 注意 EntryPoint：C# 方法名带了 Core 后缀避免与上面的包装方法重名，
     // 但原生入口没有这个后缀，必须显式指回 user32.dll 里的真实名字。

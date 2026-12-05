@@ -148,6 +148,7 @@ public sealed class ChildSessionService : IDisposable
     private int _settingsReconnectGeneration;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
+    private int _fixedDesktopSizeGeneration;
     private bool _watchModeVerified;
     private bool _statusTickInProgress;
     private bool _disposed;
@@ -492,11 +493,34 @@ public sealed class ChildSessionService : IDisposable
     /// 分身桌面的逻辑分辨率。
     /// </summary>
     public DrawingSize DesktopSize => _settings.Current.Session.AutomaticDesktopSize
-        && _desktopWindow?.AvailableDesktopSize is { } available
-        ? available
+        ? GetAutomaticDesktopSize()
         : new DrawingSize(
             _settings.Current.Session.DesktopWidth,
             _settings.Current.Session.DesktopHeight);
+
+    private DrawingSize GetAutomaticDesktopSize()
+    {
+        var session = _settings.Current.Session;
+        if (!session.UsesMainDesktopAutomaticSize)
+        {
+            return _desktopWindow?.AvailableDesktopSize
+                ?? new DrawingSize(session.DesktopWidth, session.DesktopHeight);
+        }
+
+        if (_desktopWindow?.MainDesktopSize is { Width: > 0, Height: > 0 } main
+            && SessionSettings.IsValidDesktopSize(main.Width, main.Height))
+        {
+            return main;
+        }
+
+        // 取不到当前显示器分辨率时退回上次的分辨率；仍然无效就用默认值。
+        if (SessionSettings.IsValidDesktopSize(session.DesktopWidth, session.DesktopHeight))
+        {
+            return new DrawingSize(session.DesktopWidth, session.DesktopHeight);
+        }
+
+        return new DrawingSize(1920, 1080);
+    }
 
     /// <summary>RDP 实际确认的远端桌面尺寸；自动分辨率下作为截图/坐标换算的依据。</summary>
     public DrawingSize RenderedDesktopSize =>
@@ -509,7 +533,9 @@ public sealed class ChildSessionService : IDisposable
     public void UseAutomaticDesktopSize()
     {
         ThrowIfDisposed();
+        _fixedDesktopSizeGeneration++;
         _settings.Current.Session.AutomaticDesktopSize = true;
+        _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.Window;
         _settings.SaveSoon();
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
         _desktopWindow?.RequestAutomaticDesktopSize();
@@ -517,7 +543,24 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 自动分辨率兜底：按当前窗口视口重连 RDP，强制远端接受新的桌面尺寸。
+    /// 切换到自动（全屏）：远端桌面跟随当前主桌面/显示器分辨率。
+    /// 取不到显示器分辨率时使用上次分辨率，仍无效则 1920×1080。
+    /// </summary>
+    public void UseAutomaticFullscreenDesktopSize()
+    {
+        ThrowIfDisposed();
+        _fixedDesktopSizeGeneration++;
+        _settings.Current.Session.AutomaticDesktopSize = true;
+        _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.MainDesktop;
+        _settings.SaveSoon();
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+        _desktopWindow?.RequestAutomaticDesktopSize();
+        RefreshState(Locale.Get("Svc.Status.AutomaticFullscreenResolution"));
+    }
+
+    /// <summary>
+    /// 自动分辨率兜底：按当前窗口视口/显示器分辨率重连 RDP，
+    /// 强制远端接受新的桌面尺寸。
     /// </summary>
     public bool ReconnectForAutomaticResolution()
     {
@@ -1449,25 +1492,71 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 切换分身声音。需要重连 RDP 才生效。
+    /// 切换分身声音。已连接时优先用 WASAPI 立即静音/恢复，失败才重连。
     /// </summary>
-    /// <returns>是否触发了自动重连。</returns>
-    public bool SetAudioMuted(bool muted)
+    public readonly record struct AudioMuteChangeResult(
+        bool ReconnectStarted,
+        bool AppliedImmediately);
+
+    public AudioMuteChangeResult SetAudioMuted(bool muted)
     {
         ThrowIfDisposed();
         if (AudioMuted == muted)
         {
-            return false;
+            return new AudioMuteChangeResult(false, false);
         }
 
         _settings.Current.Session.AudioMuted = muted;
         _settings.SaveSoon();
         var window = EnsureDesktopWindow();
         window.RdpHost.SetAudioMuted(muted);
-        return ReconnectForRdpSettingChange(
+
+        // AudioRedirectionMode 只能在连接前设置。已连接时先判断本次连接
+        // 建立时是否真的有音频流：
+        // - 连接时已静音（服务器根本不发音频）→ 恢复只能重连；
+        // - 连接时音频开启 → 用 WASAPI 静音/恢复本机会话，避免重连；
+        // - 找不到本进程音频会话 → 回退重连。
+        var connectedState = window.RdpHost.ConnectedState;
+        var audioDisabledForCurrentConnection =
+            window.RdpHost.AudioRedirectionDisabledForCurrentConnection;
+        AppLog.Info(
+            $"静音切换：muted={muted}，RDP 连接状态={connectedState}，"
+            + $"本次连接音频重定向={(audioDisabledForCurrentConnection ? "关闭" : "开启")}。");
+
+        var action = AudioMutePolicy.Decide(
+            connectedState == 1,
+            audioDisabledForCurrentConnection,
+            muted);
+
+        if (action == AudioMuteAction.AlreadySilent)
+        {
+            // 服务器本来就没发声音，不需要再动本机音频会话。
+            RefreshState(Locale.Get("Svc.Status.AudioOff"));
+            return new AudioMuteChangeResult(false, true);
+        }
+
+        if (action == AudioMuteAction.ApplyThroughSession)
+        {
+            if (AudioSessionMute.TrySetMuteForCurrentProcess(muted))
+            {
+                RefreshState(muted
+                    ? Locale.Get("Svc.Status.AudioOff")
+                    : Locale.Get("Svc.Status.AudioOn"));
+                return new AudioMuteChangeResult(false, true);
+            }
+
+            AppLog.Info("WASAPI 未找到可静音的进程音频会话，回退到重连。");
+        }
+        else if (connectedState == 1)
+        {
+            AppLog.Info("当前连接以静音模式建立，服务器没有音频流，恢复声音必须重连。");
+        }
+
+        var reconnectStarted = ReconnectForRdpSettingChange(
             window,
             RdpSettingChange.Audio,
             muted ? Locale.Get("Svc.Status.AudioOff") : Locale.Get("Svc.Status.AudioOn"));
+        return new AudioMuteChangeResult(reconnectStarted, false);
     }
 
     /// <summary>
@@ -1606,9 +1695,13 @@ public sealed class ChildSessionService : IDisposable
         }
 
         _settings.Current.Session.AutomaticDesktopSize = false;
+        _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.Window;
         _settings.Current.Session.DesktopWidth = width;
         _settings.Current.Session.DesktopHeight = height;
         _settings.SaveSoon();
+
+        // 新的固定分辨率请求作废上一轮还在等待确认的请求。
+        var generation = ++_fixedDesktopSizeGeneration;
 
         // 分辨率变了，全屏下「1:1 还是自适应」的判定前提也变了，通知界面重新算。
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
@@ -1620,12 +1713,128 @@ public sealed class ChildSessionService : IDisposable
             return false;
         }
 
-        // 走和音频/快捷键同一套「带重试的设置重连」：单独直连一次失败就直接判死，
-        // 还会把诊断面板弹到用户脸上——而实际只是重连的时机太早，重试一次就好。
-        return ReconnectForRdpSettingChange(
-            window,
-            RdpSettingChange.Resolution,
-            Locale.Format("Svc.Status.ResolutionApplied", width, height));
+        if (window.RdpHost.ConnectedState != 1)
+        {
+            // 已经断开但会话还在：直接切不了，只能重连。
+            return ReconnectForRdpSettingChange(
+                window,
+                RdpSettingChange.Resolution,
+                Locale.Format("Svc.Status.ResolutionApplied", width, height));
+        }
+
+        RefreshState(Locale.Format("Svc.Status.ResolutionApplying", width, height));
+        _ = ApplyFixedDesktopSizeAsync(window, width, height, generation);
+        return false;
+    }
+
+    /// <summary>
+    /// 优先用 UpdateSessionDisplaySettings 直接切固定分辨率：
+    /// 等待确认，失败重试一次，连续两次失败才重连。
+    /// </summary>
+    private async Task ApplyFixedDesktopSizeAsync(
+        MainWindow window,
+        int width,
+        int height,
+        int generation)
+    {
+        try
+        {
+            var dpi = window.Dispatcher.Invoke(
+                () => VisualTreeHelper.GetDpi(window).DpiScaleX);
+            var requested = RdpDisplaySettings.FromClientPixels(width, height, dpi);
+
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (generation != _fixedDesktopSizeGeneration || _disposed)
+                {
+                    return;
+                }
+
+                var applied = await window.Dispatcher.InvokeAsync(
+                    () => window.RdpHost.UpdateDesktopDisplay(requested));
+                if (applied
+                    && await WaitForDesktopSizeAsync(window, requested.DesktopSize, generation)
+                        .ConfigureAwait(true))
+                {
+                    RefreshState(Locale.Format(
+                        "Svc.Status.ResolutionApplied", width, height));
+                    return;
+                }
+
+                await Task.Delay(200).ConfigureAwait(true);
+            }
+
+            if (generation != _fixedDesktopSizeGeneration || _disposed)
+            {
+                return;
+            }
+
+            window.Dispatcher.Invoke(() =>
+            {
+                if (generation != _fixedDesktopSizeGeneration || _disposed)
+                {
+                    return;
+                }
+
+                RefreshState(Locale.Format(
+                    "Svc.Status.ResolutionReconnecting", width, height));
+                ReconnectForRdpSettingChange(
+                    window,
+                    RdpSettingChange.Resolution,
+                    Locale.Format("Svc.Status.ResolutionApplied", width, height));
+            });
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("直接切换分辨率失败，保留当前桌面。", exception);
+            if (generation == _fixedDesktopSizeGeneration && !_disposed)
+            {
+                try
+                {
+                    window.Dispatcher.Invoke(() =>
+                        ReconnectForRdpSettingChange(
+                            window,
+                            RdpSettingChange.Resolution,
+                            Locale.Format("Svc.Status.ResolutionApplied", width, height)));
+                }
+                catch (Exception reconnectError)
+                {
+                    AppLog.Warn("直接切换失败后的重连也失败。", reconnectError);
+                }
+            }
+        }
+    }
+
+    private async Task<bool> WaitForDesktopSizeAsync(
+        MainWindow window,
+        DrawingSize expected,
+        int generation)
+    {
+        var deadline = Environment.TickCount64 + 3000;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (generation != _fixedDesktopSizeGeneration || _disposed)
+            {
+                return false;
+            }
+
+            var matches = await window.Dispatcher.InvokeAsync(() =>
+            {
+                window.RdpHost.RefreshReportedDesktopSize();
+                return window.RdpHost.ReportedDesktopSize is { } reported
+                       && Math.Abs(reported.Width - expected.Width) <= 2
+                       && Math.Abs(reported.Height - expected.Height) <= 2;
+            });
+
+            if (matches)
+            {
+                return true;
+            }
+
+            await Task.Delay(100).ConfigureAwait(true);
+        }
+
+        return false;
     }
 
     /// <summary>

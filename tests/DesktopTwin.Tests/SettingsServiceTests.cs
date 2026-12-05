@@ -30,7 +30,7 @@ public sealed class SettingsServiceTests : IDisposable
         // 显示比例默认 1:1（文字最清晰的一档）；自适应缩放需要用户主动选
         Assert.False(settings.Session.SmartSizing);
         Assert.True(settings.Session.KeepAspectRatio);
-        Assert.True(settings.Session.LocalGraphicsAcceleration);
+        Assert.False(settings.Session.LocalGraphicsAcceleration);
         Assert.Empty(settings.Launch.Targets);
 
         // 首次运行提示默认未确认
@@ -57,7 +57,23 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public void 旧设置缺少本机画面加速字段时默认开启()
+    public void 旧设置自动分辨率默认跟随窗口()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            "{\"SettingsVersion\":" + AppSettings.CurrentVersion
+            + ",\"Session\":{\"AutomaticDesktopSize\":true}}");
+
+        using var service = new SettingsService(_directory);
+
+        Assert.True(service.Current.Session.AutomaticDesktopSize);
+        Assert.Equal(
+            AutomaticDesktopSizeTarget.Window,
+            service.Current.Session.AutomaticDesktopTarget);
+    }
+
+    [Fact]
+    public void 旧设置缺少硬件加速字段时默认关闭()
     {
         File.WriteAllText(
             Path.Combine(_directory, "settings.json"),
@@ -65,7 +81,7 @@ public sealed class SettingsServiceTests : IDisposable
 
         using var service = new SettingsService(_directory);
 
-        Assert.True(service.Current.Session.LocalGraphicsAcceleration);
+        Assert.False(service.Current.Session.LocalGraphicsAcceleration);
     }
 
     [Fact]

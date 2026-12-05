@@ -61,6 +61,18 @@ public sealed class AppSettings
 }
 
 /// <summary>
+/// 自动分辨率跟随的目标。
+/// </summary>
+public enum AutomaticDesktopSizeTarget
+{
+    /// <summary>跟随窗口视口。</summary>
+    Window = 0,
+
+    /// <summary>跟随主桌面/当前显示器分辨率。</summary>
+    MainDesktop = 1
+}
+
+/// <summary>
 /// 桌面分身会话设置。
 /// </summary>
 public sealed class SessionSettings
@@ -111,13 +123,22 @@ public sealed class SessionSettings
     public bool SmartSizing { get; set; }
 
     /// <summary>
-    /// 自动分辨率：远程桌面跟随窗口视口大小变化。
+    /// 自动分辨率：远程桌面跟随窗口视口或主桌面大小变化。
     /// 默认关闭，保持用户显式选择的固定分辨率。
     /// </summary>
     public bool AutomaticDesktopSize { get; set; }
 
     /// <summary>
-    /// 拖动窗口边缘时是否保持 16:9 宽高比。
+    /// 自动分辨率跟随的目标。旧设置没有该字段时按「跟随窗口」处理。
+    /// </summary>
+    public AutomaticDesktopSizeTarget AutomaticDesktopTarget { get; set; }
+
+    /// <summary>当前自动分辨率是否跟随主桌面/当前显示器。</summary>
+    public bool UsesMainDesktopAutomaticSize =>
+        AutomaticDesktopSize && AutomaticDesktopTarget == AutomaticDesktopSizeTarget.MainDesktop;
+
+    /// <summary>
+    /// 拖动窗口边缘时是否保持 16:9 宽高比。仅在开启自适应缩放时生效。
     /// </summary>
     public bool KeepAspectRatio { get; set; } = true;
 
@@ -143,10 +164,10 @@ public sealed class SessionSettings
     public bool RelativeMouseMode { get; set; }
 
     /// <summary>
-    /// 本机画面加速：连接时请求 RDP 共享帧缓冲与硬件解码。
-    /// 默认开启；切换需要重连。属性不被服务端接受时会自动回退。
+    /// 硬件加速：连接时请求 RDP 共享帧缓冲与硬件解码。
+    /// 默认关闭；切换需要重连。属性不被服务端接受时会自动回退。
     /// </summary>
-    public bool LocalGraphicsAcceleration { get; set; } = true;
+    public bool LocalGraphicsAcceleration { get; set; }
 
     /// <summary>
     /// 窗口是否置顶。

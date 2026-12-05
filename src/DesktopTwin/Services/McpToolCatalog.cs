@@ -64,7 +64,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_session_set_muted",
-                "Mute or unmute audio of the child desktop. The change applies by reconnecting RDP; the returned applying flag tells whether a reconnect was started.",
+                "Mute or unmute audio of the child desktop. When connected, it first mutes the app's own audio session through WASAPI and applies immediately; if that is not possible it falls back to reconnecting RDP. The applying flag tells whether a reconnect was started, and applied tells whether the change took effect immediately.",
                 """
                 {"type":"object","properties":{"muted":{"type":"boolean"}},"required":["muted"],"additionalProperties":false}
                 """),

@@ -94,6 +94,7 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _startupAppsEnabled;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
     private bool _isAdaptive = true;
 
     [ObservableProperty]
@@ -101,7 +102,7 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _keepAspectRatio = true;
 
     [ObservableProperty]
-    private bool _isLocalGraphicsAccelerationEnabled = true;
+    private bool _isLocalGraphicsAccelerationEnabled;
 
     [ObservableProperty]
     private WindowPosition? _normalWindowPosition;
@@ -385,6 +386,12 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     public bool IsAutomaticResolution => _settings.Current.Session.AutomaticDesktopSize;
 
+    public bool IsAutomaticFullscreenResolution =>
+        _settings.Current.Session.UsesMainDesktopAutomaticSize;
+
+    public bool IsAutomaticWindowResolution =>
+        IsAutomaticResolution && !IsAutomaticFullscreenResolution;
+
     public bool IsFixedResolution => !IsAutomaticResolution;
 
     public bool IsDefaultResolutionSelected =>
@@ -429,9 +436,11 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 当前分辨率的显示文本，形如 <c>1920 × 1080</c>。
     /// </summary>
-    public string CurrentResolutionText => IsAutomaticResolution
-        ? Locale.Get("Menu.Resolution.Automatic")
-        : $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
+    public string CurrentResolutionText => IsAutomaticFullscreenResolution
+        ? Locale.Get("Menu.Resolution.AutomaticFullscreen")
+        : IsAutomaticResolution
+            ? Locale.Get("Menu.Resolution.Automatic")
+            : $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
 
     /// <summary>
     /// 分身桌面的宽高比。窗口锁定与全屏黑边都按它算——DesktopTwin 的分辨率可配，
@@ -452,10 +461,10 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 自动分辨率下始终铺满窗口，忽略「保持宽高比」；
-    /// 固定分辨率下仍按用户的勾选决定是否留黑边。
+    /// 「保持宽高比」只在开启自适应缩放时生效。
+    /// 1:1 显示时画面本来就不缩放，用它裁切/留边没有意义。
     /// </summary>
-    public bool EffectiveKeepAspectRatio => KeepAspectRatio && !IsAutomaticResolution;
+    public bool EffectiveKeepAspectRatio => KeepAspectRatio && IsAdaptive;
 
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
@@ -2204,6 +2213,18 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 切换为自动（全屏）：跟随当前显示器/主桌面分辨率。
+    /// </summary>
+    [RelayCommand]
+    private void UseAutomaticFullscreenResolution()
+    {
+        if (Execute(_childSessionService.UseAutomaticFullscreenDesktopSize))
+        {
+            NotifyResolutionChanged();
+        }
+    }
+
+    /// <summary>
     /// 切换分辨率。参数形如 <c>1920x1080</c>。
     /// </summary>
     [RelayCommand]
@@ -2253,6 +2274,8 @@ public partial class MainWindowViewModel : ObservableObject
     private void NotifyResolutionChanged()
     {
         OnPropertyChanged(nameof(IsAutomaticResolution));
+        OnPropertyChanged(nameof(IsAutomaticFullscreenResolution));
+        OnPropertyChanged(nameof(IsAutomaticWindowResolution));
         OnPropertyChanged(nameof(IsFixedResolution));
         OnPropertyChanged(nameof(IsDefaultResolutionSelected));
         OnPropertyChanged(nameof(IsQuadHdResolutionSelected));
@@ -2395,18 +2418,26 @@ public partial class MainWindowViewModel : ObservableObject
     {
         try
         {
-            var reconnectStarted = _childSessionService.SetAudioMuted(!IsAudioMuted);
+            var audioResult = _childSessionService.SetAudioMuted(!IsAudioMuted);
             IsAudioMuted = _childSessionService.AudioMuted;
-            IsAudioReconnectPending = reconnectStarted;
+            IsAudioReconnectPending = audioResult.ReconnectStarted;
             UpdateConnectionStatus();
 
             ShowNotification(
-            reconnectStarted ? Locale.Get("Notify.AudioApplying") : Locale.Get("Notify.AudioSaved"),
-                reconnectStarted
-                ? Locale.Get("Notify.Audio.Applying")
-                : IsAudioMuted
-                    ? Locale.Get("Notify.Audio.NextConnect.Muted")
-                    : Locale.Get("Notify.Audio.NextConnect.On"),
+                audioResult.ReconnectStarted
+                    ? Locale.Get("Notify.AudioApplying")
+                    : audioResult.AppliedImmediately
+                        ? Locale.Get("Notify.AudioApplied")
+                        : Locale.Get("Notify.AudioSaved"),
+                audioResult.ReconnectStarted
+                    ? Locale.Get("Notify.Audio.Applying")
+                    : audioResult.AppliedImmediately
+                        ? IsAudioMuted
+                            ? Locale.Get("Notify.AudioApplied.Muted")
+                            : Locale.Get("Notify.AudioApplied.On")
+                        : IsAudioMuted
+                            ? Locale.Get("Notify.Audio.NextConnect.Muted")
+                            : Locale.Get("Notify.Audio.NextConnect.On"),
                 InfoBarSeverity.Informational);
         }
         catch (Exception exception)
