@@ -9,6 +9,7 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:loc="clr-namespace:DesktopTwin.Localization"
                  xmlns:viewModel="clr-namespace:DesktopTwin.ViewModel"
+                 xmlns:view="clr-namespace:DesktopTwin.View"
                  xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
                  Title="{loc:Loc Main.Title}"
                  Icon="pack://application:,,,/Assets/DesktopTwin.ico"
@@ -191,6 +192,17 @@
                                              ToolTip="{Binding WindowSizeModeMenuToolTip}" />
                                 <Separator />
                                 <ui:MenuItem Header="{loc:Loc Menu.Resolution}">
+                                    <ui:MenuItem Command="{Binding UseAutomaticResolutionCommand}"
+                                                 Header="{loc:Loc Menu.Resolution.Automatic}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsAutomaticWindowResolution, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.Resolution.Automatic.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding UseAutomaticFullscreenResolutionCommand}"
+                                                 Header="{loc:Loc Menu.Resolution.AutomaticFullscreen}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsAutomaticFullscreenResolution, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.Resolution.AutomaticFullscreen.ToolTip}" />
+                                    <Separator />
                                     <ui:MenuItem Command="{Binding SelectResolutionCommand}"
                                                  CommandParameter="1920x1080"
                                                  Header="1920 × 1080"
@@ -227,8 +239,20 @@
                                                  Header="{loc:Loc Menu.KeepAspectRatio}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding KeepAspectRatio, Mode=OneWay}" />
+                                    <Separator />
+                                    <ui:MenuItem Command="{Binding ToggleLocalGraphicsAccelerationCommand}"
+                                                 Header="{loc:Loc Menu.LocalGraphicsAcceleration}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsLocalGraphicsAccelerationEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.LocalGraphicsAcceleration.ToolTip}" />
                                 </ui:MenuItem>
                                 <ui:MenuItem Header="{loc:Loc Menu.Shortcuts}">
+                                    <ui:MenuItem Command="{Binding ToggleRelativeMouseModeCommand}"
+                                                 Header="{loc:Loc Menu.RelativeMouseMode}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsRelativeMouseModeEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.RelativeMouseMode.ToolTip}" />
+                                    <Separator />
                                     <ui:MenuItem Command="{Binding ToggleSendSystemShortcutsToRemoteCommand}"
                                                  Header="{loc:Loc Menu.SendSystemShortcuts}"
                                                  IsCheckable="True"
@@ -396,10 +420,11 @@
         </Popup>
 
         <!-- ===== 内容区：RDP 画面与连接引导 ===== -->
-        <Grid Grid.Row="1"
+        <Grid x:Name="DesktopArea"
+              Grid.Row="1"
               Background="Black">
             <b:Interaction.Behaviors>
-                <behaviors:WindowResizeBehavior AspectRatio="1.7777777777777777"
+                <behaviors:WindowResizeBehavior AspectRatio="{Binding DesktopAspectRatio}"
                                                PauseSaving="{Binding IsFullscreen, ElementName=RootWindow}"
                                                IsSmallWindowMode="{Binding IsSmallWindowMode}"
                                                NormalWindowPosition="{Binding NormalWindowPosition, Mode=TwoWay}"
@@ -408,16 +433,12 @@
                                                TargetWidth="{Binding WindowResizeTargetWidth}" />
             </b:Interaction.Behaviors>
 
-            <wfi:WindowsFormsHost x:Name="RdpFormsHost"
-                                  HorizontalAlignment="Stretch"
-                                  VerticalAlignment="Stretch"
+            <view:DesktopViewport x:Name="RdpViewport"
+                                  AspectRatio="{Binding DesktopAspectRatio}"
+                                  KeepAspectRatio="{Binding EffectiveKeepAspectRatio}"
                                   Visibility="{Binding IsConnectionPromptVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
-                <b:Interaction.Behaviors>
-                    <behaviors:WindowAspectRatioBehavior AspectRatio="{Binding DesktopAspectRatio}"
-                                                        IsEnabled="{Binding KeepAspectRatio}" />
-                </b:Interaction.Behaviors>
-                <wfi:WindowsFormsHost.Style>
-                    <Style TargetType="{x:Type wfi:WindowsFormsHost}">
+                <view:DesktopViewport.Style>
+                    <Style TargetType="{x:Type view:DesktopViewport}">
                         <!-- 为父窗口保留命中测试区域，避免 RDP 的子 HWND 截获窗口边缘的鼠标消息 -->
                         <Setter Property="Margin" Value="3,0,3,3" />
                         <Style.Triggers>
@@ -427,8 +448,12 @@
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </wfi:WindowsFormsHost.Style>
-            </wfi:WindowsFormsHost>
+                </view:DesktopViewport.Style>
+                <wfi:WindowsFormsHost x:Name="RdpFormsHost"
+                                      Background="Black"
+                                      HorizontalAlignment="Stretch"
+                                      VerticalAlignment="Stretch" />
+            </view:DesktopViewport>
 
             <Grid Margin="24"
                   Visibility="{Binding IsConnectionPromptVisible, Converter={StaticResource BooleanToVisibilityConverter}}">

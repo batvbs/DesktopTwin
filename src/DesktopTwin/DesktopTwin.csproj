@@ -86,4 +86,30 @@
 		</ItemGroup>
 	</Target>
 
+	<!-- ===== 分身内相对输入接收端 =====
+	     和 SessionAgent 一样用 Windows 自带的 .NET Framework csc 编译成独立 WinExe，
+	     再由计划任务拉进子会话。协议与租约源码同时编进接收端，避免额外依赖。 -->
+	<Target Name="BuildInputReceiver" BeforeTargets="PrepareForBuild">
+		<PropertyGroup>
+			<InputReceiverSource>$(MSBuildThisFileDirectory)..\InputReceiver\SessionInputReceiver.cs</InputReceiverSource>
+			<InputReceiverInputSource>$(MSBuildThisFileDirectory)..\InputReceiver\ReceiverInput.cs</InputReceiverInputSource>
+			<InputReceiverPipeSource>$(MSBuildThisFileDirectory)..\InputReceiver\ReceiverPipeStream.cs</InputReceiverPipeSource>
+			<InputReceiverLoopSource>$(MSBuildThisFileDirectory)..\InputReceiver\ReceiverLoop.cs</InputReceiverLoopSource>
+			<InputReceiverProtocolSource>$(MSBuildThisFileDirectory)\Input\RelativeInputProtocol.cs</InputReceiverProtocolSource>
+			<InputReceiverLeaseSource>$(MSBuildThisFileDirectory)\Input\InputLease.cs</InputReceiverLeaseSource>
+			<InputReceiverOutput>$(IntermediateOutputPath)DesktopTwin.InputReceiver.exe</InputReceiverOutput>
+			<InputReceiverCompiler>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319\csc.exe</InputReceiverCompiler>
+			<InputReceiverCompiler Condition="!Exists('$(InputReceiverCompiler)')">$(WINDIR)\Microsoft.NET\Framework\v4.0.30319\csc.exe</InputReceiverCompiler>
+		</PropertyGroup>
+
+		<Error Condition="!Exists('$(InputReceiverCompiler)')"
+		       Text="找不到 .NET Framework 的编译器，无法构建输入接收端。" />
+		<MakeDir Directories="$(IntermediateOutputPath)" />
+		<Exec Command="&quot;$(InputReceiverCompiler)&quot; /nologo /target:winexe /optimize+ /out:&quot;$(InputReceiverOutput)&quot; /reference:System.dll /reference:System.Core.dll &quot;$(InputReceiverSource)&quot; &quot;$(InputReceiverInputSource)&quot; &quot;$(InputReceiverPipeSource)&quot; &quot;$(InputReceiverLoopSource)&quot; &quot;$(InputReceiverProtocolSource)&quot; &quot;$(InputReceiverLeaseSource)&quot;" />
+
+		<ItemGroup>
+			<EmbeddedResource Include="$(InputReceiverOutput)" LogicalName="DesktopTwin.InputReceiver.exe" />
+		</ItemGroup>
+	</Target>
+
 </Project>

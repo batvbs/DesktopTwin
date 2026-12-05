@@ -230,11 +230,12 @@ internal sealed class McpHostController : IMcpHostController
             return McpHostResult.Failure("invalid_arguments", "参数 muted 必须是布尔值。");
         }
 
-        var reconnecting = await OnUiAsync(
+        var audioResult = await OnUiAsync(
             () => _session.SetAudioMuted(muted),
             cancellationToken).ConfigureAwait(false);
         var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
-        status["applying"] = reconnecting;
+        status["applying"] = audioResult.ReconnectStarted;
+        status["applied"] = audioResult.AppliedImmediately;
         return McpHostResult.Success(status);
     }
 

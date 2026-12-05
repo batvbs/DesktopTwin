@@ -6,12 +6,14 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using DesktopTwin.Interop;
 using DesktopTwin.Services;
 using DesktopTwin.ViewModel;
 using Wpf.Ui.Controls;
 using DesktopTwin.Localization;
+using DrawingSize = System.Drawing.Size;
 
 namespace DesktopTwin.View;
 
@@ -65,7 +67,13 @@ public partial class MainWindow : FluentWindow
     private ResizeMode _resizeBeforeFullscreen = ResizeMode.CanResize;
     private WindowCornerPreference _cornerPreferenceBeforeFullscreen;
     private WindowBackdropType _backdropTypeBeforeFullscreen;
+    private WindowChrome? _windowChromeBeforeFullscreen;
+    private int _nativeStyleBeforeFullscreen;
+    private bool _nativeStyleSaved;
+    private uint? _dwmBorderThicknessBeforeFullscreen;
     private Brush _backgroundBeforeFullscreen = Brushes.Black;
+    private Thickness _borderThicknessBeforeFullscreen;
+    private Brush _borderBrushBeforeFullscreen = Brushes.Transparent;
     private double _minWidthBeforeFullscreen;
     private double _maxWidthBeforeFullscreen;
     private double _minHeightBeforeFullscreen;
@@ -73,6 +81,11 @@ public partial class MainWindow : FluentWindow
     private bool _smartSizingBeforeFullscreen;
     private DispatcherTimer? _barAutoHideTimer;
     private DispatcherTimer? _cursorWatchTimer;
+    private readonly DispatcherTimer _displayResizeTimer;
+    private readonly DispatcherTimer _displayConfirmationTimer;
+    private RdpDisplaySettings? _pendingDisplaySettings;
+    private int _displayRetryCount;
+    private bool _displayResizeFailureNotified;
 
     /// <summary>
     /// 凭据框轮询间隔。取 400ms：比 AutoLoginService 的 600ms 略快，
@@ -121,6 +134,9 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     internal RdpActiveXHost RdpHost { get; private set; } = new();
 
+    /// <summary>游戏鼠标/相对输入控制器；随窗口创建，关闭时释放。</summary>
+    internal RelativeInputController RelativeInput { get; }
+
     /// <summary>
     /// 重建 RDP ActiveX 控件。用于控件内部状态卡死、重连多次仍失败的情况。
     /// 只替换控件，不重建主窗口。
@@ -139,9 +155,18 @@ public partial class MainWindow : FluentWindow
 
         var old = RdpHost;
         RdpFormsHost.Child = null;
+        old.LoginCompleted -= OnDisplayLoginCompleted;
         old.Dispose();
         RdpHost = replacement;
         RdpFormsHost.Child = RdpHost;
+        RdpHost.LoginCompleted += OnDisplayLoginCompleted;
+        // 旧控件的确认计时器对新控件没有意义，登录后重新开始。
+        _displayConfirmationTimer.Stop();
+        _pendingDisplaySettings = null;
+        _displayRetryCount = 0;
+        // 相对输入控制器也订阅了旧实例的登录事件，必须一起迁移，
+        // 否则新实例登录后无法清除失败状态/重新拉起接收端。
+        RelativeInput.RebindRdpHost(old);
     }
 
     /// <summary>
@@ -171,6 +196,22 @@ public partial class MainWindow : FluentWindow
         DataContext = viewModel;
         InitializeComponent();
         RdpFormsHost.Child = RdpHost;
+        UpdateViewportContentLimit();
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        RelativeInput = new RelativeInputController(this, settings, childSessionService);
+
+        _displayResizeTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(300)
+        };
+        _displayResizeTimer.Tick += OnDisplayResizeTick;
+        _displayConfirmationTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(3)
+        };
+        _displayConfirmationTimer.Tick += OnDisplayConfirmationTick;
+        RdpHost.LoginCompleted += OnDisplayLoginCompleted;
+        DesktopArea.SizeChanged += OnDesktopAreaSizeChanged;
 
         // Topmost 由 XAML 里的 OneWay 绑定驱动（MainWindow.xaml:20），
         // ViewModel 构造时已用设置里的值初始化 IsTopmost。
@@ -202,6 +243,303 @@ public partial class MainWindow : FluentWindow
         NotificationPopup.Opened += OnNotificationPopupOpened;
     }
 
+    /// <summary>窗口视口对应的远端桌面尺寸；自动分辨率下由服务在连接前读取。</summary>
+    internal DrawingSize AvailableDesktopSize
+    {
+        get
+        {
+            if (DesktopArea.ActualWidth <= 0 || DesktopArea.ActualHeight <= 0)
+            {
+                return new DrawingSize(
+                    _settings.Current.Session.DesktopWidth,
+                    _settings.Current.Session.DesktopHeight);
+            }
+
+            return GetWindowDisplaySettings().DesktopSize;
+        }
+    }
+
+    internal void RequestAutomaticDesktopSize() => QueueDisplayResize();
+
+    /// <summary>
+    /// 当前窗口所在显示器（主桌面）的物理分辨率。
+    /// 取不到时返回 null，由服务退回上次分辨率或 1920×1080。
+    /// </summary>
+    internal DrawingSize? MainDesktopSize
+    {
+        get
+        {
+            var handle = new WindowInteropHelper(this).Handle;
+            if (handle != IntPtr.Zero
+                && WindowNativeMethods.TryGetMonitorRect(handle, out var monitor))
+            {
+                return new DrawingSize(
+                    monitor.Right - monitor.Left,
+                    monitor.Bottom - monitor.Top);
+            }
+
+            var screen = System.Windows.Forms.Screen.PrimaryScreen;
+            if (screen is not null && screen.Bounds.Width > 0 && screen.Bounds.Height > 0)
+            {
+                return new DrawingSize(screen.Bounds.Width, screen.Bounds.Height);
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 1:1 显示（未开自适应缩放）时，把视口内容限制在桌面原生尺寸，
+    /// 窗口更大就居中留黑边，避免 RDP 控件内部露出灰色空白区。
+    /// </summary>
+    private void UpdateViewportContentLimit()
+    {
+        if (RdpViewport is null)
+        {
+            return;
+        }
+
+        if (_isFullscreen || _settings.Current.Session.SmartSizing)
+        {
+            RdpViewport.MaxContentWidth = double.PositiveInfinity;
+            RdpViewport.MaxContentHeight = double.PositiveInfinity;
+            return;
+        }
+
+        // 用 RDP 实际回报的尺寸做上限：切换固定分辨率时，远端确认前
+        // 不要把控件提前放大，否则会短暂露出灰色/滚动条。
+        var desktop = _childSessionService.RenderedDesktopSize;
+        if (desktop.Width <= 0 || desktop.Height <= 0)
+        {
+            RdpViewport.MaxContentWidth = double.PositiveInfinity;
+            RdpViewport.MaxContentHeight = double.PositiveInfinity;
+            return;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        RdpViewport.MaxContentWidth = Math.Max(1, desktop.Width / dpi.DpiScaleX);
+        RdpViewport.MaxContentHeight = Math.Max(1, desktop.Height / dpi.DpiScaleY);
+    }
+
+    internal RdpDisplaySettings GetWindowDisplaySettings()
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var session = _settings.Current.Session;
+
+        // 自动（全屏）：跟随当前显示器的物理分辨率；
+        // 取不到时由服务退回上次分辨率或 1920×1080。
+        if (session.UsesMainDesktopAutomaticSize)
+        {
+            var main = _childSessionService.DesktopSize;
+            return RdpDisplaySettings.FromClientPixels(
+                main.Width,
+                main.Height,
+                dpi.DpiScaleX);
+        }
+
+        // 自动（跟随窗口）+ 未开自适应：控件会被限制在当前桌面原生尺寸，
+        // 不能再用 ClientSize 当目标，否则窗口拖大时永远只看到旧尺寸。
+        // 这里改用视口可用区域算目标，远端更新后视口上限再跟着长大。
+        if (session.AutomaticDesktopSize && !session.SmartSizing)
+        {
+            if (RdpViewport.ActualWidth > 0 && RdpViewport.ActualHeight > 0)
+            {
+                return RdpDisplaySettings.FromViewport(
+                    RdpViewport.ActualWidth,
+                    RdpViewport.ActualHeight,
+                    dpi.DpiScaleX);
+            }
+        }
+
+        // 自适应开启时用控件真实客户区，和实际显示区域保持一致。
+        var client = RdpHost.ClientSize;
+        if (client.Width > 0 && client.Height > 0)
+        {
+            return RdpDisplaySettings.FromClientPixels(
+                client.Width,
+                client.Height,
+                dpi.DpiScaleX);
+        }
+
+        // 控件尚未布局时回退到 DIP 计算；FromViewport 内部同样只向下取整。
+        // 视口样式在最大化/全屏时把 3px 命中区边距归零，这里也按同样条件扣减。
+        var chromeInset = _isFullscreen || WindowState == WindowState.Maximized;
+        return RdpDisplaySettings.FromViewport(
+            Math.Max(0, DesktopArea.ActualWidth - (chromeInset ? 0 : 6)),
+            Math.Max(0, DesktopArea.ActualHeight - (chromeInset ? 0 : 3)),
+            dpi.DpiScaleX);
+    }
+
+    private void OnDesktopAreaSizeChanged(object sender, SizeChangedEventArgs e) => QueueDisplayResize();
+
+    private void OnDisplayLoginCompleted(object? sender, EventArgs e)
+    {
+        _displayResizeFailureNotified = false;
+        QueueDisplayResize();
+    }
+
+    private void QueueDisplayResize()
+    {
+        var settings = GetWindowDisplaySettings();
+        RdpHost.DesktopScaleFactor = settings.ScaleFactor;
+        _displayResizeTimer.Stop();
+        // 新目标已经明确不同，旧目标的兜底确认立即作废；
+        // 目标未变时保留原确认窗口。
+        if (_pendingDisplaySettings is { } pending && pending.DesktopSize != settings.DesktopSize)
+        {
+            _displayConfirmationTimer.Stop();
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+        }
+        if (_settings.Current.Session.AutomaticDesktopSize
+            && IsVisible
+            && WindowState != WindowState.Minimized)
+        {
+            _displayResizeTimer.Start();
+        }
+    }
+
+    private void OnDisplayResizeTick(object? sender, EventArgs e)
+    {
+        _displayResizeTimer.Stop();
+        if (!_settings.Current.Session.AutomaticDesktopSize
+            || !IsVisible
+            || WindowState == WindowState.Minimized)
+        {
+            return;
+        }
+
+        var settings = GetWindowDisplaySettings();
+        var client = RdpHost.ClientSize;
+        if (!_settings.Current.Session.UsesMainDesktopAutomaticSize
+            && client.Width > 0
+            && (settings.DesktopSize.Width > client.Width
+                || settings.DesktopSize.Height > client.Height))
+        {
+            AppLog.Warn(
+                $"自动分辨率请求 {settings.DesktopSize.Width}×{settings.DesktopSize.Height} "
+                + $"超过 RDP 控件客户区 {client.Width}×{client.Height}，可能被最小尺寸约束。");
+        }
+
+        AppLog.Info(
+            $"自动分辨率：客户区 {client.Width}×{client.Height}，"
+            + $"请求 {settings.DesktopSize.Width}×{settings.DesktopSize.Height}，"
+            + $"全屏={_isFullscreen}，视口保持宽高比={RdpViewport.KeepAspectRatio}。");
+
+        if (!RdpHost.UpdateDesktopDisplay(settings))
+        {
+            // 第一次被拒也进入确认流程：确认超时后会再试一次，仍失败才重连。
+            _displayConfirmationTimer.Stop();
+            _pendingDisplaySettings = settings;
+            _displayRetryCount = 0;
+            if (RdpHost.ConnectedState == 1)
+            {
+                _displayConfirmationTimer.Start();
+            }
+            return;
+        }
+
+        // 新请求已受理，旧请求的兜底确认必须作废：例如先请求 1600×900，
+        // 确认前又缩回主机已报告的 1920×1080，旧定时器不能误报失败。
+        _displayConfirmationTimer.Stop();
+        _pendingDisplaySettings = null;
+        _displayRetryCount = 0;
+
+        if (RdpHost.ConnectedState != 1 || SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize))
+        {
+            if (_isFullscreen) ReapplyFullscreenScaling();
+            return;
+        }
+
+        _pendingDisplaySettings = settings;
+        _displayConfirmationTimer.Start();
+    }
+
+    private void OnDisplayConfirmationTick(object? sender, EventArgs e)
+    {
+        _displayConfirmationTimer.Stop();
+        if (!_settings.Current.Session.AutomaticDesktopSize
+            || RdpHost.ConnectedState != 1
+            || _pendingDisplaySettings is not { } pending)
+        {
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            return;
+        }
+
+        // 有的服务端不会及时触发尺寸回调，确认前主动读回一次。
+        RdpHost.RefreshReportedDesktopSize();
+        if (SizeMatches(RdpHost.ReportedDesktopSize, pending.DesktopSize))
+        {
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            if (_isFullscreen) ReapplyFullscreenScaling();
+            return;
+        }
+
+        if (_displayRetryCount == 0)
+        {
+            // 第一次失败：按当前视口再请求一次，不打扰用户。
+            _displayRetryCount = 1;
+            var retry = GetWindowDisplaySettings();
+            if (RdpHost.UpdateDesktopDisplay(retry))
+            {
+                _pendingDisplaySettings = retry;
+                _displayConfirmationTimer.Start();
+                return;
+            }
+        }
+
+        // 重试仍失败：重连 RDP，用连接的初始桌面尺寸强制切换。
+        TryReconnectForAutomaticResolution();
+    }
+
+    private void TryReconnectForAutomaticResolution()
+    {
+        _pendingDisplaySettings = null;
+        _displayRetryCount = 0;
+        if (!_settings.Current.Session.AutomaticDesktopSize)
+        {
+            return;
+        }
+
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.NotifyAutomaticResolutionReconnecting();
+        }
+
+        if (!_childSessionService.ReconnectForAutomaticResolution())
+        {
+            NotifyDisplayResizeFailure();
+        }
+    }
+
+    private static bool SizeMatches(DrawingSize? reported, DrawingSize requested) =>
+        reported is { } size
+        && Math.Abs(size.Width - requested.Width) <= 2
+        && Math.Abs(size.Height - requested.Height) <= 2;
+
+    private void NotifyDisplayResizeFailure()
+    {
+        if (_displayResizeFailureNotified)
+        {
+            return;
+        }
+
+        _displayResizeFailureNotified = true;
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.NotifyAutomaticResolutionUnavailable();
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        UpdateViewportContentLimit();
+    }
+
     /// <inheritdoc />
     protected override void OnClosing(CancelEventArgs e)
     {
@@ -231,6 +569,7 @@ public partial class MainWindow : FluentWindow
     {
         if (DataContext is MainWindowViewModel viewModel)
         {
+            viewModel.PropertyChanged -= OnViewModelPropertyChanged;
             viewModel.Detach();
         }
 
@@ -245,10 +584,28 @@ public partial class MainWindow : FluentWindow
         _credentialDialogWatchTimer = null;
 
         _childSessionService.DesktopSizeChanged -= OnDesktopSizeChanged;
+        _displayResizeTimer.Stop();
+        _displayResizeTimer.Tick -= OnDisplayResizeTick;
+        _displayConfirmationTimer.Stop();
+        _displayConfirmationTimer.Tick -= OnDisplayConfirmationTick;
+        RdpHost.LoginCompleted -= OnDisplayLoginCompleted;
+        DesktopArea.SizeChanged -= OnDesktopAreaSizeChanged;
 
+        RelativeInput.Dispose();
         RdpFormsHost.Child = null;
         RdpHost.Dispose();
         base.OnClosed(e);
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainWindowViewModel.IsAdaptive)
+            or nameof(MainWindowViewModel.IsAutomaticResolution)
+            or nameof(MainWindowViewModel.IsAutomaticFullscreenResolution)
+            or nameof(MainWindowViewModel.DesktopAspectRatio))
+        {
+            UpdateViewportContentLimit();
+        }
     }
 
     /// <summary>
@@ -302,6 +659,8 @@ public partial class MainWindow : FluentWindow
         {
             _wasMinimized = false;
             ReopenPopupsAfterRestore();
+            // 最小化期间跳过的自动分辨率请求在这里补发。
+            QueueDisplayResize();
         }
 
         if (_isFullscreen)
@@ -318,6 +677,7 @@ public partial class MainWindow : FluentWindow
             {
                 AppLog.Info("全屏窗口从最小化还原。");
                 ShowFullscreenBar();
+                QueueDisplayResize();
             }
 
             return;
@@ -416,6 +776,8 @@ public partial class MainWindow : FluentWindow
             }
 
             ReopenPopupsAfterRestore();
+            // 隐藏期间跳过的自动分辨率请求在这里补发。
+            QueueDisplayResize();
             return;
         }
 
@@ -453,6 +815,8 @@ public partial class MainWindow : FluentWindow
         _cornerPreferenceBeforeFullscreen = WindowCornerPreference;
         _backdropTypeBeforeFullscreen = WindowBackdropType;
         _backgroundBeforeFullscreen = Background;
+        _borderThicknessBeforeFullscreen = BorderThickness;
+        _borderBrushBeforeFullscreen = BorderBrush;
         _minWidthBeforeFullscreen = MinWidth;
         _maxWidthBeforeFullscreen = MaxWidth;
         _minHeightBeforeFullscreen = MinHeight;
@@ -461,6 +825,7 @@ public partial class MainWindow : FluentWindow
 
         _isFullscreen = true;
         IsFullscreen = true;
+        UpdateViewportContentLimit();
 
         _suppressStateChange = true;
         try
@@ -478,6 +843,30 @@ public partial class MainWindow : FluentWindow
             _suppressStateChange = false;
         }
 
+        // FluentWindow 默认的 WindowChrome worker 会参与非客户区命中测试，
+        // 即使把 ResizeBorderThickness 设 0，边缘仍可能显示缩放光标。
+        // 全屏期间换成一个零边框 WindowChrome，退出时再还原。
+        _windowChromeBeforeFullscreen = WindowChrome.GetWindowChrome(this);
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 0,
+            ResizeBorderThickness = new Thickness(0),
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            NonClientFrameEdges = NonClientFrameEdges.None,
+            UseAeroCaptionButtons = false
+        });
+
+        // 重新挂 hook，让它排在 WindowChrome/其他内部 hook 之后，
+        // 避免我们返回 HTCLIENT 后被后面的 hook 覆盖。
+        if (_windowSource is not null)
+        {
+            _windowSource.RemoveHook(OnWindowMessage);
+            _windowSource.AddHook(OnWindowMessage);
+        }
+
+        ApplyFullscreenNativeFrame();
+
         // 全屏必须是一整块不透明黑。FluentWindow 默认挂着会在全屏露馅的东西：
         // ① DWM 圆角（WindowCornerPreference=Round）→ 四个角是圆的；
         // ② 背景材质会让窗口背景变透明 → 边缘 1px 能看到背后的窗口；
@@ -486,6 +875,12 @@ public partial class MainWindow : FluentWindow
         WindowCornerPreference = WindowCornerPreference.DoNotRound;
         WindowBackdropType = WindowBackdropType.None;
         Background = Brushes.Black;
+
+        // WPF-UI 的 ClientAreaBorder 在 Windows 10 / Server 2022 上会把
+        // 窗口 BorderBrush 改成 #3A3A3A、BorderThickness 改成 1，全屏时
+        // 四边就会露出一圈灰线（225% DPI 下是 2px）。这里临时清掉。
+        BorderThickness = new Thickness(0);
+        BorderBrush = Brushes.Transparent;
         if (PresentationSource.FromVisual(this) is HwndSource { CompositionTarget: HwndTarget target })
         {
             target.BackgroundColor = Colors.Black;
@@ -495,13 +890,19 @@ public partial class MainWindow : FluentWindow
         WindowTitleBar.Visibility = Visibility.Collapsed;
         TitleRow.Height = new GridLength(0);
 
-        // 去掉 RDP 宿主的 3px 边距。
+        // 去掉视口的 3px 边距。
         //
         // 那 3px 是给窗口边缘拖拽留的命中区（样式里只在 Maximized 时才归零），
         // 而全屏时窗口状态是 Normal，样式给的仍是 3,0,3,3——
         // 于是画面比屏幕窄 6px、矮 3px。此时就算分辨率完全一致，
         // 自适应缩放也会做一次非整数重采样（例如 2560 → 2554），画面必然发虚。
         // 全屏下没有边框可拖，这个边距只会帮倒忙。
+        RdpViewport.ClearValue(FrameworkElement.MarginProperty);
+        RdpViewport.Margin = new Thickness(0);
+
+        // 全屏的 1:1/黑边由既有 margin 逻辑控制，视口先退回铺满模式，
+        // 避免两层同时做 letterbox。
+        RdpViewport.SetCurrentValue(DesktopViewport.KeepAspectRatioProperty, false);
         RdpFormsHost.ClearValue(FrameworkElement.MarginProperty);
         RdpFormsHost.Margin = new Thickness(0);
 
@@ -509,11 +910,67 @@ public partial class MainWindow : FluentWindow
         NotificationPopup.VerticalOffset = FullscreenNotificationOffset;
 
         ApplyFullscreenBounds();
+        if (_settings.Current.Session.AutomaticDesktopSize)
+        {
+            RequestAutomaticDesktopSize();
+        }
 
         UpdatePinButtons();
         ShowFullscreenBar();
         StartCursorWatch();
         StartCredentialDialogWatch();
+    }
+
+    /// <summary>
+    /// 全屏时去掉原生非客户区缩放边框。WPF 或 WindowChrome 可能在某些
+    /// 状态变化后把样式加回来，所以布局完成后还要再调用一次。
+    /// </summary>
+    private void ApplyFullscreenNativeFrame()
+    {
+        if (!_isFullscreen)
+        {
+            return;
+        }
+
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        if (!_nativeStyleSaved)
+        {
+            _nativeStyleBeforeFullscreen = WindowNativeMethods.GetWindowStyle(handle);
+            _nativeStyleSaved = true;
+        }
+
+        var nativeStyle = _nativeStyleBeforeFullscreen
+            & ~(WindowNativeMethods.WsCaption
+                | WindowNativeMethods.WsThickFrame
+                | WindowNativeMethods.WsBorder);
+        WindowNativeMethods.SetWindowStyle(handle, nativeStyle);
+        WindowNativeMethods.SetDwmBorderColor(
+            handle,
+            WindowNativeMethods.DwmColorNone);
+        if (_dwmBorderThicknessBeforeFullscreen is null
+            && WindowNativeMethods.TryGetDwmFrameBorderThickness(handle, out var thickness))
+        {
+            _dwmBorderThicknessBeforeFullscreen = thickness;
+        }
+
+        WindowNativeMethods.SetDwmFrameBorderThickness(handle, 0);
+        WindowNativeMethods.ApplyWindowFrame(handle);
+
+        // 主题切换时 WPF-UI 可能重新写回 1px 边框，这里再压一次。
+        if (BorderThickness != default)
+        {
+            BorderThickness = default;
+        }
+
+        if (!Equals(BorderBrush, Brushes.Transparent))
+        {
+            BorderBrush = Brushes.Transparent;
+        }
     }
 
     /// <summary>
@@ -527,6 +984,7 @@ public partial class MainWindow : FluentWindow
         }
 
         _isFullscreen = false;
+        UpdateViewportContentLimit();
         StopCursorWatch();
         StopCredentialDialogWatch();
         HideFullscreenBar();
@@ -538,16 +996,54 @@ public partial class MainWindow : FluentWindow
         {
             WindowStyle = _styleBeforeFullscreen;
             ResizeMode = _resizeBeforeFullscreen;
+            WindowChrome.SetWindowChrome(this, _windowChromeBeforeFullscreen);
+            _windowChromeBeforeFullscreen = null;
+
+            var restoreHandle = new WindowInteropHelper(this).Handle;
+            if (restoreHandle != IntPtr.Zero)
+            {
+                if (_nativeStyleSaved)
+                {
+                    WindowNativeMethods.SetWindowStyle(
+                        restoreHandle,
+                        _nativeStyleBeforeFullscreen);
+                }
+
+                WindowNativeMethods.SetDwmBorderColor(
+                    restoreHandle,
+                    WindowNativeMethods.DwmColorDefault);
+                if (_dwmBorderThicknessBeforeFullscreen is { } thickness)
+                {
+                    WindowNativeMethods.SetDwmFrameBorderThickness(
+                        restoreHandle,
+                        thickness);
+                }
+
+                _dwmBorderThicknessBeforeFullscreen = null;
+                WindowNativeMethods.ApplyWindowFrame(restoreHandle);
+                _nativeStyleSaved = false;
+            }
 
             // 还原 DWM 圆角与背景材质，并恢复窗口自己的背景。
             WindowCornerPreference = _cornerPreferenceBeforeFullscreen;
             WindowBackdropType = _backdropTypeBeforeFullscreen;
             Background = _backgroundBeforeFullscreen;
+            BorderThickness = _borderThicknessBeforeFullscreen;
+            BorderBrush = _borderBrushBeforeFullscreen;
 
             WindowTitleBar.Visibility = Visibility.Visible;
             TitleRow.Height = GridLength.Auto;
 
-            // 还原样式里给 RDP 宿主留的 3px 命中区（全屏时被清成 0 了）。
+            // 还原视口的 3px 命中区，并恢复「有效」的保持宽高比：
+            // 自动分辨率下必须继续忽略该设置，不能把原始设置直接写回去。
+            RdpViewport.ClearValue(FrameworkElement.MarginProperty);
+            var effectiveKeepAspectRatio = DataContext is MainWindowViewModel viewModel
+                ? viewModel.EffectiveKeepAspectRatio
+                : _settings.Current.Session.KeepAspectRatio
+                  && !_settings.Current.Session.AutomaticDesktopSize;
+            RdpViewport.SetCurrentValue(
+                DesktopViewport.KeepAspectRatioProperty,
+                effectiveKeepAspectRatio);
             RdpFormsHost.ClearValue(FrameworkElement.MarginProperty);
 
             SetCurrentValue(TopmostProperty, _settings.Current.Session.Topmost);
@@ -603,7 +1099,12 @@ public partial class MainWindow : FluentWindow
 
         // 先定缩放模式，再改窗口尺寸：控件是在尺寸变化时按 SmartSizing 重排的，
         // 反过来做的话，这次 resize 用的还是上一档设置，画面要等下一次尺寸变化才跟上。
-        UpdateFullscreenScaling(monitorWidth, monitorHeight);
+        // 此时控件客户区还是窗口模式的旧值，先用显示器尺寸判断。
+        UpdateFullscreenScaling(
+            monitorWidth,
+            monitorHeight,
+            notifyResolutionMismatch: true,
+            useMeasuredClient: false);
 
         Left = monitor.Left / dpi.DpiScaleX;
         Top = monitor.Top / dpi.DpiScaleY;
@@ -624,6 +1125,38 @@ public partial class MainWindow : FluentWindow
         // 避免把「全屏」拖成别的尺寸却还停在 IsFullscreen 状态。
         MinWidth = MaxWidth = Width;
         MinHeight = MaxHeight = Height;
+
+        // 窗口尺寸改完后重新用真实客户区判定一次：
+        // 之前用的是窗口模式的旧客户区，不能拿它决定全屏缩放/黑边。
+        var handle = new WindowInteropHelper(this).Handle;
+        _ = Dispatcher.BeginInvoke(
+            new Action(() =>
+            {
+                if (!_isFullscreen) return;
+                if (!WindowNativeMethods.TryGetMonitorRect(handle, out var monitor))
+                {
+                    return;
+                }
+
+                var currentMonitorWidth = monitor.Right - monitor.Left;
+                var currentMonitorHeight = monitor.Bottom - monitor.Top;
+                ApplyFullscreenNativeFrame();
+                UpdateFullscreenScaling(
+                    currentMonitorWidth,
+                    currentMonitorHeight,
+                    notifyResolutionMismatch: false,
+                    useMeasuredClient: true);
+
+                var c = RdpHost.ClientSize;
+                AppLog.Info($"全屏客户区：{c.Width}×{c.Height}，"
+                    + $"显示器 {currentMonitorWidth}×{currentMonitorHeight}。");
+
+                if (_settings.Current.Session.AutomaticDesktopSize)
+                {
+                    RequestAutomaticDesktopSize();
+                }
+            }),
+            DispatcherPriority.Render);
     }
 
     /// <summary>
@@ -663,13 +1196,17 @@ public partial class MainWindow : FluentWindow
     /// 2. 屏幕长宽都 ≥ 分身分辨率，且用户关掉了「自适应缩放」→ 1:1 居中，四周黑边；
     /// 3. 其余（屏幕比分身小，或用户开着自适应）→ 自适应缩放，是否留黑边看「保持宽高比」。
     ///
+    /// 自动分辨率下直接读 RDP 当前实际尺寸，避免缓存过期把「分身大于屏幕」
+    /// 误判成 1:1 而出现右侧/底部滚动条。
+    ///
     /// 都只改运行时行为，不写设置，退出全屏时还原用户原本的选择。
     /// 这里用传进来的显示器尺寸算，不读窗口的 Width/Height——调用方是先定缩放再改窗口尺寸的。
     /// </summary>
     private void UpdateFullscreenScaling(
         int monitorWidth,
         int monitorHeight,
-        bool notifyResolutionMismatch = true)
+        bool notifyResolutionMismatch = true,
+        bool useMeasuredClient = true)
     {
         if (monitorWidth <= 0 || monitorHeight <= 0)
         {
@@ -677,14 +1214,54 @@ public partial class MainWindow : FluentWindow
         }
 
         var session = _settings.Current.Session;
-        var desktopWidth = session.DesktopWidth;
-        var desktopHeight = session.DesktopHeight;
+        var desktopSize = session.AutomaticDesktopSize
+            ? RdpHost.ReadReportedDesktopSize() ?? _childSessionService.RenderedDesktopSize
+            : new DrawingSize(session.DesktopWidth, session.DesktopHeight);
+        var desktopWidth = desktopSize.Width;
+        var desktopHeight = desktopSize.Height;
+        var client = RdpHost.ClientSize;
+        // 刚进全屏时控件还没重新布局，ClientSize 仍是窗口模式的大小；
+        // 这时先用显示器尺寸判断，布局完成后再用真实客户区复核。
+        var fitWidth = useMeasuredClient && client.Width > 0 ? client.Width : monitorWidth;
+        var fitHeight = useMeasuredClient && client.Height > 0 ? client.Height : monitorHeight;
+        var desktopFitsTarget = desktopWidth <= fitWidth && desktopHeight <= fitHeight;
+        AppLog.Info(
+            $"全屏缩放：monitor={monitorWidth}×{monitorHeight}，"
+            + $"client={client.Width}×{client.Height}，"
+            + $"desktop={desktopWidth}×{desktopHeight}，"
+            + $"smartSetting={session.SmartSizing}，"
+            + $"视口保持宽高比={RdpViewport.KeepAspectRatio}。");
 
-        // 规则 1：分辨率一致，1:1 铺满。
-        if (desktopWidth == monitorWidth && desktopHeight == monitorHeight)
+        // 自动分辨率还停留在旧窗口尺寸时，先临时铺满，避免旧尺寸的 letterbox
+        // 反过来限制控件客户区，导致自动请求永远拿不到全屏大小。
+        if (session.AutomaticDesktopSize
+            && (desktopWidth != monitorWidth || desktopHeight != monitorHeight))
+        {
+            _childSessionService.SetSmartSizing(true, persist: false);
+            RdpFormsHost.Margin = new Thickness(0);
+            AppLog.Info("全屏缩放选择：自动分辨率等待切换 → 临时铺满。");
+            return;
+        }
+
+        // 规则 1：分辨率与客户区都完全一致，1:1 铺满。
+        if (desktopWidth == monitorWidth
+            && desktopHeight == monitorHeight
+            && fitWidth == desktopWidth
+            && fitHeight == desktopHeight)
         {
             _childSessionService.SetSmartSizing(false, persist: false);
             RdpFormsHost.Margin = new Thickness(0);
+            AppLog.Info("全屏缩放选择：完全一致 → 1:1。");
+            return;
+        }
+
+        // 桌面等于显示器但客户区多/少 1px：1:1 会留黑边或滚动条，
+        // 用运行时等比缩放铺满，视觉上只差 1px，不改变用户设置。
+        if (desktopWidth == monitorWidth && desktopHeight == monitorHeight)
+        {
+            _childSessionService.SetSmartSizing(true, persist: false);
+            RdpFormsHost.Margin = new Thickness(0);
+            AppLog.Info("全屏缩放选择：等分辨率但客户区有 1px 取整差 → 临时铺满。");
             return;
         }
 
@@ -692,9 +1269,9 @@ public partial class MainWindow : FluentWindow
         var areaWidth = monitorWidth / dpi.DpiScaleX;
         var areaHeight = monitorHeight / dpi.DpiScaleY;
 
-        // 规则 2：屏幕足够大且用户选了 1:1，按原始像素居中、四周留黑边。
+        // 规则 2：屏幕和客户区都足够大且用户选了 1:1，按原始像素居中、四周留黑边。
         var displayCoversDesktop = monitorWidth >= desktopWidth && monitorHeight >= desktopHeight;
-        if (displayCoversDesktop && !session.SmartSizing)
+        if (displayCoversDesktop && desktopFitsTarget && !session.SmartSizing)
         {
             _childSessionService.SetSmartSizing(false, persist: false);
 
@@ -703,14 +1280,24 @@ public partial class MainWindow : FluentWindow
             var insetX = Math.Max(0d, (areaWidth - contentWidth) / 2);
             var insetY = Math.Max(0d, (areaHeight - contentHeight) / 2);
             RdpFormsHost.Margin = new Thickness(insetX, insetY, insetX, insetY);
+            AppLog.Info("全屏缩放选择：屏幕覆盖且自适应关闭 → 1:1 居中。");
             return;
         }
 
-        // 规则 3：自适应缩放，黑边看「保持宽高比」。
-        // 目标比例取分身桌面的实际比例，不能写死 16:9——DesktopTwin 的桌面分辨率是可配的，
-        // 用户设成 1920x1200（16:10）时按 16:9 留边会把画面裁坏。
+        // 规则 3：自适应缩放。
         _childSessionService.SetSmartSizing(true, persist: false);
-        ApplyFullscreenLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
+        if (!desktopFitsTarget)
+        {
+            // 桌面比实际客户区大（高 DPI 边框/取整）时必须等比缩放，
+            // 否则 SmartSizing 会把画面横向或纵向拉变形。
+            AppLog.Info("全屏缩放选择：桌面超出客户区 → 等比缩放铺满。");
+            ApplyLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
+        }
+        else
+        {
+            AppLog.Info("全屏缩放选择：自适应缩放。");
+            ApplyFullscreenLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
+        }
 
         // 只有真的退到自适应缩放时才提示模糊——这是唯一会让人察觉画面变差的场景。
         // 提示走 Popup（独立窗口），所以画在外层桌面、浮在分身画面之上，不会被 RDP 画面盖住。
@@ -728,8 +1315,25 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     private void ApplyFullscreenLetterbox(double areaWidth, double areaHeight, double targetRatio)
     {
-        if (!_settings.Current.Session.KeepAspectRatio
-            || areaWidth <= 0
+        // 保持宽高比只在用户开启自适应缩放时才有意义；
+        // 1:1 或临时缩放铺满时不应再用它裁切画面。
+        if (!_settings.Current.Session.SmartSizing
+            || !_settings.Current.Session.KeepAspectRatio)
+        {
+            RdpFormsHost.Margin = new Thickness(0);
+            return;
+        }
+
+        ApplyLetterbox(areaWidth, areaHeight, targetRatio);
+    }
+
+    /// <summary>
+    /// 按目标比例居中留边。用户关闭「保持宽高比」时仍可能在“桌面大于客户区”
+    /// 的强制缩放路径使用，避免 SmartSizing 把画面拉变形。
+    /// </summary>
+    private void ApplyLetterbox(double areaWidth, double areaHeight, double targetRatio)
+    {
+        if (areaWidth <= 0
             || areaHeight <= 0
             || !double.IsFinite(targetRatio)
             || targetRatio <= 0)
@@ -747,14 +1351,14 @@ public partial class MainWindow : FluentWindow
 
         if (areaRatio > targetRatio)
         {
-            // 显示器比 16:9 宽：左右留黑边。
+            // 显示器比目标比例宽：左右留黑边。
             var contentWidth = areaHeight * targetRatio;
             var sideInset = (areaWidth - contentWidth) / 2;
             RdpFormsHost.Margin = new Thickness(sideInset, 0, sideInset, 0);
         }
         else
         {
-            // 显示器比 16:9 高（16:10、4:3）：上下留黑边。
+            // 显示器比目标比例高：上下留黑边。
             var contentHeight = areaWidth / targetRatio;
             var verticalInset = (areaHeight - contentHeight) / 2;
             RdpFormsHost.Margin = new Thickness(0, verticalInset, 0, verticalInset);
@@ -768,8 +1372,39 @@ public partial class MainWindow : FluentWindow
         IntPtr lParam,
         ref bool handled)
     {
+        const int WmSetCursor = 0x0020;
         const int WmDisplayChange = 0x007E;
         const int WmExitSizeMove = 0x0232;
+        const int WmNcCalcSize = 0x0083;
+        const int WmNcHitTest = 0x0084;
+        const int HtClient = 1;
+
+        if (_isFullscreen)
+        {
+            // 非客户区命中/WindowChrome worker 可能仍会设置缩放光标；
+            // 全屏下直接把系统光标压回标准箭头。
+            if (message == WmSetCursor)
+            {
+                WindowNativeMethods.SetArrowCursor();
+                handled = true;
+                return new IntPtr(1);
+            }
+
+            // 全屏客户区直接等于窗口矩形，去掉任何非客户区。
+            if (message == WmNcCalcSize && wParam != IntPtr.Zero)
+            {
+                handled = true;
+                return IntPtr.Zero;
+            }
+
+            // 全屏下所有边缘都按客户区处理：即使系统仍保留 1px 非客户区，
+            // 也不会出现缩放光标或无效拖拽。
+            if (message == WmNcHitTest)
+            {
+                handled = true;
+                return new IntPtr(HtClient);
+            }
+        }
 
         if (message == WmDisplayChange && _isFullscreen)
         {
@@ -823,6 +1458,10 @@ public partial class MainWindow : FluentWindow
 
         // 重新贴合新尺寸；缩放模式与模糊提示都在 UpdateFullscreenScaling 里一并处理。
         ApplyFullscreenBounds();
+        if (_settings.Current.Session.AutomaticDesktopSize)
+        {
+            RequestAutomaticDesktopSize();
+        }
     }
 
     /// <summary>
@@ -831,6 +1470,7 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     private void OnDesktopSizeChanged(object? sender, EventArgs e)
     {
+        UpdateViewportContentLimit();
         if (!_isFullscreen)
         {
             return;

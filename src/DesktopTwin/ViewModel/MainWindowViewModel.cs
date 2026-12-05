@@ -94,10 +94,15 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _startupAppsEnabled;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
     private bool _isAdaptive = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
     private bool _keepAspectRatio = true;
+
+    [ObservableProperty]
+    private bool _isLocalGraphicsAccelerationEnabled;
 
     [ObservableProperty]
     private WindowPosition? _normalWindowPosition;
@@ -124,6 +129,9 @@ public partial class MainWindowViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(ShowDesktopCommand))]
     [NotifyCanExecuteChangedFor(nameof(ShowTaskViewCommand))]
     private bool _isWatchModeEnabled;
+
+    [ObservableProperty]
+    private bool _isRelativeMouseModeEnabled;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AudioButtonToolTip))]
@@ -187,11 +195,13 @@ public partial class MainWindowViewModel : ObservableObject
         _startupAppsEnabled = settings.Current.Session.StartupAppsEnabled;
         _isAdaptive = childSessionService.SmartSizingEnabled;
         _keepAspectRatio = childSessionService.KeepAspectRatio;
+        _isLocalGraphicsAccelerationEnabled = childSessionService.LocalGraphicsAccelerationEnabled;
         _normalWindowPosition = childSessionService.NormalWindowPosition;
         _smallWindowPosition = childSessionService.SmallWindowPosition;
         _sendSystemShortcutsToRemote = childSessionService.SendSystemShortcutsToRemote;
         _isAudioMuted = childSessionService.AudioMuted;
         _isWatchModeEnabled = childSessionService.WatchModeEnabled;
+        _isRelativeMouseModeEnabled = childSessionService.RelativeMouseModeEnabled;
         _isSmallWindowMode = settings.Current.Window.SmallWindowMode;
 
         foreach (var target in settings.Current.Launch.Targets)
@@ -374,36 +384,51 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 当前分辨率是否为 1920 × 1080。
     /// </summary>
+    public bool IsAutomaticResolution => _settings.Current.Session.AutomaticDesktopSize;
+
+    public bool IsAutomaticFullscreenResolution =>
+        _settings.Current.Session.UsesMainDesktopAutomaticSize;
+
+    public bool IsAutomaticWindowResolution =>
+        IsAutomaticResolution && !IsAutomaticFullscreenResolution;
+
+    public bool IsFixedResolution => !IsAutomaticResolution;
+
     public bool IsDefaultResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1920
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1920
         && _settings.Current.Session.DesktopHeight == 1080;
 
     /// <summary>
     /// 当前分辨率是否为 2560 × 1440。
     /// </summary>
     public bool IsQuadHdResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 2560
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 2560
         && _settings.Current.Session.DesktopHeight == 1440;
 
     /// <summary>
     /// 当前分辨率是否为 1600 × 900。
     /// </summary>
     public bool IsHdPlusResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1600
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1600
         && _settings.Current.Session.DesktopHeight == 900;
 
     /// <summary>
     /// 当前分辨率是否为 1280 × 720。
     /// </summary>
     public bool IsHdResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1280
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1280
         && _settings.Current.Session.DesktopHeight == 720;
 
     /// <summary>
     /// 当前分辨率不在预设列表里，也就是用户自定义的尺寸。
     /// </summary>
     public bool IsCustomResolutionSelected =>
-        !IsDefaultResolutionSelected
+        IsFixedResolution
+        && !IsDefaultResolutionSelected
         && !IsQuadHdResolutionSelected
         && !IsHdPlusResolutionSelected
         && !IsHdResolutionSelected;
@@ -411,8 +436,11 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 当前分辨率的显示文本，形如 <c>1920 × 1080</c>。
     /// </summary>
-    public string CurrentResolutionText =>
-        $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
+    public string CurrentResolutionText => IsAutomaticFullscreenResolution
+        ? Locale.Get("Menu.Resolution.AutomaticFullscreen")
+        : IsAutomaticResolution
+            ? Locale.Get("Menu.Resolution.Automatic")
+            : $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
 
     /// <summary>
     /// 分身桌面的宽高比。窗口锁定与全屏黑边都按它算——DesktopTwin 的分辨率可配，
@@ -423,11 +451,20 @@ public partial class MainWindowViewModel : ObservableObject
         get
         {
             var session = _settings.Current.Session;
-            return session.DesktopHeight > 0
-                ? (double)session.DesktopWidth / session.DesktopHeight
+            var size = session.AutomaticDesktopSize
+                ? _childSessionService.RenderedDesktopSize
+                : new System.Drawing.Size(session.DesktopWidth, session.DesktopHeight);
+            return size.Height > 0
+                ? (double)size.Width / size.Height
                 : 16d / 9d;
         }
     }
+
+    /// <summary>
+    /// 「保持宽高比」只在开启自适应缩放时生效。
+    /// 1:1 显示时画面本来就不缩放，用它裁切/留边没有意义。
+    /// </summary>
+    public bool EffectiveKeepAspectRatio => KeepAspectRatio && IsAdaptive;
 
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
@@ -2053,6 +2090,9 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void StopMcpService()
     {
+        // WGC 只为 MCP 截图服务；关闭 MCP 时一并释放常驻捕获会话。
+        _childSessionService.ResetWgcCapture();
+
         var server = _mcpServer;
         if (server is null)
         {
@@ -2161,6 +2201,30 @@ public partial class MainWindowViewModel : ObservableObject
 
 
     /// <summary>
+    /// 切换为自动分辨率：远端桌面跟随窗口视口大小。
+    /// </summary>
+    [RelayCommand]
+    private void UseAutomaticResolution()
+    {
+        if (Execute(_childSessionService.UseAutomaticDesktopSize))
+        {
+            NotifyResolutionChanged();
+        }
+    }
+
+    /// <summary>
+    /// 切换为自动（全屏）：跟随当前显示器/主桌面分辨率。
+    /// </summary>
+    [RelayCommand]
+    private void UseAutomaticFullscreenResolution()
+    {
+        if (Execute(_childSessionService.UseAutomaticFullscreenDesktopSize))
+        {
+            NotifyResolutionChanged();
+        }
+    }
+
+    /// <summary>
     /// 切换分辨率。参数形如 <c>1920x1080</c>。
     /// </summary>
     [RelayCommand]
@@ -2209,6 +2273,10 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void NotifyResolutionChanged()
     {
+        OnPropertyChanged(nameof(IsAutomaticResolution));
+        OnPropertyChanged(nameof(IsAutomaticFullscreenResolution));
+        OnPropertyChanged(nameof(IsAutomaticWindowResolution));
+        OnPropertyChanged(nameof(IsFixedResolution));
         OnPropertyChanged(nameof(IsDefaultResolutionSelected));
         OnPropertyChanged(nameof(IsQuadHdResolutionSelected));
         OnPropertyChanged(nameof(IsHdPlusResolutionSelected));
@@ -2216,6 +2284,7 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsCustomResolutionSelected));
         OnPropertyChanged(nameof(CurrentResolutionText));
         OnPropertyChanged(nameof(DesktopAspectRatio));
+        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
     }
 
     [RelayCommand]
@@ -2249,6 +2318,19 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         KeepAspectRatio = _childSessionService.KeepAspectRatio;
+        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
+    }
+
+    [RelayCommand]
+    private void ToggleLocalGraphicsAcceleration()
+    {
+        if (!Execute(() => _childSessionService.SetLocalGraphicsAcceleration(
+                !IsLocalGraphicsAccelerationEnabled)))
+        {
+            return;
+        }
+
+        IsLocalGraphicsAccelerationEnabled = _childSessionService.LocalGraphicsAccelerationEnabled;
     }
 
     [RelayCommand(CanExecute = nameof(CanToggleSendSystemShortcutsToRemote))]
@@ -2312,23 +2394,50 @@ public partial class MainWindowViewModel : ObservableObject
             enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
     }
 
+    [RelayCommand]
+    private void ToggleRelativeMouseMode()
+    {
+        var enabled = !IsRelativeMouseModeEnabled;
+        if (!Execute(() => _childSessionService.SetRelativeMouseMode(enabled)))
+        {
+            IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
+            return;
+        }
+
+        IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Get(IsRelativeMouseModeEnabled
+                ? "Notify.RelativeMouse.Requested"
+                : "Notify.RelativeMouse.Disabled"),
+            IsRelativeMouseModeEnabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
+    }
+
     [RelayCommand(CanExecute = nameof(CanToggleAudioMuted))]
     private void ToggleAudioMuted()
     {
         try
         {
-            var reconnectStarted = _childSessionService.SetAudioMuted(!IsAudioMuted);
+            var audioResult = _childSessionService.SetAudioMuted(!IsAudioMuted);
             IsAudioMuted = _childSessionService.AudioMuted;
-            IsAudioReconnectPending = reconnectStarted;
+            IsAudioReconnectPending = audioResult.ReconnectStarted;
             UpdateConnectionStatus();
 
             ShowNotification(
-            reconnectStarted ? Locale.Get("Notify.AudioApplying") : Locale.Get("Notify.AudioSaved"),
-                reconnectStarted
-                ? Locale.Get("Notify.Audio.Applying")
-                : IsAudioMuted
-                    ? Locale.Get("Notify.Audio.NextConnect.Muted")
-                    : Locale.Get("Notify.Audio.NextConnect.On"),
+                audioResult.ReconnectStarted
+                    ? Locale.Get("Notify.AudioApplying")
+                    : audioResult.AppliedImmediately
+                        ? Locale.Get("Notify.AudioApplied")
+                        : Locale.Get("Notify.AudioSaved"),
+                audioResult.ReconnectStarted
+                    ? Locale.Get("Notify.Audio.Applying")
+                    : audioResult.AppliedImmediately
+                        ? IsAudioMuted
+                            ? Locale.Get("Notify.AudioApplied.Muted")
+                            : Locale.Get("Notify.AudioApplied.On")
+                        : IsAudioMuted
+                            ? Locale.Get("Notify.Audio.NextConnect.Muted")
+                            : Locale.Get("Notify.Audio.NextConnect.On"),
                 InfoBarSeverity.Informational);
         }
         catch (Exception exception)
@@ -2859,6 +2968,34 @@ public partial class MainWindowViewModel : ObservableObject
         return true;
     }
 
+    internal void NotifyRelativeInputReady() =>
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Get("Notify.RelativeMouse.Requested"),
+            InfoBarSeverity.Informational,
+            TimeSpan.FromSeconds(8));
+
+    internal void NotifyRelativeInputFailure(string error) =>
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Format("Notify.RelativeMouse.ChannelFailed", error),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
+
+    internal void NotifyAutomaticResolutionUnavailable() =>
+        ShowNotification(
+            Locale.Get("Notify.AutomaticResolution.Title"),
+            Locale.Get("Notify.AutomaticResolution.Message"),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
+
+    internal void NotifyAutomaticResolutionReconnecting() =>
+        ShowNotification(
+            Locale.Get("Notify.AutomaticResolution.Title"),
+            Locale.Get("Notify.AutomaticResolution.Reconnecting"),
+            InfoBarSeverity.Informational,
+            TimeSpan.FromSeconds(10));
+
     private void ShowNotification(
         string title,
         string message,
@@ -2895,6 +3032,7 @@ public partial class MainWindowViewModel : ObservableObject
         IsTopmost = _childSessionService.TopmostEnabled;
         IsAdaptive = _childSessionService.SmartSizingEnabled;
         KeepAspectRatio = _childSessionService.KeepAspectRatio;
+        IsLocalGraphicsAccelerationEnabled = _childSessionService.LocalGraphicsAccelerationEnabled;
         SendSystemShortcutsToRemote = _childSessionService.SendSystemShortcutsToRemote;
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         IsAudioMuted = _childSessionService.AudioMuted;

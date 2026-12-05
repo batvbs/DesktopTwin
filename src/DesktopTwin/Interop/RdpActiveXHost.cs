@@ -62,6 +62,15 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     private DrawingSize? _pendingReconnectDesktopSize;
     private bool _smartSizingEnabled = true;
     private readonly RdpSmartSizingController _smartSizing;
+    private bool _displayReady;
+    private bool _localGraphicsEnabled;
+    private readonly RdpDisplayRequestController _displayRequests;
+    internal DrawingSize? ReportedDesktopSize { get; private set; }
+    [System.ComponentModel.DesignerSerializationVisibility(
+        System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal uint DesktopScaleFactor { get; set; } = 100;
+    internal bool LoginComplete => _displayReady;
+    internal event EventHandler? DesktopSizeChanged;
     private bool _inputBlocked;
     private bool _shellGateSelectionConfigured;
     private bool _useAlternateShell;
@@ -83,7 +92,16 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             ApplySmartSizing,
             callback => BeginInvoke(callback),
             RefreshSmartSizing);
+        _displayRequests = new RdpDisplayRequestController(ApplyDesktopDisplay, TimeProvider.System);
         Dock = DockStyle.Fill;
+        BackColor = System.Drawing.Color.Black;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // AxHost 默认背景是系统灰色；未覆盖满时会在黑底窗口里露出灰条。
+        BackColor = System.Drawing.Color.Black;
     }
 
     internal int ConnectedState
@@ -100,6 +118,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 CultureInfo.InvariantCulture);
         }
     }
+
+    /// <summary>
+    /// 当前这条 RDP 连接建立时是否关闭了音频重定向（静音启动/静音重连）。
+    /// 关闭时服务器不会发送音频，恢复声音只能重新连接；开启时可用 WASAPI
+    /// 在本机音频会话上静音/恢复，无需重连。
+    /// 每次 ConnectToChildSession 都会按本次实际写入/读回的模式重新设置。
+    /// </summary>
+    internal bool AudioRedirectionDisabledForCurrentConnection { get; private set; }
 
     /// <summary>
     /// 设置自动登录凭据的来源。每次发起连接时都会调用一次，取不到就退回交互式输入。
@@ -210,6 +236,10 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _connectionFailureReported = false;
         _lastConnectionDiagnostic = null;
         _disconnectRequested = false;
+        _displayReady = false;
+        ReportedDesktopSize = null;
+        _displayRequests.Reset();
+        AudioRedirectionDisabledForCurrentConnection = _audioMuted;
 
         ChildSessionNativeMethods.ClearRdpInputWindowCache(Handle);
         var client = GetRequiredOcx();
@@ -276,10 +306,49 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             AppLog.Warn("KeyboardHookMode 设置或读回失败，继续连接。", exception);
         }
         RunComStep(Locale.Get("Rdp.Step.AudioRedirection"), () =>
-            SetComProperty(
-                securedSettings,
-                "AudioRedirectionMode",
-                _audioMuted ? DisableRemoteAudio : RedirectAudioToClient));
+        {
+            var expectedAudioMode = _audioMuted ? DisableRemoteAudio : RedirectAudioToClient;
+            SetComProperty(securedSettings, "AudioRedirectionMode", expectedAudioMode);
+            var securedActual = GetComProperty(securedSettings, "AudioRedirectionMode");
+
+            // 不同版本的 ActiveX 可能只认 AdvancedSettings 上的一份副本；
+            // 两份都写，并记录读回值，便于确认重连后音频模式是否真的生效。
+            object? advancedActual = null;
+            try
+            {
+                var advancedSettings = GetComProperty(client, "AdvancedSettings5")
+                    ?? GetComProperty(client, "AdvancedSettings");
+                if (advancedSettings is not null)
+                {
+                    SetComProperty(advancedSettings, "AudioRedirectionMode", expectedAudioMode);
+                    advancedActual = GetComProperty(advancedSettings, "AudioRedirectionMode");
+                }
+            }
+            catch (Exception error) when (error is COMException
+                                              or TargetInvocationException { InnerException: COMException }
+                                              or InvalidCastException)
+            {
+                AppLog.Warn("写入 AdvancedSettings.AudioRedirectionMode 失败。", error);
+            }
+
+            AppLog.Info(
+                $"音频重定向模式：期望 {expectedAudioMode}，"
+                + $"SecuredSettings2 读回 {securedActual ?? "(空)"}，"
+                + $"AdvancedSettings 读回 {advancedActual ?? "(空)"}。");
+
+            // 以读回值判断本次连接究竟有没有音频流；读不到时退回本次请求值。
+            // 每次连接（包括重连）都会重新计算，避免沿用上一条连接的状态。
+            var securedDisabled = TryReadAudioRedirectionDisabled(securedActual);
+            var advancedDisabled = TryReadAudioRedirectionDisabled(advancedActual);
+            var disabled = securedDisabled == true || advancedDisabled == true;
+            if (securedDisabled is null && advancedDisabled is null)
+            {
+                disabled = _audioMuted;
+            }
+
+            AudioRedirectionDisabledForCurrentConnection = disabled;
+            AppLog.Info($"本次连接音频重定向：{(disabled ? "关闭（静音）" : "开启")}。");
+        });
         RunComStep(Locale.Get("Rdp.Step.ShellGate"), () =>
         {
             // 正常路径在连接前已清空 StartProgram/WorkDir，让标准 Explorer 成为
@@ -340,6 +409,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         });
         RunComStep(Locale.Get("Rdp.Step.RemoteWindowsKey"), () =>
             SetComProperty(advancedSettings, "EnableWindowsKey", 1));
+        ApplyAbsoluteMouseMode(client, advancedSettings);
         // 每次连接重新确认设置，同时作废上一连接遗留的异步重排。
         _smartSizing.Reset();
         _smartSizing.Apply(_smartSizingEnabled);
@@ -349,6 +419,22 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             var extendedSettings = (IMsRdpExtendedSettings)client;
             TrySetExtendedProperty(extendedSettings, "EnableZoom", true);
+            TrySetExtendedProperty(extendedSettings, nameof(DesktopScaleFactor), DesktopScaleFactor);
+            TrySetExtendedProperty(extendedSettings, "DeviceScaleFactor", (uint)100);
+            if (_localGraphicsEnabled)
+            {
+                var accepted = RdpLocalGraphicsOptions.Apply((name, enabled) =>
+                {
+                    object value = enabled;
+                    extendedSettings.set_Property(name, ref value);
+                });
+                AppLog.Info($"硬件加速：共享帧缓冲属性接受={accepted.FrameBuffer}，"
+                    + $"硬件解码属性接受={accepted.HardwareDecoding}。属性接受不代表运行时已经启用。");
+            }
+            else
+            {
+                AppLog.Info("硬件加速已关闭，不请求共享帧缓冲/硬件解码属性。");
+            }
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
 
@@ -434,6 +520,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// <summary>控件当前实际生效的自适应缩放状态（可能被临时覆盖，未写回设置）。</summary>
     internal bool IsSmartSizingActive => _smartSizingEnabled;
 
+    /// <summary>连接时是否请求本机画面加速属性；切换需重连。</summary>
+    internal void SetLocalGraphicsEnabled(bool enabled) => _localGraphicsEnabled = enabled;
+
     internal void SetSmartSizing(bool enabled)
     {
         _smartSizingEnabled = enabled;
@@ -465,6 +554,85 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         RunComStep(Locale.Get("Rdp.Step.DisplayScale"), () =>
             SetComProperty(advancedSettings, "SmartSizing", enabled));
     }
+
+    internal bool UpdateDesktopDisplay(RdpDisplaySettings settings)
+    {
+        if (!_displayReady || ConnectedState != 1) return true;
+        try
+        {
+            if (_displayRequests.Request(settings, ReportedDesktopSize))
+            {
+                AppLog.Info($"已请求窗口桌面尺寸 {settings.DesktopSize.Width}×{settings.DesktopSize.Height}，"
+                    + $"DPI={settings.ScaleFactor}%；实际尺寸等待 RDP 回调确认。");
+            }
+
+            return true;
+        }
+        catch (Exception error) when (error is COMException or MissingMemberException
+                                          or TargetInvocationException { InnerException: COMException })
+        {
+            AppLog.Warn("RDP 未接受窗口分辨率更新，保留当前桌面与等比显示，不自动重连。", error);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 只读取当前 RDP 桌面尺寸，不更新缓存、不触发事件。
+    /// 用于全屏缩放判断，避免缓存的尺寸过期导致误判 1:1 而出现滚动条。
+    /// </summary>
+    internal DrawingSize? ReadReportedDesktopSize()
+    {
+        if (!_displayReady || !IsHandleCreated || ConnectedState != 1)
+        {
+            return ReportedDesktopSize;
+        }
+
+        try
+        {
+            var client = GetRequiredOcx();
+            var width = Convert.ToInt32(
+                GetComProperty(client, "DesktopWidth"),
+                CultureInfo.InvariantCulture);
+            var height = Convert.ToInt32(
+                GetComProperty(client, "DesktopHeight"),
+                CultureInfo.InvariantCulture);
+            return width > 0 && height > 0
+                ? new DrawingSize(width, height)
+                : ReportedDesktopSize;
+        }
+        catch (Exception error) when (error is COMException
+                                          or TargetInvocationException { InnerException: COMException })
+        {
+            AppLog.Warn("读回远端桌面尺寸失败。", error);
+            return ReportedDesktopSize;
+        }
+    }
+
+    /// <summary>
+    /// 主动读回 RDP 控件的 DesktopWidth/DesktopHeight。
+    /// 某些服务端接受 UpdateSessionDisplaySettings 后不会及时触发
+    /// OnRemoteDesktopSizeChange，确认定时器需要主动刷新一次。
+    /// </summary>
+    internal void RefreshReportedDesktopSize()
+    {
+        if (ReadReportedDesktopSize() is not { } size || ReportedDesktopSize == size) return;
+        ReportedDesktopSize = size;
+        AppLog.Info($"RDP 尺寸读回确认 {size.Width}×{size.Height}。");
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+        _smartSizing.ScheduleRefresh();
+    }
+
+    private void ApplyDesktopDisplay(RdpDisplaySettings settings) =>
+        InvokeComMethod(
+            GetRequiredOcx(),
+            "UpdateSessionDisplaySettings",
+            (uint)settings.DesktopSize.Width,
+            (uint)settings.DesktopSize.Height,
+            settings.PhysicalWidth,
+            settings.PhysicalHeight,
+            (uint)0,
+            settings.ScaleFactor,
+            (uint)100);
 
     private void RefreshSmartSizing()
     {
@@ -757,6 +925,47 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     internal void SetAudioMuted(bool muted)
     {
         _audioMuted = muted;
+    }
+
+    private static bool? TryReadAudioRedirectionDisabled(object? value)
+    {
+        if (value is null or DBNull)
+        {
+            return null;
+        }
+
+        try
+        {
+            return Convert.ToInt32(value, CultureInfo.InvariantCulture) switch
+            {
+                RedirectAudioToClient => false,
+                DisableRemoteAudio => true,
+                _ => null
+            };
+        }
+        catch (Exception error) when (error is FormatException
+                                          or InvalidCastException
+                                          or OverflowException)
+        {
+            return null;
+        }
+    }
+
+
+
+    internal bool AbsoluteMouseModeResetAccepted { get; private set; }
+
+    private void ApplyAbsoluteMouseMode(object client, object advancedSettings)
+    {
+        var extendedSettings = (IMsRdpExtendedSettings)client;
+        AbsoluteMouseModeResetAccepted = RdpAbsoluteMouseOptions.Reset(
+            enabled =>
+            {
+                object value = enabled;
+                extendedSettings.set_Property("AllowRelativeMouseMode", ref value);
+            },
+            enabled => SetComProperty(advancedSettings, "RelativeMouseMode", enabled));
+        AppLog.Info($"原生 RDP 保持绝对模式，复位属性接受={AbsoluteMouseModeResetAccepted}。");
     }
 
     /// <summary>
@@ -1087,6 +1296,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
     internal void ReconnectToChildSession(DrawingSize desktopSize)
     {
+        // 连接还在建立时断开容易把刚登录的会话直接注销；先记下目标尺寸，
+        // 登录完成并稳定一小段时间后再重连。
+        if (_connectionAttemptInProgress)
+        {
+            _pendingReconnectDesktopSize = desktopSize;
+            return;
+        }
+
         if (_disconnectRequested || _pendingReconnectDesktopSize.HasValue)
         {
             _pendingReconnectDesktopSize = desktopSize;
@@ -1304,10 +1521,63 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
     private void OnLoginComplete()
     {
+        _displayReady = true;
+        _displayRequests.Reset();
+        var desktopSizeChanged = false;
+        try
+        {
+            var client = GetRequiredOcx();
+            var width = Convert.ToInt32(
+                GetComProperty(client, "DesktopWidth"),
+                CultureInfo.InvariantCulture);
+            var height = Convert.ToInt32(
+                GetComProperty(client, "DesktopHeight"),
+                CultureInfo.InvariantCulture);
+            if (width > 0 && height > 0)
+            {
+                ReportedDesktopSize = new DrawingSize(width, height);
+                desktopSizeChanged = true;
+            }
+        }
+        catch (Exception error) when (error is COMException
+                                          or TargetInvocationException { InnerException: COMException })
+        {
+            AppLog.Warn("登录后读取远端桌面尺寸失败，等待尺寸回调。", error);
+        }
+
+        // 订阅者异常不能跳过登录完成的收尾步骤，也不能被误当成尺寸读取失败。
+        if (desktopSizeChanged)
+        {
+            try { DesktopSizeChanged?.Invoke(this, EventArgs.Empty); }
+            catch (Exception error) { AppLog.Warn("通知远端桌面尺寸变化失败。", error); }
+        }
+
         _connectionAttemptInProgress = false;
         _connectionFailureReported = false;
         _lastConnectionDiagnostic = null;
         LoginCompleted?.Invoke(this, EventArgs.Empty);
+        _smartSizing.ScheduleRefresh();
+
+        // 连接建立期间收到的分辨率切换请求：等登录稳定后再按新尺寸重连，
+        // 避免在连接过程中断开导致会话被异常注销。
+        if (_pendingReconnectDesktopSize is { } deferred
+            && (ReportedDesktopSize is not { } reported
+                || Math.Abs(deferred.Width - reported.Width) > 2
+                || Math.Abs(deferred.Height - reported.Height) > 2))
+        {
+            _pendingReconnectDesktopSize = null;
+            ReconnectAfterLoginAsync(deferred);
+        }
+    }
+
+    private async void ReconnectAfterLoginAsync(DrawingSize desktopSize)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(true); }
+        catch (Exception) { return; }
+
+        if (IsDisposed || Disposing || _connectionAttemptInProgress) return;
+        try { BeginInvoke(new Action(() => ReconnectToChildSession(desktopSize))); }
+        catch (InvalidOperationException) { }
     }
 
     private void OnDisconnected(int disconnectReason)
@@ -2000,6 +2270,13 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
         public void OnRemoteDesktopSizeChange(int width, int height)
         {
+            if (width <= 0 || height <= 0) return;
+            var size = new DrawingSize(width, height);
+            if (owner.ReportedDesktopSize == size) return;
+            owner.ReportedDesktopSize = size;
+            AppLog.Info($"RDP 确认桌面尺寸 {width}×{height}。");
+            owner.DesktopSizeChanged?.Invoke(owner, EventArgs.Empty);
+            if (owner._displayReady) owner._smartSizing.ScheduleRefresh();
         }
 
         public void OnIdleTimeoutNotification()

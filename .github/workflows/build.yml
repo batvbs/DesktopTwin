@@ -33,8 +33,20 @@ jobs:
       - name: 校验常量单一来源
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build/verify-invariants.ps1
 
+      - name: 准备测试结果目录
+        run: New-Item -ItemType Directory -Path artifacts/test-results -Force | Out-Null
+
       - name: 单元测试
-        run: dotnet test DesktopTwin.sln -c Release --no-build --logger "console;verbosity=normal"
+        run: >
+          dotnet test DesktopTwin.sln -c Release --no-build
+          --logger "console;verbosity=normal"
+          --logger "trx"
+          --results-directory artifacts/test-results
+          --collect:"XPlat Code Coverage"
+
+      # 显式校验「所有发现的测试都执行且通过」，并守住新输入/显示核心类的覆盖率。
+      - name: 校验测试结果与核心覆盖率
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File build/verify-test-results.ps1 -ResultsDirectory artifacts/test-results
 
       # 一次产出两个版本：自带运行时的给普通用户，框架依赖的给已装 .NET 10 的机器。
       - name: 发布（自带运行时）
