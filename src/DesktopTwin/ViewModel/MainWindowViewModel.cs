@@ -3339,7 +3339,7 @@ public partial class MainWindowViewModel : ObservableObject
             }));
     }
 
-    private void OnAudioReconnectCompleted(object? sender, EventArgs e)
+    private void OnAudioReconnectCompleted(object? sender, bool confirmed)
     {
         _ = Application.Current.Dispatcher.BeginInvoke(
             DispatcherPriority.Normal,
@@ -3348,11 +3348,21 @@ public partial class MainWindowViewModel : ObservableObject
                 IsAudioReconnectPending = false;
                 IsAudioMuted = _childSessionService.AudioMuted;
                 UpdateConnectionStatus();
+                if (!confirmed)
+                {
+                    ShowNotification(
+                        Locale.Get("Notify.AudioSwitchFailed.Title"),
+                        Locale.Get("Svc.Status.AudioUnconfirmed"),
+                        InfoBarSeverity.Warning,
+                        TimeSpan.FromSeconds(8));
+                    return;
+                }
+
                 ShowNotification(
-            IsAudioMuted ? Locale.Get("Notify.Muted.Title") : Locale.Get("Notify.SoundOn.Title"),
+                    IsAudioMuted ? Locale.Get("Notify.Muted.Title") : Locale.Get("Notify.SoundOn.Title"),
                     IsAudioMuted
-                ? Locale.Get("Notify.Muted.Message")
-                : Locale.Get("Notify.SoundOn.Message"),
+                        ? Locale.Get("Notify.Muted.Message")
+                        : Locale.Get("Notify.SoundOn.Message"),
                     InfoBarSeverity.Success);
             }));
     }

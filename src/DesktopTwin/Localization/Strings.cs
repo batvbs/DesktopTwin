@@ -399,6 +399,7 @@ internal static class Strings
         Pair("Svc.Target.Child", "桌面分身"),
         Pair("Svc.Target.Local", "本机"),
         Pair("Svc.Status.SystemShortcuts", "系统组合键已改为在{0}生效"),
+        Pair("Svc.Status.AudioUnconfirmed", "音频设置已保存，但本次重连未能确认实际状态"),
         Pair("Svc.Status.AudioOff", "分身声音已关闭"),
         Pair("Svc.Status.AudioOn", "分身声音已开启"),
         Pair("Svc.Status.WatchModeOn", "已进入观看模式，本机鼠标和键盘不会进入桌面分身"),

@@ -152,6 +152,8 @@ public sealed class ChildSessionService : IDisposable
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
     private DrawingSize? _resolutionConfirmationPendingFor;
+    private DrawingSize? _inFlightFixedSizeTarget;
+    private int _inFlightFixedSizeGeneration;
     private int _fixedDesktopSizeGeneration;
     private bool _watchModeVerified;
     private bool _statusTickInProgress;
@@ -220,7 +222,7 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>
     /// 音频静音切换后的自动重连已完成。
     /// </summary>
-    public event EventHandler? AudioReconnectCompleted;
+    public event EventHandler<bool>? AudioReconnectCompleted;
 
     /// <summary>
     /// 因为目标程序要求管理员权限，自动启动被跳过，需要用户手动确认。
@@ -1804,6 +1806,9 @@ public sealed class ChildSessionService : IDisposable
                 () => VisualTreeHelper.GetDpi(window).DpiScaleX);
             var requested = RdpDisplaySettings.FromClientPixels(width, height, dpi);
             var targetSize = requested.DesktopSize;
+            // 让无关的设置重连在接管时能把仍未确认的固定目标一起带走。
+            _inFlightFixedSizeTarget = targetSize;
+            _inFlightFixedSizeGeneration = generation;
 
             // Windows 登录界面可能锁定分辨率。登录完成前不提交任何
             // UpdateSessionDisplaySettings，等真正进入桌面后再按最新目标发一次。
@@ -1963,6 +1968,15 @@ public sealed class ChildSessionService : IDisposable
                 }
             }
         }
+        finally
+        {
+            // 本次在途请求结束（成功、失败或被接管）后清掉共享标记；
+            // 若已被新一代固定请求替换则不要动它的标记。
+            if (_inFlightFixedSizeGeneration == generation)
+            {
+                _inFlightFixedSizeTarget = null;
+            }
+        }
     }
 
     /// <summary>
@@ -1977,10 +1991,13 @@ public sealed class ChildSessionService : IDisposable
     {
         // 被新的固定分辨率请求取代时，由新请求自己维护待确认状态；
         // 用户主动切回主桌面导致的断开也不能再写“未确认”状态。
+        // 若替代重连已经接管并清空了在途目标，旧等待者不要再覆盖。
         if (generation != _fixedDesktopSizeGeneration
             || settingsGeneration == _settingsReconnectGeneration
             || _settingsReconnectGeneration == _intentionalDisconnectGeneration
-            || AutomaticDesktopSizeEnabled)
+            || AutomaticDesktopSizeEnabled
+            || (_inFlightFixedSizeGeneration == generation
+                && _inFlightFixedSizeTarget is null))
         {
             return;
         }
@@ -4453,7 +4470,16 @@ public sealed class ChildSessionService : IDisposable
 
             if (appliedChanges.HasFlag(RdpSettingChange.Audio))
             {
-                AudioReconnectCompleted?.Invoke(this, EventArgs.Empty);
+                // 两份读回一致且与请求一致才算确认；读回未知或不符时
+                // 只报告“已保存”，不要显示成音频已生效。
+                var audioConfirmed =
+                    rdpHost.AudioRedirectionDisabledForCurrentConnection == AudioMuted;
+                if (!audioConfirmed)
+                {
+                    RefreshState(Locale.Get("Svc.Status.AudioUnconfirmed"));
+                }
+
+                AudioReconnectCompleted?.Invoke(this, audioConfirmed);
             }
         }
         else
@@ -4906,6 +4932,20 @@ public sealed class ChildSessionService : IDisposable
 
         // 新一次设置切换作废上一轮还在等待/延时中的重试，避免两次重连叠加；
         // 新的重连会带上当前所有待应用设置。
+        // 若还有在途的固定分辨率，由这次设置重连接管：把 Resolution 一起
+        // 带上，让重连后的登录流程用实时报告确认它，而不是等旧等待者
+        // 恢复后再补记（那时可能已经错过正确时机）。
+        DrawingSize? transferredFixedTarget = null;
+        if (!settingChange.HasFlag(RdpSettingChange.Resolution)
+            && _inFlightFixedSizeTarget is { } fixedTarget
+            && _inFlightFixedSizeGeneration == _fixedDesktopSizeGeneration)
+        {
+            transferredFixedTarget = fixedTarget;
+            settingChange |= RdpSettingChange.Resolution;
+            _resolutionConfirmationPendingFor = fixedTarget;
+            _inFlightFixedSizeTarget = null;
+        }
+
         var previousGeneration = _settingsReconnectGeneration;
         var previousRetryInProgress = _rdpSettingsReconnectRetryInProgress;
         var previousRetriesRemaining = _rdpSettingsReconnectRetriesRemaining;
@@ -4926,6 +4966,12 @@ public sealed class ChildSessionService : IDisposable
             _pendingRdpSettingChanges = previousSettingChanges;
             // 替代重连没有启动成功：恢复旧代次、旧的设置重试状态，
             // 让之前仍在等待的设置重试继续有效。
+            if (transferredFixedTarget is { } transferred)
+            {
+                _resolutionConfirmationPendingFor = null;
+                _inFlightFixedSizeTarget = transferred;
+            }
+
             _settingsReconnectGeneration = previousGeneration;
             _rdpSettingsReconnectRetryInProgress = previousRetryInProgress;
             _rdpSettingsReconnectRetriesRemaining = previousRetriesRemaining;
