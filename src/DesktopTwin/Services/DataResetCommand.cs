@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace DesktopTwin.Services;
@@ -378,9 +379,26 @@ internal static class DataResetCommand
                 return (-1, string.Empty);
             }
 
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(30_000);
-            return (process.HasExited ? process.ExitCode : -1, output);
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var errorTask = process.StandardError.ReadToEndAsync();
+            var outputCompleted = Task.WhenAll(outputTask, errorTask)
+                .Wait(TimeSpan.FromSeconds(30));
+            var exited = process.WaitForExit(outputCompleted ? 1_000 : 0);
+            if (!outputCompleted || !exited)
+            {
+                // 子进程可能卡在输出管道上；先结束整棵进程树，再给读取
+                // 任务一个很短的收尾时间，避免清空流程被永久阻塞。
+                try { process.Kill(entireProcessTree: true); } catch { }
+                _ = Task.WhenAll(outputTask, errorTask).Wait(TimeSpan.FromSeconds(2));
+                return (
+                    -1,
+                    outputTask.Status == TaskStatus.RanToCompletion
+                        ? outputTask.Result
+                        : string.Empty);
+            }
+
+            _ = errorTask.Result;
+            return (process.ExitCode, outputTask.Result);
         }
         catch (Exception exception) when (exception is InvalidOperationException
                                               or System.ComponentModel.Win32Exception

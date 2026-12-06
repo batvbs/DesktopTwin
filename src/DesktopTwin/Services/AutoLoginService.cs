@@ -614,7 +614,7 @@ internal sealed class AutoLoginService : IDisposable
 
         var cancellation = new CancellationTokenSource();
         _watchCancellation = cancellation;
-        _ = Task.Run(() => WatchAsync(cancellation.Token));
+        _ = Task.Run(() => WatchAsync(cancellation));
     }
 
     /// <summary>
@@ -653,8 +653,11 @@ internal sealed class AutoLoginService : IDisposable
         StopWatching();
     }
 
-    private async Task WatchAsync(CancellationToken token)
+    private async Task WatchAsync(CancellationTokenSource cancellation)
     {
+        var token = cancellation.Token;
+        try
+        {
         var deadline = DateTime.UtcNow + WatchDuration;
         var attempts = 0;
 
@@ -696,6 +699,17 @@ internal sealed class AutoLoginService : IDisposable
             {
                 AppLog.Warn("自动登录：已达到本次连接的重试上限，停止自动填写。");
             }
+        }
+        }
+        finally
+        {
+            if (ReferenceEquals(_watchCancellation, cancellation))
+            {
+                _watchCancellation = null;
+                _watchForce = false;
+            }
+
+            cancellation.Dispose();
         }
     }
 

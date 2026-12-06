@@ -1942,7 +1942,9 @@ public sealed class ChildSessionService : IDisposable
                         return 1;
                     }
 
-                    return connected;
+                    // 已连上但登录还没完成：不能报告成功，否则调用方会把
+                    // 分辨率请求当成已提交；继续等待登录完成。
+                    return connected == 1 ? 2 : connected;
                 }
                 catch (Exception error) when (error is not OutOfMemoryException
                                                   and not StackOverflowException)

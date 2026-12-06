@@ -85,6 +85,7 @@ public partial class MainWindow : FluentWindow
     private readonly DispatcherTimer _displayResizeTimer;
     private readonly DispatcherTimer _displayConfirmationTimer;
     private RdpDisplaySettings? _pendingDisplaySettings;
+    private RdpDisplaySettings? _supersededDisplaySettings;
     private int _displayRetryCount;
     private bool _displayRequestRejected;
     private long _displayRequestReportVersion;
@@ -429,6 +430,7 @@ public partial class MainWindow : FluentWindow
         if (_pendingDisplaySettings is { } pending && pending != settings)
         {
             _displayConfirmationTimer.Stop();
+            _supersededDisplaySettings = pending;
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
             _displayRequestRejected = false;
@@ -485,7 +487,10 @@ public partial class MainWindow : FluentWindow
             && pendingTarget == settings
             && _displayConfirmationTimer.IsEnabled)
         {
-            if (SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize))
+            if (!_displayRequestRejected
+                && SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize)
+                && (!_displayRequireFreshReport
+                    || RdpHost.DesktopSizeReportVersion > _displayRequestReportVersion))
             {
                 _displayConfirmationTimer.Stop();
                 _pendingDisplaySettings = null;
@@ -513,7 +518,8 @@ public partial class MainWindow : FluentWindow
             + $"请求 {settings.DesktopSize.Width}×{settings.DesktopSize.Height}，"
             + $"全屏={_isFullscreen}，视口保持宽高比={RdpViewport.KeepAspectRatio}。");
 
-        var previousPending = _pendingDisplaySettings;
+        var previousPending = _pendingDisplaySettings ?? _supersededDisplaySettings;
+        _supersededDisplaySettings = null;
         var reportVersionBeforeRequest = RdpHost.DesktopSizeReportVersion;
         var update = RdpHost.RequestDesktopDisplay(settings);
         if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)

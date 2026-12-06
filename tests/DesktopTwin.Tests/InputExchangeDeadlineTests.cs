@@ -221,9 +221,17 @@ public sealed class InputExchangeDeadlineTests
 
         var disposeTask = Task.Run(deadline.Dispose);
         await Task.Delay(100);
-        Assert.False(disposeTask.IsCompleted, "Dispose must wait for the in-flight callback.");
+        try
+        {
+            Assert.False(disposeTask.IsCompleted, "Dispose must wait for the in-flight callback.");
+        }
+        finally
+        {
+            // 断言失败时也必须释放回调，否则 registration.Dispose 会等待
+            // 一个永远阻塞的 CancellationToken 回调，测试进程会挂住。
+            release.TrySetResult();
+        }
 
-        release.SetResult();
         await observeTask.WaitAsync(TimeSpan.FromSeconds(5));
         await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
     }

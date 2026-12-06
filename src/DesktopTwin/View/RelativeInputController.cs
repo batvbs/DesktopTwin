@@ -126,8 +126,9 @@ internal sealed class RelativeInputController : IDisposable
         if (!_foregroundActive)
         {
             // 重新回到前台后，后台期间缓存的光标/菜单状态可能已经过期。
-            // 必须等接收端发布一份新状态，再决定是否开始捕获。
+            // 记录当前水位，再等待终端发布更新的状态，避免使用旧回复。
             _foregroundActive = true;
+            _backgroundStatusSequence = session.Status?.Sequence ?? _backgroundStatusSequence;
             _requiresFreshStatus = true;
         }
 
@@ -270,6 +271,10 @@ internal sealed class RelativeInputController : IDisposable
         _session?.Dispose();
         _session = null;
         _sessionId = null;
+        // 新会话的序号从 1 重新开始，不能沿用旧会话的水位或前台状态。
+        _foregroundActive = false;
+        _backgroundStatusSequence = 0;
+        _requiresFreshStatus = false;
     }
     public void Dispose()
     {
