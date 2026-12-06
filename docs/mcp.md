@@ -161,7 +161,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | --- | --- | --- |
 | `desktop_terminal_exec` | 在分身会话里执行命令并返回合并输出和退出码 | `command`；可选 `workingDirectory`、`timeoutMs`、`elevated` |
 
-命令通过临时计划任务在目标会话中启动；`elevated=true` 使用最高可用令牌，因此即使分身端代理是普通权限也能执行管理员命令。输出按 OEM 代码页解码，单次最多返回 200,000 个字符；超时后会结束整棵进程树。`timedOut=true` 表示命令被超时终止，`exitCode=-1` 表示没有拿到有效退出码。命令是真正的终端执行能力，只应把 MCP 令牌交给可信客户端。
+命令通过临时计划任务在目标会话中启动；`elevated=true` 使用最高可用令牌，因此即使分身端代理是普通权限也能执行管理员命令。`elevated=true` 默认需要用户在桌面授权窗口中确认，除非在 MCP 菜单中开启「自动允许MCP提权」；内置 Administrator 或关闭 UAC 时没有普通权限令牌，会直接放行并记录日志。输出按 OEM 代码页解码，单次最多返回 200,000 个字符；超时后会结束整棵进程树。`timedOut=true` 表示命令被超时终止，`exitCode=-1` 表示没有拿到有效退出码。命令是真正的终端执行能力，只应把 MCP 令牌交给可信客户端。
 
 ### 窗口与进程
 
@@ -178,8 +178,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 进程操作的权限由 `elevated` 控制：
 
-- `elevated=false`（默认）：走子会话内的 `SessionAgent`。代理以管理员权限运行时，会取当前用户令牌的 linked limited token 启动或结束普通权限进程；代理降级为普通权限时直接使用代理自身令牌。
-- `elevated=true`：始终由主进程执行。启动通过临时计划任务在分身会话里以最高令牌运行目标程序，结束直接使用主进程管理员令牌；不依赖代理是否降级。
+- `elevated=false`（默认）：走子会话内的 `SessionAgent`。代理以管理员权限运行时，会取当前用户令牌的 linked limited token 结束普通权限进程；没有 limited token 时使用代理自身令牌。结束失败直接返回失败，不会回过头申请主进程管理员授权。
+- `elevated=true`：始终由主进程执行。启动通过临时计划任务在分身会话里以最高令牌运行目标程序，结束直接使用主进程管理员令牌；默认需要用户在授权窗口中确认，除非开启「自动允许MCP提权」。内置 Administrator 或关闭 UAC 时没有普通权限令牌，直接放行并记录日志。
 - 提权启动会尽力返回 `processId`：主进程在启动前后枚举同会话、同路径的进程并轮询新增 PID；10 秒内无法确认时返回 `processId=null` 和 `warning`，可再用 `desktop_list_processes` 查找。
 - 如果当前账户没有可用的普通权限令牌（内置 Administrator 或关闭 UAC），`elevated=false` 实际仍以管理员权限执行；返回 `elevated=true` 并附 `warning`，不会假装已经降权。
 - 仍然拒绝结束 `DesktopTwin.Agent.exe` 自身和宿主进程。
@@ -219,7 +219,8 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 - **默认关闭**，必须由用户在 DesktopTwin 菜单中显式启用。
 - **仅 IPv4 环回**：监听地址是 `127.0.0.1`，不监听 `0.0.0.0`、IPv6 或局域网地址。
 - **随机路径令牌**：每次需要生成时使用 256 位随机令牌；不知道 URL 就不能进入 MCP 处理流程。
-- **令牌独立存储**：令牌不在 `settings.json` 里，而是保存到 `%ProgramData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 只授予 `Administrators` 与 `SYSTEM`，不按当前用户授权，也不继承父目录权限。中等完整性进程无法直接读取。
+- **令牌独立存储**：令牌和「自动允许MCP提权」开关保存在 `%LocalAppData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 授予 `Administrators`/`SYSTEM` 完全控制、当前用户只读，不继承父目录权限。普通权限客户端可以读取令牌，但不能修改令牌或提权开关。
+- **提权授权**：`desktop_terminal_exec`/`desktop_launch_process` 的 `elevated=true`，以及 `desktop_kill_process` 的主进程管理员路径，默认弹出授权窗口；用户可在窗口中勾选“不再询问”并持久化开关，或在 MCP 菜单中开启「自动允许MCP提权」。内置 Administrator 或关闭 UAC 时没有普通权限令牌，跳过授权并记录日志；无法确认是否存在降权边界时按需要授权处理。其他会话工具不代表本机提权能力，不触发该授权窗口。
 - **精确 Bearer 校验**：配置会附带 `Authorization: Bearer <令牌>`。请求带了错误的认证头会被拒绝；不带认证头时仍由随机 URL 路径承担主要认证，便于只配置 URL 的客户端使用。
 - **Host / Origin 校验**：拒绝非环回主机名和外部网页来源，降低 DNS rebinding 与浏览器跨站调用风险。
 - **命名管道认证**：管理员权限代理的管道 ACL 只授予 `Administrators` 和 `SYSTEM`，并要求客户端进程是同一用户的高完整性令牌；降级代理保留当前用户 ACL。每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。
@@ -256,7 +257,8 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 | 收到「分身端代理降级运行」通知 | 管理员权限启动失败，代理已改用普通权限；管理员窗口的 UIA/键鼠不可用，`elevated=true` 的启动/结束仍由主进程处理 |
 | 提权启动返回 `processId=null` | 计划任务已拉起进程，但 10 秒内未能确认新增 PID；用 `desktop_list_processes` 查找目标进程 |
 | `elevated=false` 返回 `elevated=true` | 当前账户没有 linked limited token（内置 Administrator 或关闭 UAC），实际使用了管理员令牌；结果中的 `warning` 会说明 |
-| 无法读取 `mcp-token.json` | 令牌文件只允许 Administrators/SYSTEM 读写；以管理员身份启动 DesktopTwin，或检查文件 ACL |
+| 无法读取 `mcp-token.json` | 令牌文件位于 `%LocalAppData%\DesktopTwin\Secrets\mcp-token.json`；确认当前用户对该文件有读取权限，且 ACL 未被其他安全软件改写 |
+| MCP 提权操作一直弹窗 | 在 MCP 菜单中开启「自动允许MCP提权」，或在授权窗口勾选“不再询问”；内置 Administrator/关闭 UAC 时本就不会弹窗 |
 | 终端返回 `timedOut=true` | 命令超过 `timeoutMs`，进程树已被强制结束；可提高超时或缩短命令 |
 | 客户端连不上但地址正确 | 检查客户端是否支持 `type: "http"`；确认没有代理拦截 `127.0.0.1`；确认地址中的令牌没有被截断 |
 | 修改启用状态后工具失效 | DesktopTwin 会同步并可能重启 `SessionAgent`；等待状态恢复为「MCP 已就绪」后重试 |

@@ -1,9 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
+using DesktopTwin.Interop;
+using DesktopTwin.Localization;
 
 namespace DesktopTwin.Services;
 
@@ -89,17 +94,28 @@ internal sealed class McpHostController : IMcpHostController
     private readonly Func<CancellationToken, Task<bool>> _startSession;
     private readonly Func<CancellationToken, Task> _logoffSession;
     private readonly Dispatcher? _dispatcher;
+    private readonly Func<bool> _allowElevated;
+    private readonly Func<McpElevationRequest, CancellationToken, Task<bool>>? _requestElevation;
+    private int _noLimitedTokenLogged;
+    private static readonly JsonSerializerOptions ConsentJsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     public McpHostController(
         ChildSessionService session,
         Func<CancellationToken, Task<bool>> startSession,
         Func<CancellationToken, Task> logoffSession,
-        Dispatcher? dispatcher)
+        Dispatcher? dispatcher,
+        Func<bool>? allowElevated = null,
+        Func<McpElevationRequest, CancellationToken, Task<bool>>? requestElevation = null)
     {
         _session = session;
         _startSession = startSession;
         _logoffSession = logoffSession;
         _dispatcher = dispatcher;
+        _allowElevated = allowElevated ?? (static () => false);
+        _requestElevation = requestElevation;
     }
 
     public bool Handles(string toolName) =>
@@ -394,6 +410,19 @@ internal sealed class McpHostController : IMcpHostController
                 "当前没有已登录的分身会话。请先调用 desktop_session_start。");
         }
 
+        if (elevated)
+        {
+            var denied = await AuthorizeElevatedAsync(
+                new McpElevationRequest(
+                    "desktop_launch_process",
+                    FormatLaunchRequest(target, launchArguments, workingDirectory)),
+                cancellationToken).ConfigureAwait(false);
+            if (denied is not null)
+            {
+                return denied;
+            }
+        }
+
         int? processId;
         try
         {
@@ -472,18 +501,28 @@ internal sealed class McpHostController : IMcpHostController
 
         try
         {
-            using var process = System.Diagnostics.Process.GetProcessById(processId);
-            if (process.SessionId != childSessionId.Value)
+            if (!ProcessNativeMethods.TryGetProcessIdentity(
+                    processId,
+                    out var identity,
+                    out var identityError))
+            {
+                return McpHostResult.Failure(
+                    "invalid_process",
+                    new System.ComponentModel.Win32Exception(identityError).Message);
+            }
+
+            if (identity.SessionId != (uint)childSessionId.Value)
             {
                 return McpHostResult.Failure(
                     "invalid_process",
                     "目标进程不属于当前分身会话。");
             }
 
-            if (process.Id == Environment.ProcessId
+            var imageName = Path.GetFileName(identity.ImagePath);
+            if (processId == Environment.ProcessId
                 || string.Equals(
-                    process.ProcessName,
-                    "DesktopTwin.Agent",
+                    imageName,
+                    "DesktopTwin.Agent.exe",
                     StringComparison.OrdinalIgnoreCase))
             {
                 return McpHostResult.Failure(
@@ -491,41 +530,61 @@ internal sealed class McpHostController : IMcpHostController
                     "拒绝结束 DesktopTwin 自身或分身控制代理。");
             }
 
-            process.Kill(entireProcessTree: false);
-            using var exitTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            exitTimeout.CancelAfter(TimeSpan.FromSeconds(5));
-            try
+            var denied = await AuthorizeElevatedAsync(
+                new McpElevationRequest(
+                    "desktop_kill_process",
+                    FormatKillRequest(processId, imageName)),
+                cancellationToken).ConfigureAwait(false);
+            if (denied is not null)
             {
-                await process.WaitForExitAsync(exitTimeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // 只发出结束请求不等于确认退出；不能报告 terminated=true。
-                return McpHostResult.Failure(
-                    "terminate_timeout",
-                    "已发出结束进程请求，但 5 秒内未确认进程退出。");
+                return denied;
             }
 
-            return McpHostResult.Success(new JsonObject
+            const int errorInvalidData = 13;
+            const int errorTimeout = 1460;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ProcessNativeMethods.TryTerminateProcessExact(
+                    processId,
+                    identity.SessionId,
+                    identity.CreationTimeUtc,
+                    identity.ImagePath,
+                    timeoutMilliseconds: 5000,
+                    out var terminated,
+                    out var errorCode))
+            {
+                if (errorCode == errorInvalidData)
+                {
+                    return McpHostResult.Failure(
+                        "invalid_process",
+                        "目标进程在授权期间已退出或 PID 已被复用，拒绝结束进程。");
+                }
+
+                if (errorCode == errorTimeout)
+                {
+                    return McpHostResult.Failure(
+                        "terminate_timeout",
+                        "已发出结束进程请求，但 5 秒内未确认进程退出。");
+                }
+
+                return McpHostResult.Failure(
+                    "kill_failed",
+                    new System.ComponentModel.Win32Exception(errorCode).Message);
+            }
+
+            var response = new JsonObject
             {
                 ["processId"] = processId,
                 ["terminated"] = true,
                 ["elevated"] = true,
                 ["requestedElevated"] = true,
                 ["via"] = "host"
-            });
-        }
-        catch (ArgumentException)
-        {
-            return McpHostResult.Success(new JsonObject
+            };
+            if (!terminated)
             {
-                ["processId"] = processId,
-                ["terminated"] = true,
-                ["elevated"] = true,
-                ["requestedElevated"] = true,
-                ["via"] = "host",
-                ["note"] = "进程已经退出。"
-            });
+                response["note"] = "进程已经退出。";
+            }
+
+            return McpHostResult.Success(response);
         }
         catch (OperationCanceledException)
         {
@@ -556,6 +615,19 @@ internal sealed class McpHostController : IMcpHostController
             ? parsedTimeout
             : 30_000;
         var elevated = TryReadBool(arguments, "elevated", out var parsedElevated) && parsedElevated;
+
+        if (elevated)
+        {
+            var denied = await AuthorizeElevatedAsync(
+                new McpElevationRequest(
+                    "desktop_terminal_exec",
+                    FormatCommandRequest(command, workingDirectory)),
+                cancellationToken).ConfigureAwait(false);
+            if (denied is not null)
+            {
+                return denied;
+            }
+        }
 
         try
         {
@@ -591,6 +663,71 @@ internal sealed class McpHostController : IMcpHostController
             return McpHostResult.Failure("terminal_failed", exception.Message);
         }
     }
+
+    private async Task<McpHostResult?> AuthorizeElevatedAsync(
+        McpElevationRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_allowElevated())
+        {
+            return null;
+        }
+
+        var boundary = McpElevationBoundaryDetector.Evaluate();
+        if (boundary == McpElevationBoundary.NoLimitedToken)
+        {
+            if (Interlocked.Exchange(ref _noLimitedTokenLogged, 1) == 0)
+            {
+                AppLog.Info("当前账户没有 linked limited token，MCP 提权操作无需逐次授权。");
+            }
+
+            return null;
+        }
+
+        if (_requestElevation is null)
+        {
+            return McpHostResult.Failure(
+                "elevation_denied",
+                Locale.Get("Mcp.Error.ElevationDenied"));
+        }
+
+        return await _requestElevation(request, cancellationToken).ConfigureAwait(false)
+            ? null
+            : McpHostResult.Failure(
+                "elevation_denied",
+                Locale.Get("Mcp.Error.ElevationDenied"));
+    }
+
+    private static string FormatCommandRequest(
+        string command,
+        string? workingDirectory) =>
+        FormatField("command", command)
+        + (string.IsNullOrWhiteSpace(workingDirectory)
+            ? string.Empty
+            : "\n\n" + FormatField("workingDirectory", workingDirectory));
+
+    private static string FormatLaunchRequest(
+        string target,
+        string arguments,
+        string? workingDirectory) =>
+        FormatField("target", target)
+        + (string.IsNullOrWhiteSpace(arguments)
+            ? string.Empty
+            : "\n\n" + FormatField("arguments", arguments))
+        + (string.IsNullOrWhiteSpace(workingDirectory)
+            ? string.Empty
+            : "\n\n" + FormatField("workingDirectory", workingDirectory));
+
+    private static string FormatKillRequest(int processId, string? processName) =>
+        "processId:\n"
+        + processId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        + (string.IsNullOrWhiteSpace(processName)
+            ? string.Empty
+            : "\n\n" + FormatField("process", processName));
+
+    // 用 JSON 编码字段值，避免命令/参数里的换行伪造另一个字段标签。
+    private static string FormatField(string name, string value) =>
+        name + ":\n" + JsonSerializer.Serialize(value, ConsentJsonOptions);
 
     private JsonObject BuildStatus()
     {

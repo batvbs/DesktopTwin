@@ -50,6 +50,7 @@ public partial class MainWindowViewModel : ObservableObject
     private GlobalHotkeyService? _globalHotkey;
     private McpLoopbackServer? _mcpServer;
     private string _mcpAccessToken = string.Empty;
+    private readonly SemaphoreSlim _mcpElevationConsentGate = new(1, 1);
     private bool _mcpTokenRotationNoticeShown;
     private Window? _hotkeyWindow;
     private DiagnosticsWindow? _diagnosticsWindow;
@@ -177,6 +178,9 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _mcpEnabled;
 
     [ObservableProperty]
+    private bool _allowMcpElevated;
+
+    [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyMcpClientConfigCommand))]
     private bool _isMcpListening;
 
@@ -217,6 +221,7 @@ public partial class MainWindowViewModel : ObservableObject
         _autoLoginEnabled = settings.Current.Automation.AutoLoginEnabled;
         _hasAutoLoginPassword = childSessionService.AutoLogin?.HasStoredPassword == true;
         _mcpEnabled = settings.Current.Mcp.Enabled;
+        AllowMcpElevated = McpTokenStore.TryReadState().AllowElevated;
 
         // 管道名/端口仍保存在设置里；访问令牌改放管理员 ACL 保护的独立文件。
         if (McpSecretStore.Ensure(settings.Current.Mcp))
@@ -228,9 +233,11 @@ public partial class MainWindowViewModel : ObservableObject
         {
             try
             {
-                _mcpAccessToken = McpTokenStore.Ensure(
+                var state = McpTokenStore.Ensure(
                     settings.SettingsPath,
                     createIfMissing: true);
+                _mcpAccessToken = state.Token;
+                AllowMcpElevated = state.AllowElevated;
             }
             catch (Exception exception)
             {
@@ -1097,6 +1104,27 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 切换是否自动允许 MCP 提权操作；值保存在受保护的令牌文件中。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleMcpElevated()
+    {
+        var target = !AllowMcpElevated;
+        try
+        {
+            var state = McpTokenStore.SetAllowElevated(_settings.SettingsPath, target);
+            AdoptMcpTokenState(state);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("保存 MCP 提权开关失败。", exception);
+            // 菜单已经先切换了勾选状态；持久化失败时通知绑定回到真实值。
+            OnPropertyChanged(nameof(AllowMcpElevated));
+            ShowError(exception);
+        }
+    }
+
+    /// <summary>
     /// 复制可直接粘贴到 MCP 客户端配置里的 JSON。
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanCopyMcpClientConfig))]
@@ -1138,6 +1166,149 @@ public partial class MainWindowViewModel : ObservableObject
         {
             ShowError(exception);
         }
+    }
+
+    private void AdoptMcpTokenState(McpTokenStore.McpTokenState state)
+    {
+        AllowMcpElevated = state.AllowElevated;
+        if (string.Equals(state.Token, _mcpAccessToken, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (_mcpServer is not null)
+        {
+            try
+            {
+                _mcpServer.Dispose();
+            }
+            catch (Exception exception)
+            {
+                // 停止未确认成功时保留引用，后续 Stop/重试仍能访问它；
+                // 不要在这个状态下启动第二个监听器。
+                AppLog.Warn("令牌轮换后停止旧 MCP 监听器失败，保留旧实例。", exception);
+                _mcpEnablementCoordinator.RollbackAfterFailure(
+                    Locale.Get("Notify.McpFailed.Title"),
+                    exception.GetBaseException().Message,
+                    notifyUser: false,
+                    failureException: exception);
+                return;
+            }
+
+            _mcpServer = null;
+            IsMcpListening = false;
+        }
+
+        _mcpAccessToken = state.Token;
+        _settings.Current.Mcp.AccessToken = state.Token;
+
+        if (McpEnabled)
+        {
+            try
+            {
+                ApplyMcpService(
+                    notifyUser: false,
+                    notifySuccess: false,
+                    rollbackOnFailure: false);
+            }
+            catch (Exception exception)
+            {
+                // 旧监听器已经停止，替换启动失败时必须走统一回滚，
+                // 不能把 MCP 留在“已启用但没有监听器”的状态。
+                AppLog.Error("令牌轮换后重启 MCP 失败，将回滚。", exception);
+                _mcpEnablementCoordinator.RollbackAfterFailure(
+                    Locale.Get("Notify.McpFailed.Title"),
+                    exception.GetBaseException().Message,
+                    notifyUser: false,
+                    failureException: exception);
+            }
+        }
+        else
+        {
+            UpdateMcpStatus();
+            if (!_mcpTokenRotationNoticeShown)
+            {
+                _mcpTokenRotationNoticeShown = NotifyIfMcpTokenRotated();
+            }
+        }
+    }
+
+    /// <summary>
+    /// MCP 提权请求的显式授权入口。同一时间只显示一个授权窗口。
+    /// </summary>
+    private async Task<bool> RequestMcpElevationAsync(
+        McpElevationRequest request,
+        CancellationToken cancellationToken)
+    {
+        await _mcpElevationConsentGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (AllowMcpElevated)
+            {
+                return true;
+            }
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is null)
+            {
+                return false;
+            }
+
+            if (dispatcher.CheckAccess())
+            {
+                return await ShowMcpElevationDialogAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+
+            var operation = dispatcher.InvokeAsync(
+                () => ShowMcpElevationDialogAsync(request, cancellationToken),
+                DispatcherPriority.Normal,
+                cancellationToken);
+            return await (await operation.Task.ConfigureAwait(false)).ConfigureAwait(false);
+        }
+        finally
+        {
+            _mcpElevationConsentGate.Release();
+        }
+    }
+
+    private async Task<bool> ShowMcpElevationDialogAsync(
+        McpElevationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await Dialogs.ConfirmWithCheckboxAsync(
+            Locale.Get("Mcp.Elevation.Message"),
+            request.Details,
+            Locale.Get("Mcp.Elevation.Title"),
+            Locale.Get("Mcp.Elevation.Allow"),
+            Locale.Get("Mcp.Elevation.DontAsk"),
+            Locale.Get("Common.Cancel"),
+            cancellationToken).ConfigureAwait(true);
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        if (result.Confirmed && result.Checked)
+        {
+            try
+            {
+                var state = McpTokenStore.SetAllowElevated(_settings.SettingsPath, true);
+                AdoptMcpTokenState(state);
+            }
+            catch (Exception exception)
+            {
+                // 允许本次操作，但自动允许写入失败；下次仍会询问。
+                AppLog.Warn("保存 MCP 提权开关失败，本次授权仍然有效。", exception);
+                ShowNotification(
+                    Locale.Get("Notify.McpElevationSaveFailed.Title"),
+                    Locale.Get("Notify.McpElevationSaveFailed.Message"),
+                    InfoBarSeverity.Warning,
+                    TimeSpan.FromSeconds(8));
+            }
+        }
+
+        return result.Confirmed;
     }
 
     /// <summary>
@@ -1930,9 +2101,11 @@ public partial class MainWindowViewModel : ObservableObject
             }
 
             var previousAccessToken = _mcpAccessToken;
-            _mcpAccessToken = McpTokenStore.Ensure(
+            var tokenState = McpTokenStore.Ensure(
                 _settings.SettingsPath,
                 createIfMissing: true);
+            _mcpAccessToken = tokenState.Token;
+            AllowMcpElevated = tokenState.AllowElevated;
             settings.AccessToken = _mcpAccessToken;
             _mcpTokenRotationNoticeShown = NotifyIfMcpTokenRotated();
 
@@ -1968,7 +2141,9 @@ public partial class MainWindowViewModel : ObservableObject
                     _childSessionService,
                     StartFromMcpAsync,
                     LogoffFromMcpAsync,
-                    Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+                    Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher,
+                    () => AllowMcpElevated,
+                    RequestMcpElevationAsync);
                 _mcpServer = new McpLoopbackServer(
                     _mcpAccessToken,
                     settings.Port,
