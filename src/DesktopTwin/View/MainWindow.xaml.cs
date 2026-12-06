@@ -90,6 +90,7 @@ public partial class MainWindow : FluentWindow
     private bool _displayRequestRejected;
     private long _displayRequestReportVersion;
     private bool _displayRequireFreshReport;
+    private int _displayStateReadFailureCount;
     private bool _displayResizeFailureNotified;
     private const int MaxAutomaticResolutionReconnects = 2;
     private DrawingSize? _automaticResolutionTarget;
@@ -626,11 +627,24 @@ public partial class MainWindow : FluentWindow
 
         if (!TryGetRdpConnectedState(out var connectedState))
         {
-            // 连接状态暂时读不到：保留待确认目标，下一拍继续检查，
-            // 不能因为一次 COM 读取失败就丢掉整次分辨率恢复。
+            // 连接状态读取瞬时失败时允许重试，但不能无限延续同一个确认任务。
+            _displayStateReadFailureCount++;
+            if (_displayStateReadFailureCount >= 10)
+            {
+                AppLog.Warn("读取 RDP 连接状态连续失败，放弃本次自动分辨率确认。");
+                _displayStateReadFailureCount = 0;
+                _pendingDisplaySettings = null;
+                _displayRetryCount = 0;
+                _displayRequestRejected = false;
+                _displayRequireFreshReport = false;
+                return;
+            }
+
             _displayConfirmationTimer.Start();
             return;
         }
+
+        _displayStateReadFailureCount = 0;
 
         if (connectedState != 1)
         {
@@ -2236,12 +2250,13 @@ public partial class MainWindow : FluentWindow
         lock (_credentialDialogWatchGate)
         {
             // 仍在全屏时，只有窗口是前台才恢复（否则会把本窗顶上去盖住别的程序）；
-            // 退出全屏时（_isFullscreen 已置 false）必须恢复原生置顶——凭据框场景里
-            // 降的是原生 WS_EX_TOPMOST，WPF 的 Topmost 还是 true，不恢复的话后面
-            // SetCurrentValue(Topmost, settings) 是 no-op，窗口就停在非置顶状态。
+            // 退出全屏时（_isFullscreen 已置 false）必须按当前用户偏好决定是否恢复。
+            var needsTopmost = _isFullscreen || _windowTopmost;
             shouldRestore = _topmostSuppressedForCredential
+                            && needsTopmost
                             && (_windowIsActive || !_isFullscreen);
-            if (shouldRestore)
+            var clearSuppression = _topmostSuppressedForCredential && !needsTopmost;
+            if (shouldRestore || clearSuppression)
             {
                 _topmostSuppressedForCredential = false;
                 _revealedCredentialDialog = IntPtr.Zero;

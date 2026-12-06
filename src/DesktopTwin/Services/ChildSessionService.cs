@@ -150,6 +150,7 @@ public sealed class ChildSessionService : IDisposable
     private int _settingsReconnectGeneration;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
+    private bool _resolutionConfirmationPending;
     private int _fixedDesktopSizeGeneration;
     private bool _watchModeVerified;
     private bool _statusTickInProgress;
@@ -1917,8 +1918,15 @@ public sealed class ChildSessionService : IDisposable
         int settingsGeneration)
     {
         long? statusReadFailedSince = null;
+        var loginDeadline = Environment.TickCount64 + 60_000;
         while (true)
         {
+            if (Environment.TickCount64 >= loginDeadline)
+            {
+                AppLog.Warn("等待登录完成超时，停止等待。");
+                return false;
+            }
+
             if (generation != _fixedDesktopSizeGeneration
                 || settingsGeneration != _settingsReconnectGeneration
                 || _disposed)
@@ -3572,8 +3580,24 @@ public sealed class ChildSessionService : IDisposable
         window.RdpHost.DesktopSizeChanged += OnRdpDesktopSizeChanged;
     }
 
-    private void OnRdpDesktopSizeChanged(object? sender, EventArgs e) =>
+    private void OnRdpDesktopSizeChanged(object? sender, EventArgs e)
+    {
+        if (_resolutionConfirmationPending
+            && !AutomaticDesktopSizeEnabled
+            && sender is RdpActiveXHost host
+            && host.ReportedDesktopSize is { } reported
+            && reported.Width == DesktopSize.Width
+            && reported.Height == DesktopSize.Height)
+        {
+            _resolutionConfirmationPending = false;
+            RefreshState(Locale.Format(
+                "Svc.Status.ResolutionApplied",
+                DesktopSize.Width,
+                DesktopSize.Height));
+        }
+
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     /// <summary>
     /// 给 RDP 客户端提供自动登录凭据。关闭开关或没存密码时返回 null，退回交互式输入。
@@ -4281,9 +4305,8 @@ public sealed class ChildSessionService : IDisposable
             var appliedChanges = resolutionUnconfirmed
                 ? completedSettingChanges & ~RdpSettingChange.Resolution
                 : completedSettingChanges;
-            _pendingRdpSettingChanges = resolutionUnconfirmed
-                ? RdpSettingChange.Resolution
-                : RdpSettingChange.None;
+            _resolutionConfirmationPending = resolutionUnconfirmed;
+            _pendingRdpSettingChanges = RdpSettingChange.None;
             _rdpSettingsReconnectRetriesRemaining = 0;
             _rdpSettingsReconnectRetryInProgress = false;
             RefreshState(resolutionUnconfirmed

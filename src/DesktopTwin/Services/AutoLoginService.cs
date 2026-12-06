@@ -100,6 +100,7 @@ internal sealed class AutoLoginService : IDisposable
     private bool _disposed;
     private bool _watchForce;
     private int _fillAttempts;
+    private int _watchGeneration;
 
     /// <summary>
     /// 创建自动登录服务。
@@ -620,8 +621,9 @@ internal sealed class AutoLoginService : IDisposable
         _watchForce = force;
 
         var cancellation = new CancellationTokenSource();
+        var generation = Interlocked.Increment(ref _watchGeneration);
         _watchCancellation = cancellation;
-        _ = Task.Run(() => WatchAsync(cancellation));
+        _ = Task.Run(() => WatchAsync(cancellation, generation));
     }
 
     /// <summary>
@@ -632,6 +634,7 @@ internal sealed class AutoLoginService : IDisposable
         var cancellation = _watchCancellation;
         _watchCancellation = null;
         _watchForce = false;
+        Interlocked.Increment(ref _watchGeneration);
         Interlocked.Exchange(ref _fillAttempts, 0);
         _lastFilledDialog = IntPtr.Zero;
         if (cancellation is null)
@@ -662,7 +665,7 @@ internal sealed class AutoLoginService : IDisposable
         StopWatching();
     }
 
-    private async Task WatchAsync(CancellationTokenSource cancellation)
+    private async Task WatchAsync(CancellationTokenSource cancellation, int generation)
     {
         var token = cancellation.Token;
         try
@@ -695,9 +698,22 @@ internal sealed class AutoLoginService : IDisposable
                 return;
             }
 
+            // 延迟期间用户可能关闭了自动填充；填写前再读一次设置，
+            // 强制监听（保存后立即验证）仍保留例外。
+            if (!_watchForce && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
+            {
+                AppLog.Info("自动登录：自动填充凭据设置已关闭，停止本次填写。");
+                return;
+            }
+
             if (!TryFillCredentialDialog())
             {
                 continue;
+            }
+
+            if (Volatile.Read(ref _watchGeneration) != generation)
+            {
+                return;
             }
 
             var attempts = Interlocked.Increment(ref _fillAttempts);

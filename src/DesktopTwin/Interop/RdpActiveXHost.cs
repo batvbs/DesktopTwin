@@ -107,6 +107,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     private bool _liveDesktopSizeReported;
+    private bool _desktopSizeFromPropertyReadback;
     [System.ComponentModel.DesignerSerializationVisibility(
         System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal uint DesktopScaleFactor { get; set; } = 100;
@@ -296,6 +297,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _displayReady = false;
         UpdateReportedDesktopSize(null);
         _liveDesktopSizeReported = false;
+        _desktopSizeFromPropertyReadback = false;
         _displayRequests.Reset();
         AudioRedirectionDisabledForCurrentConnection = _audioMuted;
 
@@ -1710,6 +1712,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 // DesktopWidth/DesktopHeight 是连接初始桌面尺寸；若本次连接
                 // 已有 OnRemoteDesktopSizeChange 实时值，不能再用初始值覆盖。
                 UpdateReportedDesktopSize(new DrawingSize(width, height));
+                _desktopSizeFromPropertyReadback = true;
                 desktopSizeChanged = true;
             }
         }
@@ -1739,6 +1742,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             var requiresSettings = _pendingReconnectRequiresSettings;
             if (requiresSettings
+                || _desktopSizeFromPropertyReadback
                 || ReportedDesktopSize is not { } reported
                 || PendingSizeDiffers(deferred, reported))
             {
@@ -2561,6 +2565,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             var size = new DrawingSize(width, height);
             if (!owner.UpdateReportedDesktopSize(size)) return;
             owner._liveDesktopSizeReported = true;
+            owner._desktopSizeFromPropertyReadback = false;
             AppLog.Info($"RDP 确认桌面尺寸 {width}×{height}。");
             owner.DesktopSizeChanged?.Invoke(owner, EventArgs.Empty);
             if (owner._displayReady) owner._smartSizing.ScheduleRefresh();
