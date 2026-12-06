@@ -171,6 +171,9 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _autoLoginEnabled;
 
     [ObservableProperty]
+    private bool _autoFillCredentialDialogEnabled;
+
+    [ObservableProperty]
     private bool _hasAutoLoginPassword;
 
     [ObservableProperty]
@@ -220,6 +223,8 @@ public partial class MainWindowViewModel : ObservableObject
         _uuViewSwitchEnabled = settings.Current.Automation.UuViewSwitchEnabled;
         _uuViewLockEnabled = settings.Current.Automation.UuViewLockEnabled;
         _autoLoginEnabled = settings.Current.Automation.AutoLoginEnabled;
+        _autoFillCredentialDialogEnabled =
+            settings.Current.Automation.AutoFillCredentialDialogEnabled;
         _hasAutoLoginPassword = childSessionService.AutoLogin?.HasStoredPassword == true;
         _mcpEnabled = settings.Current.Mcp.Enabled;
         AllowMcpElevated = McpTokenStore.TryReadState().AllowElevated;
@@ -1804,6 +1809,19 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         EnableAppAutoLogin();
+    }
+
+    /// <summary>
+    /// 启用/关闭“自动填充凭证框”。默认关闭；关闭时仍保留自动登录的
+    /// 主路径（RDP 直接提交凭据），只是不再用 UI Automation 填系统弹窗。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleAutoFillCredentialDialog()
+    {
+        AutoFillCredentialDialogEnabled = !AutoFillCredentialDialogEnabled;
+        _settings.Current.Automation.AutoFillCredentialDialogEnabled =
+            AutoFillCredentialDialogEnabled;
+        _settings.SaveSoon();
     }
 
     /// <summary>

@@ -40,6 +40,8 @@ public sealed class SettingsServiceTests : IDisposable
         // RDP 记住的上一次凭据、失败退回手动输入，本身不保存密码，无需用户先做选择）
         Assert.False(settings.Automation.UuViewSwitchEnabled);
         Assert.True(settings.Automation.AutoLoginEnabled);
+        // 自动填系统凭据框是兜底能力，默认关闭，避免未明确要求时操作系统弹窗
+        Assert.False(settings.Automation.AutoFillCredentialDialogEnabled);
         Assert.Equal("Ctrl+Alt+U", settings.Automation.UuViewSwitchHotkey);
 
         // MCP 默认关闭；令牌由首次启用时生成，不在默认设置里写死。

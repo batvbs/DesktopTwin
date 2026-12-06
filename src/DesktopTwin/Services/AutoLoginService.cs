@@ -98,6 +98,7 @@ internal sealed class AutoLoginService : IDisposable
     private CancellationTokenSource? _watchCancellation;
     private IntPtr _lastFilledDialog;
     private bool _disposed;
+    private bool _watchForce;
 
     /// <summary>
     /// 创建自动登录服务。
@@ -112,6 +113,12 @@ internal sealed class AutoLoginService : IDisposable
     /// 用户是否打开了自动登录开关。
     /// </summary>
     public bool IsEnabled => _settings.Current.Automation.AutoLoginEnabled;
+
+    /// <summary>
+    /// 是否允许用 UI Automation 自动填写系统凭据框。默认关闭。
+    /// </summary>
+    public bool IsAutoFillCredentialDialogEnabled =>
+        _settings.Current.Automation.AutoFillCredentialDialogEnabled;
 
     /// <summary>
     /// 是否已经存了「当前账户」的密码（且能解开）。
@@ -589,18 +596,21 @@ internal sealed class AutoLoginService : IDisposable
             return;
         }
 
-        if (!force && !IsEnabled)
+        if (!force && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
         {
             return;
         }
 
         // 已经在监听就直接返回：状态轮询每 500ms 调一次，重启会不断把重试次数清零。
+        // 但“保存并验证”的强制监听要能把已经运行的普通监听升级为强制。
         if (_watchCancellation is not null)
         {
+            _watchForce |= force;
             return;
         }
 
         _lastFilledDialog = IntPtr.Zero;
+        _watchForce = force;
 
         var cancellation = new CancellationTokenSource();
         _watchCancellation = cancellation;
@@ -614,6 +624,7 @@ internal sealed class AutoLoginService : IDisposable
     {
         var cancellation = _watchCancellation;
         _watchCancellation = null;
+        _watchForce = false;
         if (cancellation is null)
         {
             return;
@@ -653,6 +664,12 @@ internal sealed class AutoLoginService : IDisposable
                && attempts < MaxFillAttempts
                && DateTime.UtcNow < deadline)
         {
+            if (!_watchForce && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
+            {
+                AppLog.Info("自动登录：自动填充凭证框已关闭，停止监听。");
+                return;
+            }
+
             try
             {
                 await Task.Delay(PollInterval, token).ConfigureAwait(false);

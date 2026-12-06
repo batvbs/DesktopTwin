@@ -296,6 +296,12 @@
                                                  IsCheckable="True"
                                                  IsChecked="{Binding AutoLoginEnabled, Mode=OneWay}"
                                                  ToolTip="{loc:Loc Menu.AutoLogin.Enable.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding ToggleAutoFillCredentialDialogCommand}"
+                                                 Header="{loc:Loc Menu.AutoLogin.AutoFillDialog}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding AutoFillCredentialDialogEnabled, Mode=OneWay}"
+                                                 IsEnabled="{Binding AutoLoginEnabled}"
+                                                 ToolTip="{loc:Loc Menu.AutoLogin.AutoFillDialog.ToolTip}" />
                                     <ui:MenuItem Command="{Binding SetAutoLoginPasswordCommand}"
                                                  Header="{loc:Loc Menu.AutoLogin.SetPassword}" />
                                     <ui:MenuItem Command="{Binding ClearAutoLoginPasswordCommand}"

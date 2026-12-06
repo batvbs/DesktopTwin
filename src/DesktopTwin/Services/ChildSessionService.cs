@@ -128,6 +128,7 @@ public sealed class ChildSessionService : IDisposable
     /// 最近一次连接失败像是「凭据被拒」。成功登录或开始新一轮尝试时清掉。
     /// </summary>
     private bool _credentialFailureSuspected;
+    private volatile bool _loginInProgress;
 
     /// <summary>
     /// 本轮尝试是否不自动填凭据弹窗。
@@ -634,6 +635,20 @@ public sealed class ChildSessionService : IDisposable
     /// 作废「凭据被拒」的推断。用户重设密码后调用，避免面板上那条提示赖着不走。
     /// </summary>
     public void ClearCredentialFailureSuspected() => _credentialFailureSuspected = false;
+
+    /// <summary>
+    /// 当前是否还没完成登录（初次连接、重连、登录界面等待都算）。
+    /// 由 UI 线程的状态刷新维护，凭据框前台轮询只读这个快照，避免在
+    /// 线程池里访问 RDP ActiveX 的 COM 状态。
+    /// </summary>
+    internal bool IsLoginInProgress => _loginInProgress;
+
+    private bool ComputeLoginInProgress(int connectedState, bool loginComplete) =>
+        connectedState == 2
+        || (connectedState == 1 && !loginComplete)
+        || _connectionRetryInProgress
+        || _connectionAttemptCompletionSource is { Task.IsCompleted: false }
+        || _pendingRdpSettingChanges != RdpSettingChange.None;
 
     /// <summary>
     /// 创建服务。构造时立即刷新一次状态，界面随后可以安全读取。
@@ -3040,7 +3055,9 @@ public sealed class ChildSessionService : IDisposable
         {
             // 同步刷新代表最新事实：先推进版本，让在途的后台快照作废。
             Interlocked.Increment(ref _statusSnapshotVersion);
-            var connectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
+            var host = _desktopWindow?.RdpHost;
+            var connectedState = host?.ConnectedState ?? 0;
+            _loginInProgress = ComputeLoginInProgress(connectedState, host?.LoginComplete == true);
             ApplyStatusSnapshot(QueryStatusSnapshot(), connectedState);
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
@@ -3068,7 +3085,9 @@ public sealed class ChildSessionService : IDisposable
         var snapshotVersion = Volatile.Read(ref _statusSnapshotVersion);
         try
         {
-            connectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
+            var host = _desktopWindow?.RdpHost;
+            connectedState = host?.ConnectedState ?? 0;
+            _loginInProgress = ComputeLoginInProgress(connectedState, host?.LoginComplete == true);
             snapshot = await Task.Run(QueryStatusSnapshot);
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
@@ -3544,7 +3563,11 @@ public sealed class ChildSessionService : IDisposable
             // 已经失效的）密码再提交一遍，白白多一次失败登录。
             // 必须读控件的实时状态：上面丢弃过期快照后，缓存字段可能还停在 2。
             if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
-                && _autoLogin is { IsEnabled: true }
+                && _autoLogin is
+                {
+                    IsEnabled: true,
+                    IsAutoFillCredentialDialogEnabled: true
+                }
                 && !_suppressCredentialDialogFill)
             {
                 _autoLogin.StartWatching();

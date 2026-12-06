@@ -298,6 +298,12 @@ public sealed class AutomationSettings
     public bool AutoLoginEnabled { get; set; } = true;
 
     /// <summary>
+    /// 是否在连接/重连时用 UI Automation 自动填写 Windows 凭据框。
+    /// 默认关闭：只有用户明确需要兜底时才打开；主路径仍由 RDP 直接提交凭据。
+    /// </summary>
+    public bool AutoFillCredentialDialogEnabled { get; set; }
+
+    /// <summary>
     /// 自动登录使用的用户名。留空表示使用当前 Windows 账户。
     /// </summary>
     public string? AutoLoginUserName { get; set; }
