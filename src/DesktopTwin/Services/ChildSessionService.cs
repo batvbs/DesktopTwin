@@ -148,6 +148,7 @@ public sealed class ChildSessionService : IDisposable
     /// 待应用的设置要留给下一次成功登录去收尾。
     /// </summary>
     private int _settingsReconnectGeneration;
+    private int _intentionalDisconnectGeneration = -1;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
     private DrawingSize? _resolutionConfirmationPendingFor;
@@ -1142,6 +1143,7 @@ public sealed class ChildSessionService : IDisposable
         // 放在状态判断之前：控件已经是 0 时也要取消。
         // 两处都要：控件侧排队的重连，以及服务侧还在 Delay 里的那次重试。
         _settingsReconnectGeneration++;
+        _intentionalDisconnectGeneration = _settingsReconnectGeneration;
         _rdpSettingsReconnectRetryInProgress = false;
         window?.RdpHost.CancelPendingReconnect();
 
@@ -1958,9 +1960,11 @@ public sealed class ChildSessionService : IDisposable
         int generation,
         int settingsGeneration)
     {
-        // 被新的固定分辨率请求取代时，由新请求自己维护待确认状态。
+        // 被新的固定分辨率请求取代时，由新请求自己维护待确认状态；
+        // 用户主动切回主桌面导致的断开也不能再写“未确认”状态。
         if (generation != _fixedDesktopSizeGeneration
             || settingsGeneration == _settingsReconnectGeneration
+            || _settingsReconnectGeneration == _intentionalDisconnectGeneration
             || AutomaticDesktopSizeEnabled)
         {
             return;
@@ -4410,11 +4414,16 @@ public sealed class ChildSessionService : IDisposable
             _pendingRdpSettingChanges = RdpSettingChange.None;
             _rdpSettingsReconnectRetriesRemaining = 0;
             _rdpSettingsReconnectRetryInProgress = false;
-            RefreshState(resolutionUnconfirmed
+            // 音频等无关重连完成时，不能把仍未确认的分辨率状态换成
+            // “设置已生效”；等匹配的实时报告到达或用户换目标再撤掉。
+            var unresolvedPending = resolutionUnconfirmed
+                ? new DrawingSize(DesktopSize.Width, DesktopSize.Height)
+                : _resolutionConfirmationPendingFor;
+            RefreshState(unresolvedPending is { } pending
                 ? Locale.Format(
                     "Svc.Status.ResolutionUnconfirmed",
-                    DesktopSize.Width,
-                    DesktopSize.Height)
+                    pending.Width,
+                    pending.Height)
                 : Locale.Get("Svc.Status.RdpSettingsApplied"));
 
             if (appliedChanges.HasFlag(RdpSettingChange.SystemShortcuts))

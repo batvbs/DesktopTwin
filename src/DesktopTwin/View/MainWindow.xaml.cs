@@ -179,6 +179,7 @@ public partial class MainWindow : FluentWindow
         // 旧控件的确认计时器对新控件没有意义，登录后重新开始。
         _displayConfirmationTimer.Stop();
         _pendingDisplaySettings = null;
+        _displayStateReadFailureCount = 0;
         _displayRetryCount = 0;
         // 相对输入控制器也订阅了旧实例的登录事件，必须一起迁移，
         // 否则新实例登录后无法清除失败状态/重新拉起接收端。
@@ -531,6 +532,7 @@ public partial class MainWindow : FluentWindow
             // 第一次被拒也进入确认流程：确认超时后会再试一次，仍失败才重连。
             _displayConfirmationTimer.Stop();
             _pendingDisplaySettings = settings;
+            _displayStateReadFailureCount = 0;
             _displayRetryCount = 0;
             _displayRequestRejected = true;
             _displayRequireFreshReport = false;
@@ -562,6 +564,7 @@ public partial class MainWindow : FluentWindow
             {
                 // 状态暂时读不到：请求可能已经发出，保留确认任务继续观察。
                 _pendingDisplaySettings = settings;
+                _displayStateReadFailureCount = 0;
                 _displayConfirmationTimer.Start();
             }
             return;
@@ -570,6 +573,7 @@ public partial class MainWindow : FluentWindow
         if (!RdpHost.LoginComplete)
         {
             _pendingDisplaySettings = settings;
+            _displayStateReadFailureCount = 0;
             _displayConfirmationTimer.Start();
             return;
         }
@@ -580,6 +584,7 @@ public partial class MainWindow : FluentWindow
                 && RdpHost.DesktopSizeReportVersion <= _displayRequestReportVersion)
             {
                 _pendingDisplaySettings = settings;
+                _displayStateReadFailureCount = 0;
                 _displayConfirmationTimer.Start();
                 return;
             }
@@ -591,6 +596,7 @@ public partial class MainWindow : FluentWindow
         }
 
         _pendingDisplaySettings = settings;
+        _displayStateReadFailureCount = 0;
         _displayConfirmationTimer.Start();
     }
 
@@ -2297,6 +2303,14 @@ public partial class MainWindow : FluentWindow
             // 不能清掉新对话框的抑制标记。
             if (suppressionGeneration is { } expected
                 && expected != _credentialSuppressionGeneration)
+            {
+                return;
+            }
+
+            // 排队期间可能又出现了新的凭据框；登录仍在进行且能找对话框时
+            // 保留抑制，不能恢复置顶把它盖住。
+            if (_childSessionService.IsLoginInProgress
+                && AutoLoginService.FindCredentialDialog() != IntPtr.Zero)
             {
                 return;
             }

@@ -594,26 +594,44 @@ internal sealed class AutoLoginService : IDisposable
     /// </summary>
     private sealed class WatchSource
     {
-        private int _disposed;
+        private readonly object _gate = new();
+        private bool _cancelCalled;
+        private bool _disposed;
         private readonly CancellationTokenSource _cancellation = new();
 
         internal CancellationToken Token => _cancellation.Token;
 
         internal void Cancel()
         {
-            try
+            lock (_gate)
             {
-                _cancellation.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
+                if (_cancelCalled || _disposed)
+                {
+                    return;
+                }
+
+                _cancelCalled = true;
+                try
+                {
+                    _cancellation.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
         }
 
         internal void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            // 与 Cancel 串行：必须等所有取消回调结束后再释放源。
+            lock (_gate)
             {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
                 _cancellation.Dispose();
             }
         }
@@ -766,9 +784,9 @@ internal sealed class AutoLoginService : IDisposable
             int attempts;
             lock (_watchGate)
             {
-                // 代次、设置复查、实际填写和去重记录必须在同一把锁内完成：
-                // StopWatching 不能在“检查完但还没填”之间插进来，否则旧监听
-                // 还能提交一次凭据并写入新监听的 _lastFilledDialog。
+                // 代次、时限和设置复查在锁内完成；真正的 UI Automation
+                // 调用放到锁外，避免提供程序卡住时把 StopWatching /
+                // StartWatching 一起堵死。
                 if (_watchGeneration != generation)
                 {
                     return;
@@ -787,10 +805,20 @@ internal sealed class AutoLoginService : IDisposable
                     AppLog.Info("自动登录：自动填充凭据设置已关闭，暂停本次填写。");
                     return;
                 }
+            }
 
-                if (!TryFillCredentialDialog(generation))
+            // 每次写入/确认前 TryFillCredentialDialog 会重新核对代次、
+            // 时限和开关；StopWatching 无需等待它结束。
+            if (!TryFillCredentialDialog(generation))
+            {
+                continue;
+            }
+
+            lock (_watchGate)
+            {
+                if (_watchGeneration != generation)
                 {
-                    continue;
+                    return;
                 }
 
                 attempts = ++_fillAttempts;
@@ -834,7 +862,7 @@ internal sealed class AutoLoginService : IDisposable
         // 当前监听、没有超过本轮时限，且用户没有在途中关闭自动填充。
         // 时限对强制监听同样生效；强制只放宽设置开关。
         bool FillAllowed() =>
-            _watchGeneration == generation
+            Volatile.Read(ref _watchGeneration) == generation
             && DateTime.UtcNow.Ticks < Volatile.Read(ref _watchDeadlineTicks)
             && (_watchForce || (IsEnabled && IsAutoFillCredentialDialogEnabled));
 
@@ -947,6 +975,12 @@ internal sealed class AutoLoginService : IDisposable
             if (!TryInvokeConfirm(dialog, FillAllowed))
             {
                 AppLog.Warn("自动登录：已填入密码，但没找到可点击的确认按钮。");
+                return false;
+            }
+
+            // 停止监听后不要再把旧对话框记到新监听的去重槽里。
+            if (!FillAllowed())
+            {
                 return false;
             }
 
