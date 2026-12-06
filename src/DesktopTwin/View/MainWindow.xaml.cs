@@ -2218,22 +2218,28 @@ public partial class MainWindow : FluentWindow
                 return;
             }
 
+            // 查找对话框可能耗时，这期间登录可能已经完成；登录结束后
+            // 不能再把凭据框拉到前台。
+            if (!_childSessionService.IsLoginInProgress)
+            {
+                _revealedCredentialDialog = IntPtr.Zero;
+                return;
+            }
+
             if (suppressTopmost)
             {
                 _topmostSuppressedForCredential = true;
+                // 记录标记和真正放下置顶必须在同一临界区：恢复逻辑也会
+                // 拿这把锁，否则它可能先清标记恢复置顶，随后这里又把
+                // 窗口降下去，最终没有标记触发再次恢复。
+                if (!WindowNativeMethods.SetWindowTopmost(handle, false))
+                {
+                    // 放下失败（窗口可能正在销毁）：回滚标记，下一轮再试。
+                    _topmostSuppressedForCredential = false;
+                    _revealedCredentialDialog = IntPtr.Zero;
+                    return;
+                }
             }
-        }
-
-        if (suppressTopmost && !WindowNativeMethods.SetWindowTopmost(handle, false))
-        {
-            // 放下失败（窗口可能正在销毁）：回滚刚记的标记，下一轮再试。
-            lock (_credentialDialogWatchGate)
-            {
-                _topmostSuppressedForCredential = false;
-                _revealedCredentialDialog = IntPtr.Zero;
-            }
-
-            return;
         }
 
         // 只有前台仍是主窗口或凭据框时才拉起焦点。用户已经切到别的程序时，
@@ -2269,16 +2275,14 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     private void RestoreTopmostAfterCredentialDialog()
     {
-        bool shouldRestore;
-        IntPtr handle;
         lock (_credentialDialogWatchGate)
         {
             // 仍在全屏时，只有窗口是前台才恢复（否则会把本窗顶上去盖住别的程序）；
             // 退出全屏时（_isFullscreen 已置 false）必须按当前用户偏好决定是否恢复。
             var needsTopmost = _isFullscreen || _windowTopmost;
-            shouldRestore = _topmostSuppressedForCredential
-                            && needsTopmost
-                            && (_windowIsActive || !_isFullscreen);
+            var shouldRestore = _topmostSuppressedForCredential
+                                && needsTopmost
+                                && (_windowIsActive || !_isFullscreen);
             var clearSuppression = _topmostSuppressedForCredential && !needsTopmost;
             if (shouldRestore || clearSuppression)
             {
@@ -2286,12 +2290,12 @@ public partial class MainWindow : FluentWindow
                 _revealedCredentialDialog = IntPtr.Zero;
             }
 
-            handle = _windowHandle;
-        }
-
-        if (shouldRestore && handle != IntPtr.Zero)
-        {
-            WindowNativeMethods.SetWindowTopmost(handle, true);
+            // 清标记和恢复原生置顶放在同一临界区，避免并发的
+            // RevealCredentialDialog 在清标记之后又放下窗口。
+            if (shouldRestore && _windowHandle != IntPtr.Zero)
+            {
+                WindowNativeMethods.SetWindowTopmost(_windowHandle, true);
+            }
         }
     }
 

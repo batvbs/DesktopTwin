@@ -150,7 +150,7 @@ public sealed class ChildSessionService : IDisposable
     private int _settingsReconnectGeneration;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
-    private bool _resolutionConfirmationPending;
+    private DrawingSize? _resolutionConfirmationPendingFor;
     private int _fixedDesktopSizeGeneration;
     private bool _watchModeVerified;
     private bool _statusTickInProgress;
@@ -1748,6 +1748,7 @@ public sealed class ChildSessionService : IDisposable
         _settings.SaveSoon();
 
         // 新的固定分辨率请求作废上一轮还在等待确认的请求。
+        _resolutionConfirmationPendingFor = null;
         var generation = ++_fixedDesktopSizeGeneration;
         var settingsGeneration = _settingsReconnectGeneration;
 
@@ -1861,7 +1862,7 @@ public sealed class ChildSessionService : IDisposable
                     }
 
                     // 后续一次精确确认成功，也消费掉之前遗留的“未确认”提示。
-                    _resolutionConfirmationPending = false;
+                    _resolutionConfirmationPendingFor = null;
                     RefreshState(Locale.Format(
                         "Svc.Status.ResolutionApplied", width, height));
                     return;
@@ -3591,14 +3592,18 @@ public sealed class ChildSessionService : IDisposable
 
     private void OnRdpDesktopSizeChanged(object? sender, EventArgs e)
     {
-        if (_resolutionConfirmationPending
+        // 待确认项必须绑定到当初失败的那个目标；用户改选其他分辨率后，
+        // 新目标的尺寸回调不能消费旧目标的待确认标记。
+        if (_resolutionConfirmationPendingFor is { } pendingTarget
             && !AutomaticDesktopSizeEnabled
             && sender is RdpActiveXHost host
             && host.ReportedDesktopSize is { } reported
-            && reported.Width == DesktopSize.Width
-            && reported.Height == DesktopSize.Height)
+            && pendingTarget.Width == DesktopSize.Width
+            && pendingTarget.Height == DesktopSize.Height
+            && reported.Width == pendingTarget.Width
+            && reported.Height == pendingTarget.Height)
         {
-            _resolutionConfirmationPending = false;
+            _resolutionConfirmationPendingFor = null;
             RefreshState(Locale.Format(
                 "Svc.Status.ResolutionApplied",
                 DesktopSize.Width,
@@ -4318,7 +4323,9 @@ public sealed class ChildSessionService : IDisposable
             // 完成时不能把仍然有效的固定分辨率待确认标记清掉。
             if ((completedSettingChanges & RdpSettingChange.Resolution) != 0)
             {
-                _resolutionConfirmationPending = resolutionUnconfirmed;
+                _resolutionConfirmationPendingFor = resolutionUnconfirmed
+                    ? new DrawingSize(DesktopSize.Width, DesktopSize.Height)
+                    : null;
             }
 
             _pendingRdpSettingChanges = RdpSettingChange.None;
