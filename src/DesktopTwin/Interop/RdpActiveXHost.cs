@@ -87,6 +87,25 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     private bool _localGraphicsEnabled;
     private readonly RdpDisplayRequestController _displayRequests;
     internal DrawingSize? ReportedDesktopSize { get; private set; }
+
+    /// <summary>
+    /// 每次 RDP 回报的桌面尺寸发生变化时递增。调用方在发出尺寸请求前
+    /// 记下版本，只有看到更新的版本才能确认“请求之后产生”的报告。
+    /// </summary>
+    internal long DesktopSizeReportVersion { get; private set; }
+
+    private bool UpdateReportedDesktopSize(DrawingSize? size)
+    {
+        if (ReportedDesktopSize == size)
+        {
+            return false;
+        }
+
+        ReportedDesktopSize = size;
+        DesktopSizeReportVersion++;
+        return true;
+    }
+
     private bool _liveDesktopSizeReported;
     [System.ComponentModel.DesignerSerializationVisibility(
         System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -151,9 +170,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// 当前这条 RDP 连接建立时是否关闭了音频重定向（静音启动/静音重连）。
     /// 关闭时服务器不会发送音频，恢复声音只能重新连接；开启时可用 WASAPI
     /// 在本机音频会话上静音/恢复，无需重连。
+    /// 两份读回不一致或无法判断时为 null，调用方必须走可验证的重连路径，
+    /// 不能把“未知”当成已静音。
     /// 每次 ConnectToChildSession 都会按本次实际写入/读回的模式重新设置。
     /// </summary>
-    internal bool AudioRedirectionDisabledForCurrentConnection { get; private set; }
+    internal bool? AudioRedirectionDisabledForCurrentConnection { get; private set; }
 
     /// <summary>
     /// 设置自动登录凭据的来源。每次发起连接时都会调用一次，取不到就退回交互式输入。
@@ -265,7 +286,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _lastConnectionDiagnostic = null;
         _disconnectRequested = false;
         _displayReady = false;
-        ReportedDesktopSize = null;
+        UpdateReportedDesktopSize(null);
         _liveDesktopSizeReported = false;
         _displayRequests.Reset();
         AudioRedirectionDisabledForCurrentConnection = _audioMuted;
@@ -357,7 +378,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 }
             }
             catch (Exception error) when (error is COMException
-                                              or TargetInvocationException { InnerException: COMException }
+                                              or MissingMemberException
+                                              or TargetInvocationException
+                                              {
+                                                  InnerException: COMException or MissingMemberException
+                                              }
                                               or InvalidCastException)
             {
                 AppLog.Warn("写入 AdvancedSettings.AudioRedirectionMode 失败。", error);
@@ -369,17 +394,32 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 + $"AdvancedSettings 读回 {advancedActual ?? "(空)"}。");
 
             // 以读回值判断本次连接究竟有没有音频流；读不到时退回本次请求值。
+            // 两份都能读到时必须一致：一份说关闭、另一份说开启时状态未知，
+            // 不能让调用方把未知当成“已静音”而跳过 WASAPI/重连。
             // 每次连接（包括重连）都会重新计算，避免沿用上一条连接的状态。
             var securedDisabled = TryReadAudioRedirectionDisabled(securedActual);
             var advancedDisabled = TryReadAudioRedirectionDisabled(advancedActual);
-            var disabled = securedDisabled == true || advancedDisabled == true;
+            bool? disabled;
             if (securedDisabled is null && advancedDisabled is null)
             {
                 disabled = _audioMuted;
             }
+            else if (securedDisabled is null)
+            {
+                disabled = advancedDisabled;
+            }
+            else if (advancedDisabled is null)
+            {
+                disabled = securedDisabled;
+            }
+            else
+            {
+                disabled = securedDisabled == advancedDisabled ? securedDisabled : null;
+            }
 
             AudioRedirectionDisabledForCurrentConnection = disabled;
-            AppLog.Info($"本次连接音频重定向：{(disabled ? "关闭（静音）" : "开启")}。");
+            AppLog.Info(
+                $"本次连接音频重定向：{disabled switch { true => "关闭（静音）", false => "开启", null => "未知（两份读回不一致）" }}。");
         });
         RunComStep(Locale.Get("Rdp.Step.ShellGate"), () =>
         {
@@ -583,26 +623,45 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             SetComProperty(advancedSettings, "SmartSizing", enabled));
     }
 
-    internal bool UpdateDesktopDisplay(RdpDisplaySettings settings)
+    internal enum RdpDisplayUpdateResult
+    {
+        /// <summary>当前没有可用连接，请求没有发出。</summary>
+        NotConnected,
+
+        /// <summary>请求已受理但尚未确认，或登录尚未完成需要等登录后提交。</summary>
+        Queued,
+
+        /// <summary>本次确实向控件提交了一个新请求。</summary>
+        Sent
+    }
+
+    internal RdpDisplayUpdateResult RequestDesktopDisplay(RdpDisplaySettings settings)
     {
         try
         {
             // ConnectedState 是 COM 读取，也可能瞬时失败；放进 try 里，
             // 让单次显示路径异常由调用方按“可重试”处理。
-            if (!_displayReady || ConnectedState != 1) return true;
+            if (!_displayReady || ConnectedState != 1)
+            {
+                // 登录还没完成不代表失败：请求应在登录后按最新目标提交。
+                return RdpDisplayUpdateResult.Queued;
+            }
+
             if (_displayRequests.Request(settings, ReportedDesktopSize))
             {
                 AppLog.Info($"已请求窗口桌面尺寸 {settings.DesktopSize.Width}×{settings.DesktopSize.Height}，"
                     + $"DPI={settings.ScaleFactor}%；实际尺寸等待 RDP 回调确认。");
+                return RdpDisplayUpdateResult.Sent;
             }
 
-            return true;
+            // 相同目标已在 2 秒确认窗口内提交过，等待现有请求即可。
+            return RdpDisplayUpdateResult.Queued;
         }
         catch (Exception error) when (error is COMException or MissingMemberException
                                           or TargetInvocationException { InnerException: COMException })
         {
             AppLog.Warn("RDP 未接受窗口分辨率更新，保留当前桌面与等比显示，不自动重连。", error);
-            return false;
+            return RdpDisplayUpdateResult.NotConnected;
         }
     }
 
@@ -690,12 +749,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             return;
         }
 
-        if (ReportedDesktopSize == size)
+        if (!UpdateReportedDesktopSize(size))
         {
             return;
         }
 
-        ReportedDesktopSize = size;
         AppLog.Info($"RDP 尺寸读回确认 {size.Width}×{size.Height}。");
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
         _smartSizing.ScheduleRefresh();
@@ -1653,7 +1711,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             {
                 // DesktopWidth/DesktopHeight 是连接初始桌面尺寸；若本次连接
                 // 已有 OnRemoteDesktopSizeChange 实时值，不能再用初始值覆盖。
-                ReportedDesktopSize = new DrawingSize(width, height);
+                UpdateReportedDesktopSize(new DrawingSize(width, height));
                 desktopSizeChanged = true;
             }
         }
@@ -2503,8 +2561,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             if (width <= 0 || height <= 0) return;
             var size = new DrawingSize(width, height);
-            if (owner.ReportedDesktopSize == size) return;
-            owner.ReportedDesktopSize = size;
+            if (!owner.UpdateReportedDesktopSize(size)) return;
             owner._liveDesktopSizeReported = true;
             AppLog.Info($"RDP 确认桌面尺寸 {width}×{height}。");
             owner.DesktopSizeChanged?.Invoke(owner, EventArgs.Empty);

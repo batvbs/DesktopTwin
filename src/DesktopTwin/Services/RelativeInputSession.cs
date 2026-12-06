@@ -262,6 +262,28 @@ internal sealed class RelativeInputSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// 释放游戏鼠标时先撤销旧队列，再短暂放行一个 ReleasePointer 包，
+    /// 让接收端释放仍按住的按钮；旧移动/按键不会再被发送。
+    /// </summary>
+    internal void ReleaseForegroundLease()
+    {
+        if (!Ready || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        lock (_leaseGate)
+        {
+            _queue.Revoke();
+            var now = _signal.Milliseconds;
+            // 只给释放包一个很短的有效窗口；泵发完心跳/释放后会自然过期。
+            _armedUntil = now + 250;
+            _queue.TryAdd(new InputPacket(InputOperation.ReleasePointer), out _);
+            Signal();
+        }
+    }
+
     internal InputLeaseSnapshot ReadLease()
     {
         lock (_leaseGate)

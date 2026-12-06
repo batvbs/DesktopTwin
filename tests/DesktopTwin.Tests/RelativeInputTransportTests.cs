@@ -111,6 +111,49 @@ public sealed class RelativeInputTransportTests
         Assert.Equal(42, reply[0]);
     });
 
+    [Fact]
+    public Task ExchangeCompletingAfterDeadlineFails() => Task.Run(async () =>
+    {
+        // 自定义流故意忽略取消令牌：模拟远端回复在截止时间之后才到达。
+        // 此时读取可以成功，但 TryComplete 必须拒绝把本次交换报成成功。
+        using var stream = new DelayedDuplexStream(Status(17), TimeSpan.FromMilliseconds(50));
+        using var transport = new RelativeInputTransport(stream, default, exchangeTimeoutMilliseconds: 10);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            transport.ExchangeAsync(new(InputOperation.Heartbeat), 17).AsTask());
+    });
+
+    private sealed class DelayedDuplexStream(byte[] reply, TimeSpan delay) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanWrite => true;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(delay).ConfigureAwait(false);
+            reply.AsMemory().CopyTo(buffer);
+            return reply.Length;
+        }
+
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
     private static byte[] Status(int session, long moves = 0, int error = 0)
     {
         using var memory = new MemoryStream();

@@ -87,6 +87,8 @@ public partial class MainWindow : FluentWindow
     private RdpDisplaySettings? _pendingDisplaySettings;
     private int _displayRetryCount;
     private bool _displayRequestRejected;
+    private long _displayRequestReportVersion;
+    private bool _displayRequireFreshReport;
     private bool _displayResizeFailureNotified;
     private const int MaxAutomaticResolutionReconnects = 2;
     private DrawingSize? _automaticResolutionTarget;
@@ -507,14 +509,20 @@ public partial class MainWindow : FluentWindow
             + $"请求 {settings.DesktopSize.Width}×{settings.DesktopSize.Height}，"
             + $"全屏={_isFullscreen}，视口保持宽高比={RdpViewport.KeepAspectRatio}。");
 
-        if (!RdpHost.UpdateDesktopDisplay(settings))
+        var previousPending = _pendingDisplaySettings;
+        var reportVersionBeforeRequest = RdpHost.DesktopSizeReportVersion;
+        var update = RdpHost.RequestDesktopDisplay(settings);
+        if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)
         {
             // 第一次被拒也进入确认流程：确认超时后会再试一次，仍失败才重连。
             _displayConfirmationTimer.Stop();
             _pendingDisplaySettings = settings;
             _displayRetryCount = 0;
             _displayRequestRejected = true;
-            if (RdpHost.ConnectedState == 1)
+            _displayRequireFreshReport = false;
+            // 连接状态读取失败时也要保留确认任务，交给定时器下一拍重试，
+            // 不能在这里直接中断恢复流程。
+            if (!TryGetRdpConnectedState(out var rejectedState) || rejectedState == 1)
             {
                 _displayConfirmationTimer.Start();
             }
@@ -527,14 +535,42 @@ public partial class MainWindow : FluentWindow
         _pendingDisplaySettings = null;
         _displayRetryCount = 0;
         _displayRequestRejected = false;
+        // 只有在“替换了一个不同目标”时才要求新报告。否则切回当前尺寸
+        // 会被旧报告立刻确认，而旧的 1600×900 可能随后才生效。
+        _displayRequireFreshReport = update == RdpActiveXHost.RdpDisplayUpdateResult.Sent
+                                     && previousPending is { } pending
+                                     && !SizeMatches(pending.DesktopSize, settings.DesktopSize);
+        _displayRequestReportVersion = reportVersionBeforeRequest;
 
-        if (RdpHost.ConnectedState != 1)
+        if (!TryGetRdpConnectedState(out var connectedState) || connectedState != 1)
         {
+            if (connectedState < 0)
+            {
+                // 状态暂时读不到：请求可能已经发出，保留确认任务继续观察。
+                _pendingDisplaySettings = settings;
+                _displayConfirmationTimer.Start();
+            }
+            return;
+        }
+
+        if (!RdpHost.LoginComplete)
+        {
+            _pendingDisplaySettings = settings;
+            _displayConfirmationTimer.Start();
             return;
         }
 
         if (SizeMatches(RdpHost.ReportedDesktopSize, settings.DesktopSize))
         {
+            if (_displayRequireFreshReport
+                && RdpHost.DesktopSizeReportVersion <= _displayRequestReportVersion)
+            {
+                _pendingDisplaySettings = settings;
+                _displayConfirmationTimer.Start();
+                return;
+            }
+
+            _displayRequireFreshReport = false;
             ResetAutomaticResolutionRecovery();
             if (_isFullscreen) ReapplyFullscreenScaling();
             return;
@@ -544,12 +580,30 @@ public partial class MainWindow : FluentWindow
         _displayConfirmationTimer.Start();
     }
 
+    /// <summary>
+    /// 读取 RDP 连接状态并隔离 COM 瞬时失败：分辨率恢复不能因为一次
+    /// 状态读取异常就退出，否则待确认目标会永远悬着。
+    /// </summary>
+    private bool TryGetRdpConnectedState(out int state)
+    {
+        try
+        {
+            state = RdpHost.ConnectedState;
+            return true;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException
+                                          and not StackOverflowException)
+        {
+            AppLog.Warn("读取 RDP 连接状态失败，保留分辨率确认状态稍后重试。", error);
+            state = -1;
+            return false;
+        }
+    }
+
     private void OnDisplayConfirmationTick(object? sender, EventArgs e)
     {
         _displayConfirmationTimer.Stop();
         if (!_settings.Current.Session.AutomaticDesktopSize
-            || RdpHost.ConnectedState != 1
-            || !RdpHost.LoginComplete
             || !IsVisible
             || WindowState == WindowState.Minimized
             || _pendingDisplaySettings is not { } pending)
@@ -560,14 +614,41 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        // 有的服务端不会及时触发尺寸回调，确认前主动读回一次。
-        RdpHost.RefreshReportedDesktopSize();
-        if (!_displayRequestRejected
-            && SizeMatches(RdpHost.ReportedDesktopSize, pending.DesktopSize))
+        if (!TryGetRdpConnectedState(out var connectedState))
+        {
+            // 连接状态暂时读不到：保留待确认目标，下一拍继续检查，
+            // 不能因为一次 COM 读取失败就丢掉整次分辨率恢复。
+            _displayConfirmationTimer.Start();
+            return;
+        }
+
+        if (connectedState != 1)
         {
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
             _displayRequestRejected = false;
+            _displayRequireFreshReport = false;
+            return;
+        }
+
+        if (!RdpHost.LoginComplete)
+        {
+            // 登录还没完成，请求尚未提交；保留目标，登录后再确认。
+            _displayConfirmationTimer.Start();
+            return;
+        }
+
+        // 有的服务端不会及时触发尺寸回调，确认前主动读回一次。
+        RdpHost.RefreshReportedDesktopSize();
+        var reportedMatches = SizeMatches(RdpHost.ReportedDesktopSize, pending.DesktopSize);
+        var hasFreshReport = !_displayRequireFreshReport
+                             || RdpHost.DesktopSizeReportVersion > _displayRequestReportVersion;
+        if (!_displayRequestRejected && reportedMatches && hasFreshReport)
+        {
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            _displayRequestRejected = false;
+            _displayRequireFreshReport = false;
             ResetAutomaticResolutionRecovery();
             if (_isFullscreen) ReapplyFullscreenScaling();
             return;
@@ -578,15 +659,33 @@ public partial class MainWindow : FluentWindow
             // 第一次失败：按当前视口再请求一次，不打扰用户。
             _displayRetryCount = 1;
             var retry = GetWindowDisplaySettings();
-            if (RdpHost.UpdateDesktopDisplay(retry))
+            var retryReportVersion = RdpHost.DesktopSizeReportVersion;
+            var retryUpdate = RdpHost.RequestDesktopDisplay(retry);
+            if (retryUpdate != RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)
             {
                 _pendingDisplaySettings = retry;
                 _displayRequestRejected = false;
+                _displayRequireFreshReport =
+                    retryUpdate == RdpActiveXHost.RdpDisplayUpdateResult.Sent;
+                _displayRequestReportVersion = retryReportVersion;
                 _displayConfirmationTimer.Start();
                 return;
             }
 
             _displayRequestRejected = true;
+        }
+
+        // 确认窗口结束时窗口目标可能已经变化（例如拖到另一块显示器）。
+        // 先按新目标在线提交，不能拿旧目标的失败直接重连新目标。
+        var currentSettings = GetWindowDisplaySettings();
+        if (!SizeMatches(currentSettings.DesktopSize, pending.DesktopSize))
+        {
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            _displayRequestRejected = false;
+            _displayRequireFreshReport = false;
+            QueueDisplayResize();
+            return;
         }
 
         // 重试仍失败：重连 RDP，用连接的初始桌面尺寸强制切换。

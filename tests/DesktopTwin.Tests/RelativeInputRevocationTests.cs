@@ -37,6 +37,26 @@ public sealed class RelativeInputRevocationTests
     }
 
     [Fact]
+    public async Task ReleasingForegroundLeaseSendsRevokeGrantAndReleaseInOrder()
+    {
+        await using var rig = await PipeRig.CreateAsync();
+        rig.Session.SetForegroundLease(true);
+        rig.Send(new(InputOperation.Button, 1, 1));
+        rig.Start();
+        await rig.ExchangeAsync(InputOperation.Heartbeat, 0);
+        await rig.ExchangeAsync(InputOperation.Heartbeat, 1);
+        await rig.ExchangeAsync(InputOperation.Button, 1, 1);
+
+        rig.Session.ReleaseForegroundLease();
+
+        // 先撤销旧队列，再短暂授权一个 ReleasePointer，最后让接收端释放按键。
+        await rig.ExchangeAsync(InputOperation.Heartbeat, 0);
+        await rig.ExchangeAsync(InputOperation.Heartbeat, 1);
+        await rig.ExchangeAsync(InputOperation.ReleasePointer, 0);
+        Assert.DoesNotContain(rig.Injected, p => p.Operation == InputOperation.Move);
+    }
+
+    [Fact]
     public async Task RevocationDuringResetReplyRequiresAnotherResetBeforeRegrant()
     {
         await using var rig = await PipeRig.CreateAsync();

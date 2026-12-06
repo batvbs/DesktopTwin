@@ -28,6 +28,9 @@ internal sealed class RelativeInputController : IDisposable
     private readonly CaptureReleaseGesture _gesture = new();
     private bool _failed;
     private bool _disposed;
+    private bool _foregroundActive;
+    private long _backgroundStatusSequence;
+    private bool _requiresFreshStatus;
     internal bool Captured => _capture.Active;
     internal bool Ready => _session?.Ready == true;
     internal RelativeInputStatus? Status => _session?.Status;
@@ -41,7 +44,7 @@ internal sealed class RelativeInputController : IDisposable
         _capture = new RelativeMouseCapture(
             Send,
             ObserveGesture,
-            () => Send(new InputPacket(InputOperation.ReleasePointer)));
+            () => _session?.ReleaseForegroundLease());
         _activity = new RelativeInputActivity(allowed => _session?.SetForegroundLease(allowed),
             () => _session?.RequestStatus(), TimeProvider.System);
         _poll = new DispatcherTimer(DispatcherPriority.Input) { Interval = RelativeInputActivity.DiscoveryInterval };
@@ -110,11 +113,24 @@ internal sealed class RelativeInputController : IDisposable
             && ChildSessionNativeMethods.GetForegroundWindow() == handle && !_settings.Current.Session.WatchMode;
         if (!foreground || !session.Ready)
         {
+            _foregroundActive = false;
+            _backgroundStatusSequence = session.Status?.Sequence ?? _backgroundStatusSequence;
             _poll.Stop();
-            Release();
+            // 先撤销租约，再释放指针：ReleaseForegroundLease 需要短暂
+            // 放行一个释放包，不能被紧接着的 authorize(false) 清掉。
             _activity.Update(false, false, false);
+            Release();
             return;
         }
+
+        if (!_foregroundActive)
+        {
+            // 重新回到前台后，后台期间缓存的光标/菜单状态可能已经过期。
+            // 必须等接收端发布一份新状态，再决定是否开始捕获。
+            _foregroundActive = true;
+            _requiresFreshStatus = true;
+        }
+
         var inputAvailable = UpdateCapture();
         // 键盘仍由 RDP 原生输入转发；这里只根据鼠标捕获状态决定是否授权相对输入。
         _activity.Update(true, Captured, false, inputAvailable);
@@ -123,6 +139,19 @@ internal sealed class RelativeInputController : IDisposable
     }
     private bool UpdateCapture()
     {
+        if (_requiresFreshStatus)
+        {
+            if (Status is not { } fresh || fresh.Sequence <= _backgroundStatusSequence)
+            {
+                // 此时 inputAvailable=false 会让 RelativeInputActivity 跳过状态请求，
+                // 必须在这里主动要一份新状态，否则前台恢复后会一直等不到。
+                _session?.RequestStatus();
+                return false;
+            }
+
+            _requiresFreshStatus = false;
+        }
+
         var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
         _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
         if (alt && Captured)
@@ -222,7 +251,7 @@ internal sealed class RelativeInputController : IDisposable
 
     private void ReleasePointer()
     {
-        if (Captured) Send(new InputPacket(InputOperation.ReleasePointer));
+        if (Captured) _session?.ReleaseForegroundLease();
         _capture.Stop();
     }
     private void Release()

@@ -60,7 +60,16 @@ namespace DesktopTwinInputReceiver
             if (GetWindowThreadProcessId(GetForegroundWindow(), out foreground) == 0) foreground = 0;
             RelativeInputProtocol.WriteInt32(bytes, 0, session);
             RelativeInputProtocol.WriteInt32(bytes, 4, unchecked((int)foreground));
-            RelativeInputProtocol.WriteInt32(bytes, 8, available ? ((cursor.Flags & 1) != 0 ? 1 : 0) : -1);
+            // CURSOR_SUPPRESSED（触摸/笔输入期间）不能编码成“隐藏光标”（0），
+            // 否则控制器会误判为满足游戏鼠标捕获条件。统一写成未知（-1）。
+            var cursorState = !available
+                ? -1
+                : (cursor.Flags & 1) != 0
+                    ? 1
+                    : (cursor.Flags & 2) != 0
+                        ? -1
+                        : 0;
+            RelativeInputProtocol.WriteInt32(bytes, 8, cursorState);
             RelativeInputProtocol.WriteInt32(bytes, 12, cursor.Point.X);
             RelativeInputProtocol.WriteInt32(bytes, 16, cursor.Point.Y);
             RelativeInputProtocol.WriteInt64(bytes, 20, lease.Moves);

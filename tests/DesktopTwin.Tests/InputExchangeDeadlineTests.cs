@@ -10,6 +10,44 @@ namespace DesktopTwin.Tests;
 public sealed class InputExchangeDeadlineTests
 {
     [Fact]
+    public void ExpiredExchangeCannotBeCompleted()
+    {
+        using var deadline = new InputExchangeDeadline(default, 60000);
+        deadline.Begin();
+        // 计时器回调可能还没被调度，但完成时间已经越过截止时间。
+        Field(typeof(InputExchangeDeadline), "_expiresAt").SetValue(deadline, 1L);
+        Assert.False(deadline.TryComplete());
+        deadline.End();
+    }
+
+    [Fact]
+    public void DisposedExchangeCannotBeCompleted()
+    {
+        var deadline = new InputExchangeDeadline(default, 60000);
+        deadline.Dispose();
+        Assert.False(deadline.TryComplete());
+    }
+
+    [Fact]
+    public void ObserveAfterSourceDisposalSwallowsObjectDisposed()
+    {
+        var deadline = new InputExchangeDeadline(default, 60000);
+        try
+        {
+            deadline.Begin();
+            var source = Assert.IsType<CancellationTokenSource>(
+                Field(typeof(InputExchangeDeadline), "_source").GetValue(deadline));
+            source.Dispose();
+            Field(typeof(InputExchangeDeadline), "_expiresAt").SetValue(deadline, 1L);
+            deadline.Observe();
+        }
+        finally
+        {
+            deadline.Dispose();
+        }
+    }
+
+    [Fact]
     public void NativeAllocationFailuresAreReportedWithoutRetainingTheOwner()
     {
         using var stop = new CancellationTokenSource();
@@ -162,6 +200,32 @@ public sealed class InputExchangeDeadlineTests
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         deadline.End();
         Assert.Throws<ObjectDisposedException>(deadline.Begin);
+    }
+
+    [Fact]
+    public async Task DisposeWaitsForInFlightCancellationCallback()
+    {
+        using var deadline = new InputExchangeDeadline(default, 60000);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = deadline.Token.Register(() =>
+        {
+            entered.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+        });
+        deadline.Begin();
+        Field(typeof(InputExchangeDeadline), "_expiresAt").SetValue(deadline, 1L);
+
+        var observeTask = Task.Run(deadline.Observe);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var disposeTask = Task.Run(deadline.Dispose);
+        await Task.Delay(100);
+        Assert.False(disposeTask.IsCompleted, "Dispose must wait for the in-flight callback.");
+
+        release.SetResult();
+        await observeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]

@@ -1524,7 +1524,12 @@ public sealed class ChildSessionService : IDisposable
             window.RdpHost.AudioRedirectionDisabledForCurrentConnection;
         AppLog.Info(
             $"静音切换：muted={muted}，RDP 连接状态={connectedState}，"
-            + $"本次连接音频重定向={(audioDisabledForCurrentConnection ? "关闭" : "开启")}。");
+            + $"本次连接音频重定向={audioDisabledForCurrentConnection switch
+            {
+                true => "关闭",
+                false => "开启",
+                null => "未知（读回不一致）"
+            }}。");
 
         var action = AudioMutePolicy.Decide(
             connectedState == 1,
@@ -1772,6 +1777,24 @@ public sealed class ChildSessionService : IDisposable
                 () => VisualTreeHelper.GetDpi(window).DpiScaleX);
             var requested = RdpDisplaySettings.FromClientPixels(width, height, dpi);
 
+            // Windows 登录界面可能锁定分辨率。登录完成前不提交任何
+            // UpdateSessionDisplaySettings，等真正进入桌面后再按最新目标发一次。
+            if (!await WaitForLoginCompleteAsync(window, generation, settingsGeneration)
+                    .ConfigureAwait(true))
+            {
+                if (!StillOwned())
+                {
+                    return;
+                }
+
+                window.Dispatcher.Invoke(() =>
+                    ReconnectForRdpSettingChange(
+                        window,
+                        RdpSettingChange.Resolution,
+                        Locale.Format("Svc.Status.ResolutionApplied", width, height)));
+                return;
+            }
+
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 if (!StillOwned())
@@ -1779,14 +1802,35 @@ public sealed class ChildSessionService : IDisposable
                     return;
                 }
 
-                var applied = await window.Dispatcher.InvokeAsync(
-                    () => StillOwned() && window.RdpHost.UpdateDesktopDisplay(requested));
-                if (applied
-                    && await WaitForDesktopSizeAsync(
+                var reportVersionBeforeRequest = 0L;
+                var update = await window.Dispatcher.InvokeAsync(() =>
+                {
+                    if (!StillOwned())
+                    {
+                        return RdpActiveXHost.RdpDisplayUpdateResult.NotConnected;
+                    }
+
+                    reportVersionBeforeRequest = window.RdpHost.DesktopSizeReportVersion;
+                    return window.RdpHost.RequestDesktopDisplay(requested);
+                });
+                if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)
+                {
+                    await Task.Delay(200).ConfigureAwait(true);
+                    continue;
+                }
+
+                // 只有本次真的提交了新请求，才要求一个“请求之后”的新报告。
+                // 相同请求在确认窗口内被合并时，当前报告仍可作为结果。
+                var minimumReportVersion =
+                    update == RdpActiveXHost.RdpDisplayUpdateResult.Sent
+                        ? reportVersionBeforeRequest
+                        : (long?)null;
+                if (await WaitForDesktopSizeAsync(
                             window,
                             requested.DesktopSize,
                             generation,
-                            settingsGeneration)
+                            settingsGeneration,
+                            minimumReportVersion)
                         .ConfigureAwait(true))
                 {
                     if (!StillOwned())
@@ -1843,14 +1887,16 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
-    private async Task<bool> WaitForDesktopSizeAsync(
+    /// <summary>
+    /// 等待 RDP 登录完成。登录界面期间不提交分辨率请求；连接明确断开时
+    /// 返回 false，让调用方走重连流程。
+    /// </summary>
+    private async Task<bool> WaitForLoginCompleteAsync(
         MainWindow window,
-        DrawingSize expected,
         int generation,
         int settingsGeneration)
     {
-        var deadline = Environment.TickCount64 + 3000;
-        while (Environment.TickCount64 < deadline)
+        while (true)
         {
             if (generation != _fixedDesktopSizeGeneration
                 || settingsGeneration != _settingsReconnectGeneration
@@ -1859,34 +1905,137 @@ public sealed class ChildSessionService : IDisposable
                 return false;
             }
 
-            var matches = await window.Dispatcher.InvokeAsync(() =>
+            var state = await window.Dispatcher.InvokeAsync(() =>
             {
                 if (generation != _fixedDesktopSizeGeneration
                     || settingsGeneration != _settingsReconnectGeneration
-                    || _disposed
-                    || window.RdpHost.ConnectedState != 1
-                    || !window.RdpHost.LoginComplete)
+                    || _disposed)
                 {
-                    return false;
+                    return -2;
+                }
+
+                try
+                {
+                    var connected = window.RdpHost.ConnectedState;
+                    if (connected == 1 && window.RdpHost.LoginComplete)
+                    {
+                        return 1;
+                    }
+
+                    return connected;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException
+                                                  and not StackOverflowException)
+                {
+                    AppLog.Warn("等待登录完成时读取连接状态失败，稍后重试。", error);
+                    return -1;
+                }
+            });
+
+            if (state == 1)
+            {
+                return true;
+            }
+
+            if (state == 0)
+            {
+                return false;
+            }
+
+            await Task.Delay(100).ConfigureAwait(true);
+        }
+    }
+
+    private async Task<bool> WaitForDesktopSizeAsync(
+        MainWindow window,
+        DrawingSize expected,
+        int generation,
+        int settingsGeneration,
+        long? minimumReportVersion = null)
+    {
+        // 登录没完成时请求还没有真正提交，不能把这几秒算进 3 秒确认窗口。
+        // 先等登录（受连接超时约束），登录后再从“实际可确认”的时刻开始计时。
+        var loginDeadline = Environment.TickCount64 + (long)ConnectionTimeout.TotalMilliseconds;
+        var sizeDeadline = long.MaxValue;
+        while (true)
+        {
+            if (generation != _fixedDesktopSizeGeneration
+                || settingsGeneration != _settingsReconnectGeneration
+                || _disposed)
+            {
+                return false;
+            }
+
+            var snapshot = await window.Dispatcher.InvokeAsync(() =>
+            {
+                if (generation != _fixedDesktopSizeGeneration
+                    || settingsGeneration != _settingsReconnectGeneration
+                    || _disposed)
+                {
+                    return (Owned: false, State: 0, Ready: false, Matches: false);
+                }
+
+                int connectedState;
+                try
+                {
+                    connectedState = window.RdpHost.ConnectedState;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException
+                                                  and not StackOverflowException)
+                {
+                    AppLog.Warn("等待分辨率确认时读取连接状态失败，稍后重试。", error);
+                    return (Owned: true, State: -1, Ready: false, Matches: false);
+                }
+
+                if (connectedState != 1 || !window.RdpHost.LoginComplete)
+                {
+                    return (Owned: true, State: connectedState, Ready: false, Matches: false);
                 }
 
                 window.RdpHost.RefreshReportedDesktopSize();
                 // 固定分辨率必须精确匹配；2px 容差会把 1280×720 当成
                 // 1282×720 已生效，从而提前结束重试。
-                return window.RdpHost.ReportedDesktopSize is { } reported
-                       && reported.Width == expected.Width
-                       && reported.Height == expected.Height;
+                var matches = window.RdpHost.ReportedDesktopSize is { } reported
+                              && reported.Width == expected.Width
+                              && reported.Height == expected.Height;
+                if (matches && minimumReportVersion is { } minimum)
+                {
+                    matches = window.RdpHost.DesktopSizeReportVersion > minimum;
+                }
+
+                return (Owned: true, State: connectedState, Ready: true, Matches: matches);
             });
 
-            if (matches)
+            if (!snapshot.Owned || snapshot.State == 0)
             {
-                return true;
+                // 明确断开时无需再等登录；交给上层重连。
+                return false;
+            }
+
+            var now = Environment.TickCount64;
+            if (snapshot.Ready)
+            {
+                if (snapshot.Matches)
+                {
+                    return true;
+                }
+
+                if (sizeDeadline == long.MaxValue)
+                {
+                    sizeDeadline = now + 3000;
+                }
+                else if (now >= sizeDeadline)
+                {
+                    return false;
+                }
+            }
+            else if (now >= loginDeadline)
+            {
+                return false;
             }
 
             await Task.Delay(100).ConfigureAwait(true);
         }
-
-        return false;
     }
 
     /// <summary>

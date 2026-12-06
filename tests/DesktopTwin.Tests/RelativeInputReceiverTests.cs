@@ -314,6 +314,15 @@ public sealed class RelativeInputReceiverTests
         while (previous == session.Status) await Task.Delay(5, cancellationToken);
     }
 
+    private static async Task WaitForSequenceAsync(RelativeInputSession session,
+        long minimumSequence, CancellationToken cancellationToken)
+    {
+        while ((session.Status?.Sequence ?? 0) < minimumSequence)
+        {
+            await Task.Delay(5, cancellationToken);
+        }
+    }
+
     private static async Task<RelativeInputStatus> WaitForStableStatusAsync(
         RelativeInputSession session, RelativeInputStatus? previous, CancellationToken cancellationToken)
     {
@@ -405,8 +414,18 @@ public sealed class RelativeInputReceiverTests
                     return Task.CompletedTask;
                 });
             while (session.Status is null) await Task.Delay(5, timeout.Token);
-            var previous = session.Status;
-            if (armed) { session.SetForegroundLease(true); await WaitForStatusChangeAsync(session, previous, timeout.Token); }
+            var previous = session.Status
+                           ?? throw new InvalidOperationException("Missing receiver status.");
+            if (armed)
+            {
+                session.SetForegroundLease(true);
+                // 先等撤销/授权的两次状态回复都到齐，再关闭通道；
+                // 只等一次状态变化可能被第一条 Heartbeat(0) 回复满足。
+                await WaitForSequenceAsync(
+                    session,
+                    previous.Sequence + 2,
+                    timeout.Token);
+            }
             await Task.Delay(100, timeout.Token);
             session.Dispose();
             await session.Completion.WaitAsync(timeout.Token);

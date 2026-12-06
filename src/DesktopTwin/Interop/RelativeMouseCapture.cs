@@ -233,7 +233,14 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         // 过滤器的消息（例如同步 SendMessage）才在这里补观察。
         if (!ConsumePendingObservation(message)) ObserveMessage(message, alt);
         if (!Active) { base.WndProc(ref message); return; }
-        if (alt) ReleaseConfinement();
+        if (alt)
+        {
+            ReleaseConfinement();
+            // Alt 期间原生 RDP 接管，WM_INPUT 不再进入下面的相对位移计算。
+            // 必须同步丢弃旧基准，否则松开 Alt 后第一条绝对定位输入会把
+            // Alt 前后的坐标差当成一次相对移动发给远端。
+            _deltas.Reset();
+        }
         if (message.Msg == 0xFF && !alt)
         {
             if (RawMouseNative.Read(message.LParam, out var packet))

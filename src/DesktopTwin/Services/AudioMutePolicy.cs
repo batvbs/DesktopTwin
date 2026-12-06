@@ -23,7 +23,7 @@ internal static class AudioMutePolicy
     /// </summary>
     internal static AudioMuteAction Decide(
         bool connected,
-        bool audioRedirectionDisabledForCurrentConnection,
+        bool? audioRedirectionDisabledForCurrentConnection,
         bool muted)
     {
         if (!connected)
@@ -31,7 +31,14 @@ internal static class AudioMutePolicy
             return AudioMuteAction.UseReconnectFlow;
         }
 
-        if (!audioRedirectionDisabledForCurrentConnection)
+        // 读回不一致/读不到：当前连接到底有没有音频流是未知的。此时不能
+        // 返回 AlreadySilent，否则用户会看到“已静音”但本机仍在播放。
+        if (audioRedirectionDisabledForCurrentConnection is null)
+        {
+            return AudioMuteAction.UseReconnectFlow;
+        }
+
+        if (audioRedirectionDisabledForCurrentConnection == false)
         {
             return AudioMuteAction.ApplyThroughSession;
         }

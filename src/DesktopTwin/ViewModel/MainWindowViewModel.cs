@@ -30,6 +30,7 @@ public partial class MainWindowViewModel : ObservableObject
     private const double DefaultWindowWidth = 1280d;
     private const double SmallWindowWidth = 500d;
     private const long SessionAgentStartupReconcileIntervalMs = 10_000;
+    private static readonly TimeSpan McpElevationConsentTimeout = TimeSpan.FromSeconds(60);
 
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
@@ -1275,6 +1276,10 @@ public partial class MainWindowViewModel : ObservableObject
         McpElevationRequest request,
         CancellationToken cancellationToken)
     {
+        using var consentTimeout =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        consentTimeout.CancelAfter(McpElevationConsentTimeout);
+
         var result = await Dialogs.ConfirmWithCheckboxAsync(
             Locale.Get("Mcp.Elevation.Message"),
             request.Details,
@@ -1282,10 +1287,16 @@ public partial class MainWindowViewModel : ObservableObject
             Locale.Get("Mcp.Elevation.Allow"),
             Locale.Get("Mcp.Elevation.DontAsk"),
             Locale.Get("Common.Cancel"),
-            cancellationToken).ConfigureAwait(true);
+            consentTimeout.Token).ConfigureAwait(true);
 
         if (cancellationToken.IsCancellationRequested)
         {
+            return false;
+        }
+
+        if (consentTimeout.IsCancellationRequested)
+        {
+            AppLog.Info("MCP 提权授权等待超过 60 秒，已按拒绝处理。");
             return false;
         }
 

@@ -11,9 +11,11 @@ public sealed class AudioMutePolicyTests
     [InlineData(true, false, false, (int)AudioMuteAction.ApplyThroughSession)]
     [InlineData(true, true, true, (int)AudioMuteAction.AlreadySilent)]
     [InlineData(true, true, false, (int)AudioMuteAction.UseReconnectFlow)]
+    [InlineData(true, null, true, (int)AudioMuteAction.UseReconnectFlow)]
+    [InlineData(true, null, false, (int)AudioMuteAction.UseReconnectFlow)]
     public void DecisionFollowsTheCurrentConnectionAudioMode(
         bool connected,
-        bool audioRedirectionDisabled,
+        bool? audioRedirectionDisabled,
         bool muted,
         int expected)
     {

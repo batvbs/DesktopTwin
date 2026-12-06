@@ -205,6 +205,28 @@ public sealed class RelativeInputPumpTests
     }
 
     [Fact]
+    public async Task ExpiryAfterStatusRequestDropsRemainingPackets()
+    {
+        await using var rig = new Rig { Until = 100 };
+        rig.Enqueue(new(InputOperation.Key, 1, 1));
+        rig.Enqueue(new(InputOperation.Button, 1, 1));
+        var inspections = 0;
+        rig.BeforeTakeRequest = () =>
+        {
+            if (++inspections != 2) return;
+            rig.BeforeTakeRequest = null;
+            // 第一条包检查时租约仍有效；处理状态请求时让它恰好过期。
+            rig.Now = 100;
+            rig.Request();
+        };
+        _ = rig.Run();
+        await rig.WaitPublishedAsync(3);
+        Assert.Equal(new[] { (InputOperation.Heartbeat, 0, 0), (InputOperation.Heartbeat, 1, 0),
+            (InputOperation.Heartbeat, 0, 0) }, rig.Packets());
+        Assert.False(rig.Queue.TryTake(out _));
+    }
+
+    [Fact]
     public async Task RequestsArrivingDuringTheLastInputStillReceiveANewReply()
     {
         await using var rig = new Rig { Until = 10000 };
