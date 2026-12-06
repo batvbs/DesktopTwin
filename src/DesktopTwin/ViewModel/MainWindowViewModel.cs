@@ -2901,10 +2901,13 @@ public partial class MainWindowViewModel : ObservableObject
         _childSessionService.SuspendSessionStarts();
         _mcpWasListeningBeforeReset = _mcpServer?.IsListening == true;
         _mcpStoppedForReset = _mcpServer is not null;
-        StopMcpService();
         var shutdownStarted = false;
         try
         {
+            // 放在 try 内：停止 MCP 失败时也要走 finally 恢复启动能力，
+            // 不能把程序留在“服务已暂停、MCP 已关，但进程还在”的状态。
+            StopMcpService();
+
             // 先正常注销并恢复启动项，避免删除仍在使用的 Agent/日志。
             await _childSessionService.LogoffAndHideAsync();
             var restore = await _childSessionService
