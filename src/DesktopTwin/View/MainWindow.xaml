@@ -312,6 +312,10 @@
                                                  IsCheckable="True"
                                                  IsChecked="{Binding McpEnabled, Mode=OneWay}"
                                                  ToolTip="{loc:Loc Menu.Mcp.Enable.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding ToggleMcpElevatedCommand}"
+                                                 Header="{loc:Loc Menu.Mcp.AllowElevated}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding AllowMcpElevated, Mode=OneWay}" />
                                     <ui:MenuItem Header="{Binding McpStatusText}"
                                                  IsEnabled="False" />
                                     <Separator />

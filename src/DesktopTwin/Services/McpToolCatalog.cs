@@ -82,7 +82,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_terminal_exec",
-                "Run a command in the child Windows session and return its combined output and exit code. elevated=true runs it with the highest available token through a temporary scheduled task, so it works even when the child session agent is not elevated.",
+                "Run a command in the child Windows session and return its combined output and exit code. elevated=true runs it with the highest available token through a temporary scheduled task, so it works even when the child session agent is not elevated; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary.",
                 """
                 {"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":100000},"workingDirectory":{"type":"string"},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"elevated":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false}
                 """),
@@ -166,13 +166,13 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_launch_process",
-                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task.",
+                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary.",
                 """
                 {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false}},"required":["target"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_kill_process",
-                "Terminate a process by process id. Only processes in the child session may be terminated. elevated=true terminates it with the host administrator token; elevated=false falls back to that token when the agent is denied.",
+                "Terminate a process by process id. Only processes in the child session may be terminated. elevated=false runs in the child session agent with a limited token when available, may use the agent's own token when no limited token exists, and does not retry through the host if termination fails; elevated=true uses the host administrator token after explicit authorization, which is skipped only when automatic MCP elevation is enabled or there is no limited token boundary.",
                 """
                 {"type":"object","properties":{"processId":{"type":"integer","minimum":1},"elevated":{"type":"boolean","default":false}},"required":["processId"],"additionalProperties":false}
                 """),

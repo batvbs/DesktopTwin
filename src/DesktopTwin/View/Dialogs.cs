@@ -1,14 +1,17 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Wpf.Ui.Controls;
 
 using DesktopTwin.Localization;
 
 // WPF-UI 也有一个 TextBlock，同时引入两个命名空间会歧义。这里明确用 WPF 原生的。
 using TextBlock = System.Windows.Controls.TextBlock;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace DesktopTwin.View;
 
@@ -19,6 +22,9 @@ internal enum DialogChoice
     Primary,
     Secondary
 }
+
+/// <summary>带“不再询问”复选框的确认结果。</summary>
+internal readonly record struct CheckboxConfirmResult(bool Confirmed, bool Checked);
 
 /// <summary>
 /// 统一的对话框入口。
@@ -86,6 +92,136 @@ internal static class Dialogs
         window.Closed += (_, _) => completion.TrySetResult(false);
 
         Show(window);
+        return completion.Task;
+    }
+
+    /// <summary>
+    /// 带“不再询问”复选框的确认。用于 MCP 提权授权。
+    /// 窗口关闭、取消或超时都按拒绝处理。
+    /// </summary>
+    internal static Task<CheckboxConfirmResult> ConfirmWithCheckboxAsync(
+        string message,
+        string detail,
+        string title,
+        string primaryText,
+        string checkboxText,
+        string? cancelText = null,
+        CancellationToken cancellationToken = default)
+    {
+        cancelText ??= Locale.Get("Common.Cancel");
+        cancellationToken.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<CheckboxConfirmResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var primary = new Wpf.Ui.Controls.Button
+        {
+            Content = primaryText,
+            Appearance = ControlAppearance.Primary,
+            MinWidth = 84
+        };
+
+        var cancel = new Wpf.Ui.Controls.Button
+        {
+            Content = cancelText,
+            MinWidth = 84,
+            Margin = new Thickness(0, 0, 8, 0),
+            IsCancel = true
+        };
+
+        var checkbox = new CheckBox
+        {
+            Content = checkboxText,
+            Margin = new Thickness(0, 16, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+
+        var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = message,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 20
+        });
+        panel.Children.Add(new TextBox
+        {
+            Text = detail,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 220,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Margin = new Thickness(0, 12, 0, 0)
+        });
+        panel.Children.Add(checkbox);
+
+        var buttonRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 18, 0, 0)
+        };
+        buttonRow.Children.Add(cancel);
+        buttonRow.Children.Add(primary);
+        panel.Children.Add(buttonRow);
+
+        var window = CreateWindow(title, 620);
+        window.Topmost = true;
+        window.Content = panel;
+
+        var registration = cancellationToken.Register(() =>
+        {
+            // 先在 UI 线程关闭窗口，再完成任务；否则下一个请求可能在
+            // 旧窗口关闭前就拿到授权门并叠加第二个弹窗。
+            try
+            {
+                var operation = window.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    window.Close();
+                    completion.TrySetResult(new CheckboxConfirmResult(false, false));
+                }));
+                operation.Aborted += (_, _) =>
+                    completion.TrySetResult(new CheckboxConfirmResult(false, false));
+                if (operation.Status == DispatcherOperationStatus.Aborted)
+                {
+                    completion.TrySetResult(new CheckboxConfirmResult(false, false));
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                completion.TrySetResult(new CheckboxConfirmResult(false, false));
+            }
+        });
+
+        primary.Click += (_, _) =>
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                completion.TrySetResult(new CheckboxConfirmResult(false, false));
+                window.Close();
+                return;
+            }
+
+            completion.TrySetResult(new CheckboxConfirmResult(
+                true,
+                checkbox.IsChecked == true));
+            window.Close();
+        };
+
+        cancel.Click += (_, _) =>
+        {
+            completion.TrySetResult(new CheckboxConfirmResult(false, false));
+            window.Close();
+        };
+
+        window.Closed += (_, _) =>
+        {
+            registration.Dispose();
+            completion.TrySetResult(new CheckboxConfirmResult(false, false));
+        };
+
+        Show(window);
+        cancel.Focus();
         return completion.Task;
     }
 

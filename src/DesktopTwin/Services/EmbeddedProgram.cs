@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Threading;
@@ -27,6 +28,8 @@ internal static class EmbeddedProgram
                 "Embedded"),
             hash);
         Directory.CreateDirectory(directory);
+        EnsureCacheReadable(Path.GetDirectoryName(directory)!, includeFile: false);
+        EnsureCacheReadable(directory, includeFile: false);
         var path = Path.Combine(directory, resourceName);
         // 同一个内容哈希的修复/发布必须跨进程串行；名字加入当前用户 SID，
         // 避免不同账户的独立缓存共用一把锁而被其他账户占住。
@@ -57,6 +60,7 @@ internal static class EmbeddedProgram
                         SHA256.HashData(File.ReadAllBytes(path)),
                         SHA256.HashData(bytes)))
                 {
+                    EnsureCacheReadable(directory, includeFile: true, path);
                     return path;
                 }
 
@@ -86,6 +90,7 @@ internal static class EmbeddedProgram
                 File.Delete(temporary);
             }
 
+            EnsureCacheReadable(directory, includeFile: true, path);
             return path;
         }
         finally
@@ -95,5 +100,43 @@ internal static class EmbeddedProgram
                 mutex.ReleaseMutex();
             }
         }
+    }
+
+    /// <summary>
+    /// 接收端以普通权限运行时需要读取并执行缓存；令牌加固只应限制
+    /// <c>Secrets</c>，不能把 <c>Embedded</c> 一并锁成管理员专用。
+    /// </summary>
+    private static void EnsureCacheReadable(
+        string directory,
+        bool includeFile,
+        string? filePath = null)
+    {
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var directoryInfo = new DirectoryInfo(directory);
+        var security = directoryInfo.GetAccessControl(AccessControlSections.Access);
+        var directoryRule = new FileSystemAccessRule(
+            users,
+            FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow);
+        security.RemoveAccessRuleSpecific(directoryRule);
+        security.AddAccessRule(directoryRule);
+        directoryInfo.SetAccessControl(security);
+
+        if (!includeFile || string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+        {
+            return;
+        }
+
+        var fileInfo = new FileInfo(filePath);
+        var fileSecurity = fileInfo.GetAccessControl(AccessControlSections.Access);
+        var fileRule = new FileSystemAccessRule(
+            users,
+            FileSystemRights.ReadAndExecute,
+            AccessControlType.Allow);
+        fileSecurity.RemoveAccessRuleSpecific(fileRule);
+        fileSecurity.AddAccessRule(fileRule);
+        fileInfo.SetAccessControl(fileSecurity);
     }
 }

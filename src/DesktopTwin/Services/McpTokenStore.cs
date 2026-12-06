@@ -8,17 +8,20 @@ using System.Threading;
 namespace DesktopTwin.Services;
 
 /// <summary>
-/// MCP 访问令牌的独立存储。
+/// MCP 访问令牌与提权开关的独立存储。
 ///
-/// 令牌不再写入用户可读的 settings.json，而是放在
-/// <c>%ProgramData%\DesktopTwin\Secrets\mcp-token.json</c>，目录和文件 ACL
-/// 只授予 Administrators 与 SYSTEM；不按当前用户授权，也不继承父目录权限。
-/// 这样同用户的中等完整性进程无法直接读取令牌。
+/// 文件位于 <c>%LocalAppData%\DesktopTwin\Secrets\mcp-token.json</c>，目录和
+/// 文件 ACL 授予 Administrators/SYSTEM 完全控制、当前用户只读；不按其他
+/// 用户授权，也不继承父目录权限。写入和修改提权开关必须在提升后的主进程。
 /// </summary>
 internal static class McpTokenStore
 {
     private const int TokenBytes = 32;
     private const string TokenFileName = "mcp-token.json";
+
+    /// <summary>令牌文件内容。AllowElevated 是持久化的 MCP 提权开关。</summary>
+    internal readonly record struct McpTokenState(string Token, bool AllowElevated);
+
     private static int _tokenRotated;
     private static int _rotationRequired;
     private static readonly object Sync = new();
@@ -57,19 +60,26 @@ internal static class McpTokenStore
         ApplyParentDirectorySecurity(path, setOwner: true);
     }
 
-    /// <summary>默认令牌文件路径。</summary>
+    /// <summary>默认令牌文件路径（按用户隔离）。</summary>
     public static string TokenPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DesktopTwin",
+        "Secrets",
+        TokenFileName);
+
+    /// <summary>0.4.x 以前的全局令牌路径；升级时只用于提醒配置失效。</summary>
+    private static string LegacyTokenPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "DesktopTwin",
         "Secrets",
         TokenFileName);
 
     /// <summary>
-    /// 读取现有令牌；不存在时按需迁移 settings.json 里的旧令牌，或生成新令牌。
+    /// 读取现有令牌；不存在时按需迁移旧令牌，或生成新令牌。
     /// </summary>
     /// <param name="settingsPath">旧 settings.json 路径，用于一次性迁移。</param>
     /// <param name="createIfMissing">没有令牌时是否生成。</param>
-    public static string Ensure(string settingsPath, bool createIfMissing)
+    public static McpTokenState Ensure(string settingsPath, bool createIfMissing)
     {
         lock (Sync)
         {
@@ -77,25 +87,77 @@ internal static class McpTokenStore
         }
     }
 
-    private static string EnsureCore(string settingsPath, bool createIfMissing)
+    /// <summary>只读当前可信令牌状态；不修复、不创建、不轮换。</summary>
+    public static McpTokenState TryReadState()
     {
+        lock (Sync)
+        {
+            try
+            {
+                if (!File.Exists(TokenPath))
+                {
+                    return default;
+                }
+
+                var directory = Path.GetDirectoryName(TokenPath);
+                if (string.IsNullOrEmpty(directory)
+                    || !IsTrustedPath(directory, isDirectory: true, readOnlySid: CurrentUserSid())
+                    || !IsTrustedPath(TokenPath, isDirectory: false, readOnlySid: CurrentUserSid()))
+                {
+                    return default;
+                }
+
+                return TryReadCore(TokenPath, out _) ?? default;
+            }
+            catch (Exception exception) when (exception is IOException
+                                                  or UnauthorizedAccessException
+                                                  or System.Security.SecurityException
+                                                  or InvalidOperationException)
+            {
+                AppLog.Warn("读取 MCP 令牌状态失败。", exception);
+                return default;
+            }
+        }
+    }
+
+    /// <summary>切换 MCP 提权开关并写回与令牌相同的受保护文件。</summary>
+    public static McpTokenState SetAllowElevated(string settingsPath, bool allowElevated)
+    {
+        lock (Sync)
+        {
+            // 通过同一个写入流程提交令牌修复和开关，避免修复已落盘、
+            // 但开关写入失败时调用方仍保留旧令牌状态。
+            return EnsureCore(
+                settingsPath,
+                createIfMissing: true,
+                allowElevated: allowElevated);
+        }
+    }
+
+    private static McpTokenState EnsureCore(
+        string settingsPath,
+        bool createIfMissing,
+        bool? allowElevated = null)
+    {
+        var desiredAllowElevated = allowElevated ?? false;
+        var localTokenExisted = File.Exists(TokenPath);
         var directoryRepaired = EnsureDirectorySecurity();
         var fileTrusted = ReapplyFileSecurity();
-        if (directoryRepaired || !fileTrusted)
+        if ((directoryRepaired && localTokenExisted) || !fileTrusted)
         {
             // 记住必须轮换；MCP 关闭时先不生成令牌，等启用后再换。
             Interlocked.Exchange(ref _rotationRequired, 1);
             if (!createIfMissing)
             {
-                return string.Empty;
+                return default;
             }
 
             // 目录或令牌文件曾经不可信：不读取旧令牌，直接轮换。
             var rotated = McpSecretStore.CreateBase64Url(TokenBytes);
-            Write(rotated);
+            WriteCore(rotated, desiredAllowElevated);
             Interlocked.Exchange(ref _rotationRequired, 0);
             Interlocked.Exchange(ref _tokenRotated, 1);
-            return rotated;
+            return new McpTokenState(rotated, desiredAllowElevated);
         }
 
         if (Volatile.Read(ref _rotationRequired) != 0)
@@ -103,39 +165,46 @@ internal static class McpTokenStore
             // 上次因 MCP 关闭只做了目录修复，没有生成令牌；现在启用
             // MCP，必须轮换，而不能把旧令牌重新迁回。
             var rotated = McpSecretStore.CreateBase64Url(TokenBytes);
-            Write(rotated);
+            WriteCore(rotated, desiredAllowElevated);
             Interlocked.Exchange(ref _rotationRequired, 0);
             Interlocked.Exchange(ref _tokenRotated, 1);
-            return rotated;
+            return new McpTokenState(rotated, desiredAllowElevated);
         }
 
-        var existing = TryReadCore(out var corrupted);
-        if (McpSecretStore.IsSafeToken(existing))
+        var existing = TryReadCore(TokenPath, out var corrupted);
+        if (existing is { } current && McpSecretStore.IsSafeToken(current.Token))
         {
-            return existing!;
+            if (allowElevated is { } desired && desired != current.AllowElevated)
+            {
+                WriteCore(current.Token, desired);
+                return new McpTokenState(current.Token, desired);
+            }
+
+            return current;
         }
 
         var legacy = TryReadLegacyToken(settingsPath);
         if (McpSecretStore.IsSafeToken(legacy))
         {
-            Write(legacy!);
-            return legacy!;
+            WriteCore(legacy!, desiredAllowElevated);
+            return new McpTokenState(legacy!, desiredAllowElevated);
         }
 
         if (!createIfMissing)
         {
-            return string.Empty;
+            return default;
         }
 
         var token = McpSecretStore.CreateBase64Url(TokenBytes);
-        Write(token);
-        if (corrupted)
+        var legacyGlobalExists = File.Exists(LegacyTokenPath);
+        WriteCore(token, desiredAllowElevated);
+        if (corrupted || legacyGlobalExists)
         {
-            // 内容损坏导致旧令牌被替换，现有客户端会认证失败，需要提示。
+            // 内容损坏或升级自旧全局令牌：客户端需要重新复制配置。
             Interlocked.Exchange(ref _tokenRotated, 1);
         }
 
-        return token;
+        return new McpTokenState(token, desiredAllowElevated);
     }
 
     /// <summary>读取令牌；不存在或格式无效时返回 null。</summary>
@@ -149,7 +218,7 @@ internal static class McpTokenStore
                 return null;
             }
 
-            return TryReadCore(out _);
+            return TryReadCore(TokenPath, out _)?.Token;
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
@@ -161,8 +230,8 @@ internal static class McpTokenStore
         }
     }
 
-    /// <summary>写入令牌，并重新施加管理员专用 ACL。</summary>
-    public static void Write(string token)
+    /// <summary>写入令牌与提权开关，并重新施加受保护 ACL。</summary>
+    private static void WriteCore(string token, bool allowElevated)
     {
         if (!McpSecretStore.IsSafeToken(token))
         {
@@ -172,7 +241,7 @@ internal static class McpTokenStore
         EnsureDirectorySecurity();
         var path = TokenPath;
         var payload = JsonSerializer.Serialize(
-            new TokenDocument { AccessToken = token },
+            new TokenDocument { AccessToken = token, AllowElevated = allowElevated },
             SerializerOptions);
         var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -189,6 +258,9 @@ internal static class McpTokenStore
                 writer.Write(payload);
             }
 
+            // 先给临时文件施加最终 ACL，再替换目标。这样 ACL 失败时旧文件
+            // 仍保持原状态，不会出现“内容已换但调用方收到异常”的中间态。
+            ApplyFileSecurity(temporaryPath);
             File.Move(temporaryPath, path, overwrite: true);
         }
         finally
@@ -206,8 +278,6 @@ internal static class McpTokenStore
                 AppLog.Warn($"清理 MCP 令牌临时文件失败：{temporaryPath}", exception);
             }
         }
-
-        ApplyFileSecurity(path);
     }
 
     /// <summary>从旧 settings.json 读取 AccessToken，用于一次性迁移。</summary>
@@ -234,10 +304,9 @@ internal static class McpTokenStore
         return McpSecretStore.IsSafeToken(value) ? value : null;
     }
 
-    private static string? TryReadCore(out bool corrupted)
+    private static McpTokenState? TryReadCore(string path, out bool corrupted)
     {
         corrupted = false;
-        var path = TokenPath;
         if (!File.Exists(path))
         {
             return null;
@@ -247,7 +316,9 @@ internal static class McpTokenStore
         try
         {
             var document = JsonSerializer.Deserialize<TokenDocument>(payload, SerializerOptions);
-            return document?.AccessToken;
+            return document is not null && McpSecretStore.IsSafeToken(document.AccessToken)
+                ? new McpTokenState(document.AccessToken, document.AllowElevated)
+                : null;
         }
         catch (JsonException exception)
         {
@@ -292,7 +363,11 @@ internal static class McpTokenStore
         ApplyParentDirectorySecurity(parent, setOwner: !parentTrusted);
 
         var directoryExisted = Directory.Exists(directory);
-        var directoryTrusted = directoryExisted && IsTrustedPath(directory, isDirectory: true);
+        var directoryTrusted = directoryExisted
+                               && IsTrustedPath(
+                                   directory,
+                                   isDirectory: true,
+                                   readOnlySid: CurrentUserSid());
         if (!directoryExisted)
         {
             Directory.CreateDirectory(directory);
@@ -357,6 +432,10 @@ internal static class McpTokenStore
         }
     }
 
+    private static SecurityIdentifier CurrentUserSid() =>
+        System.Security.Principal.WindowsIdentity.GetCurrent().User
+        ?? throw new InvalidOperationException("无法确定当前用户 SID。");
+
     private static void ApplyParentDirectorySecurity(string path, bool setOwner)
     {
         var security = new DirectorySecurity();
@@ -418,6 +497,12 @@ internal static class McpTokenStore
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None,
             AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            CurrentUserSid(),
+            FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
+            InheritanceFlags.None,
+            PropagationFlags.None,
+            AccessControlType.Allow));
         new DirectoryInfo(path).SetAccessControl(security);
     }
 
@@ -429,7 +514,10 @@ internal static class McpTokenStore
             return true;
         }
 
-        if (!IsTrustedPath(TokenPath, isDirectory: false, allowUsersReadOnly: false))
+        if (!IsTrustedPath(
+                TokenPath,
+                isDirectory: false,
+                readOnlySid: CurrentUserSid()))
         {
             try
             {
@@ -467,7 +555,8 @@ internal static class McpTokenStore
     private static bool IsTrustedPath(
         string path,
         bool isDirectory,
-        bool allowUsersReadOnly = false)
+        bool allowUsersReadOnly = false,
+        SecurityIdentifier? readOnlySid = null)
     {
         try
         {
@@ -510,12 +599,6 @@ internal static class McpTokenStore
                     continue;
                 }
 
-                if (!allowUsersReadOnly)
-                {
-                    // 令牌目录/文件不允许任何非管理员 Allow 规则。
-                    return false;
-                }
-
                 // 不要用 Modify/FullControl 做位测试：它们包含读/执行位，
                 // 与 ReadAndExecute 取交集永远非零，会把只读 ACE 误判为可写。
                 var writeRights = FileSystemRights.Write
@@ -525,6 +608,18 @@ internal static class McpTokenStore
                                   | FileSystemRights.TakeOwnership;
                 if ((rule.FileSystemRights & writeRights) != 0)
                 {
+                    return false;
+                }
+
+                if (readOnlySid is not null && sid == readOnlySid)
+                {
+                    // 当前用户只读是预期规则。
+                    continue;
+                }
+
+                if (!allowUsersReadOnly)
+                {
+                    // 令牌目录/文件不允许其他非管理员 Allow 规则。
                     return false;
                 }
             }
@@ -561,11 +656,17 @@ internal static class McpTokenStore
             system,
             FileSystemRights.FullControl,
             AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            CurrentUserSid(),
+            FileSystemRights.Read | FileSystemRights.Synchronize,
+            AccessControlType.Allow));
         new FileInfo(path).SetAccessControl(security);
     }
 
     private sealed class TokenDocument
     {
         public string AccessToken { get; set; } = string.Empty;
+
+        public bool AllowElevated { get; set; }
     }
 }
