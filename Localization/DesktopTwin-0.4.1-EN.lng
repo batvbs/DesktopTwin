@@ -1,6 +1,6 @@
 # Desktop Twin · UI language file (English)
 #
-# 761 entries · for Desktop Twin 0.4.1 · see Localization/README.md
+# 759 entries · for Desktop Twin 0.4.1 · see Localization/README.md
 #
 # How to use: rename this file to DesktopTwin.lng and put it next to
 # DesktopTwin.exe (same base name as the executable). There is no language
@@ -551,8 +551,6 @@ Notify.ExitPreserveFailed.Title=Could not restore startup items
 Notify.ExitPreserveFailed.Message=Startup-item restoration failed, but the app continued to exit as configured. Check the log and restore the isolated startup items manually later.
 Notify.ResetDataFailed.Title=Cannot clear data
 Notify.ResetDataFailed.Message=The cleanup helper did not start, so data was not cleared. The twin may already be signed out and Child Sessions may already be disabled. Check the log and try again.
-Notify.ResetDisableChildSessionsFailed.Title=Cannot disable Child Sessions
-Notify.ResetDisableChildSessionsFailed.Message=Disabling Windows Child Sessions failed, so data cleanup was stopped. Check the log and try again.
 Notify.EnvCopied.Title=Environment info copied
 Notify.EnvCopied.Message=Copied to the clipboard; paste it straight into an issue.
 Notify.AudioSwitchFailed.Title=Could not change the audio setting

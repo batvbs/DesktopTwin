@@ -612,8 +612,6 @@ internal static class Strings
         Pair("Notify.ExitPreserveFailed.Message", "启动项恢复失败，但已按设置继续退出。请查看日志并稍后手动恢复被隔离的启动项。"),
         Pair("Notify.ResetDataFailed.Title", "无法清空数据"),
         Pair("Notify.ResetDataFailed.Message", "清理助手未能启动，数据尚未清理。当前分身可能已注销，子会话可能已禁用。请查看日志后重试。"),
-        Pair("Notify.ResetDisableChildSessionsFailed.Title", "无法禁用子会话"),
-        Pair("Notify.ResetDisableChildSessionsFailed.Message", "关闭 Windows 子会话功能失败，已停止清空数据。请查看日志后重试。"),
         Pair("Notify.EnvCopied.Title", "环境信息已复制"),
         Pair("Notify.EnvCopied.Message", "已复制到剪贴板，可以直接粘贴到 Issue 中。"),
         Pair("Notify.AudioSwitchFailed.Title", "音频设置切换失败"),
