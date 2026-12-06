@@ -2179,11 +2179,12 @@ public partial class MainWindow : FluentWindow
         bool marshalRestore;
         lock (_credentialDialogWatchGate)
         {
-            // 窗口不在前台时不动、也不清标记：等 OnWindowActivated 时由
-            // RestoreTopmostAfterCredentialDialog 在 UI 线程重新检查后再恢复。
+            // 全屏时窗口不在前台就不恢复，等 OnWindowActivated 再处理；
+            // 普通窗口的置顶是用户保存的偏好，凭据框消失后即使焦点在
+            // 别的程序，也应恢复原生置顶（但不要激活本窗口）。
             marshalRestore = _topmostSuppressedForCredential
                              && _credentialDialogWatchEnabled
-                             && _windowIsActive;
+                             && (_windowIsActive || !_isFullscreen);
             _revealedCredentialDialog = IntPtr.Zero;
             _lastCredentialRevealTick = 0;
         }
@@ -2232,6 +2233,19 @@ public partial class MainWindow : FluentWindow
                 _revealedCredentialDialog = IntPtr.Zero;
             }
 
+            return;
+        }
+
+        // 只有前台仍是主窗口或凭据框时才拉起焦点。用户已经切到别的程序时，
+        // SW_RESTORE 也会激活窗口，不能把焦点从用户正在用的程序抢回来；
+        // 此时只放下主窗口置顶，让凭据框不再被盖住即可。
+        var foreground = ChildSessionNativeMethods.GetForegroundWindow();
+        var canActivate = foreground == handle || foreground == dialog;
+        if (!canActivate)
+        {
+            AppLog.Info(
+                $"检测到凭据框（句柄 0x{dialog.ToInt64():X}），用户已切换到其他程序，"
+                + (suppressTopmost ? "仅放下主窗口置顶。" : "不改变前台窗口。"));
             return;
         }
 

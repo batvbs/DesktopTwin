@@ -753,6 +753,13 @@ internal sealed class AutoLoginService : IDisposable
                     return;
                 }
 
+                // 轮询可能在时限边界上恢复：真正填写前再确认一次期限，
+                // 避免 60 秒窗口结束后仍提交一次凭据。
+                if (DateTime.UtcNow.Ticks >= Volatile.Read(ref _watchDeadlineTicks))
+                {
+                    return;
+                }
+
                 if (!_watchForce && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
                 {
                     settingsStopped = true;
