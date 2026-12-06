@@ -149,6 +149,7 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     private int _settingsReconnectGeneration;
     private int _intentionalDisconnectGeneration = -1;
+    private int _sessionStartsSuspended;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
     private DrawingSize? _resolutionConfirmationPendingFor;
@@ -730,6 +731,26 @@ public sealed class ChildSessionService : IDisposable
     public Task<bool> StartAsync(CancellationToken cancellationToken) =>
         StartAsync(cancellationToken, background: true);
 
+    /// <summary>
+    /// 暂停所有新建/恢复会话的入口。清空数据确认后调用，直到流程失败/取消
+    /// 或进程退出；避免 MCP、UU 热键或自动重连把刚注销的分身又连回来。
+    /// </summary>
+    internal void SuspendSessionStarts()
+    {
+        Interlocked.Exchange(ref _sessionStartsSuspended, 1);
+        AppLog.Info("已暂停会话启动与自动恢复。");
+    }
+
+    /// <summary>恢复新建/恢复会话的入口（清空数据流程被取消或失败时）。</summary>
+    internal void ResumeSessionStarts()
+    {
+        Interlocked.Exchange(ref _sessionStartsSuspended, 0);
+        AppLog.Info("已恢复会话启动与自动恢复。");
+    }
+
+    internal bool SessionStartsSuspended =>
+        Volatile.Read(ref _sessionStartsSuspended) != 0;
+
     internal CancellationTokenSource BeginSessionOperation(CancellationToken cancellationToken = default) =>
         _operations.Begin(cancellationToken);
 
@@ -741,6 +762,12 @@ public sealed class ChildSessionService : IDisposable
         bool background)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            AppLog.Info("会话启动已暂停，忽略本次启动请求。");
+            return false;
+        }
+
         using var operation = BeginSessionOperation(cancellationToken);
         var token = operation.Token;
         if (_dispatcher.CheckAccess())
@@ -1181,6 +1208,12 @@ public sealed class ChildSessionService : IDisposable
         bool existingSessionOnly = false)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            AppLog.Info("会话启动已暂停，忽略本次自动连接请求。");
+            return false;
+        }
+
         using var operation = BeginSessionOperation(cancellationToken);
         cancellationToken = operation.Token;
         await WaitForSessionEndAsync(cancellationToken).ConfigureAwait(true);
@@ -1204,6 +1237,10 @@ public sealed class ChildSessionService : IDisposable
         bool existingSessionOnly)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            return false;
+        }
 
         // 排队等 UI 线程期间可能已经被取消（切换超时、用户又按了一次热键）。
         // 这里必须先看：再往下就会显示窗口、改连接状态，然后才在别处发现「已取消」，
@@ -1236,6 +1273,12 @@ public sealed class ChildSessionService : IDisposable
 
         if (window.RdpHost.ConnectedState != 1 || !sessionUsable)
         {
+            // 排队到 UI 线程期间可能刚好进入清空数据流程。
+            if (SessionStartsSuspended)
+            {
+                return false;
+            }
+
             // 这次要重新建立连接：旧会话的「登录验证完成」标记失效，
             // 必须等本轮登录完成事件处理完才能返回成功。
             Volatile.Write(ref _sessionEstablished, 0);
@@ -4923,6 +4966,12 @@ public sealed class ChildSessionService : IDisposable
         RdpSettingChange settingChange,
         string operationMessage)
     {
+        if (SessionStartsSuspended)
+        {
+            AppLog.Info("会话启动已暂停，忽略本次设置重连请求。");
+            return false;
+        }
+
         RefreshState();
         if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
         {

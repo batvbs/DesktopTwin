@@ -58,6 +58,8 @@ public partial class MainWindowViewModel : ObservableObject
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
     private bool _resetInProgress;
+    private bool _mcpStoppedForReset;
+    private bool _mcpWasListeningBeforeReset;
     private bool _uuSwitchInProgress;
 
     [ObservableProperty]
@@ -2892,9 +2894,14 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        // 从确认开始直到进程退出，都不允许再启动新会话：等待启动项恢复
-        // 的对话框可能停留很久，期间 MCP 仍可能尝试连接。
+        // 从确认开始直到进程退出，都不允许再启动或恢复会话：等待启动项恢复
+        // 的对话框可能停留很久，期间 MCP 仍可能尝试连接。先暂停服务层入口，
+        // 再关闭 MCP 监听，最后才注销分身。
         _resetInProgress = true;
+        _childSessionService.SuspendSessionStarts();
+        _mcpWasListeningBeforeReset = _mcpServer?.IsListening == true;
+        _mcpStoppedForReset = _mcpServer is not null;
+        StopMcpService();
         var shutdownStarted = false;
         try
         {
@@ -2969,11 +2976,48 @@ public partial class MainWindowViewModel : ObservableObject
         }
         finally
         {
-            // 成功路径会把标记保留到进程退出；取消或失败则恢复启动能力。
+            // 成功路径会把标记保留到进程退出；取消或失败则恢复启动能力，
+            // 并重新打开为清空数据而停止的 MCP 监听。
             if (!shutdownStarted)
             {
                 _resetInProgress = false;
+                _childSessionService.ResumeSessionStarts();
+                RestoreMcpAfterAbortedReset();
             }
+        }
+    }
+
+    /// <summary>
+    /// 清空数据在注销前被取消或失败时，恢复原先正在监听的 MCP 服务；
+    /// 用户本来就没开 MCP，或者已经关掉开关时只刷新状态。
+    /// </summary>
+    private void RestoreMcpAfterAbortedReset()
+    {
+        if (!_mcpStoppedForReset)
+        {
+            return;
+        }
+
+        _mcpStoppedForReset = false;
+        var shouldRestart = _mcpWasListeningBeforeReset && McpEnabled;
+        _mcpWasListeningBeforeReset = false;
+        if (!shouldRestart)
+        {
+            UpdateMcpStatus();
+            return;
+        }
+
+        try
+        {
+            ApplyMcpService(
+                notifyUser: false,
+                notifySuccess: false,
+                rollbackOnFailure: false);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("取消清空数据后恢复 MCP 监听失败。", exception);
+            UpdateMcpStatus();
         }
     }
 
