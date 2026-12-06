@@ -2958,8 +2958,10 @@ public partial class MainWindowViewModel : ObservableObject
                 return;
             }
 
-            shutdownStarted = true;
+            // Shutdown 正常返回（或进程直接退出）后才保留禁止启动的标记；
+            // 若启动关闭时抛异常，finally 会恢复启动能力，避免永久卡死。
             ShutdownApplication();
+            shutdownStarted = true;
         }
         catch (Exception exception)
         {
