@@ -99,6 +99,7 @@ internal sealed class AutoLoginService : IDisposable
     private IntPtr _lastFilledDialog;
     private bool _disposed;
     private bool _watchForce;
+    private int _fillAttempts;
 
     /// <summary>
     /// 创建自动登录服务。
@@ -609,7 +610,13 @@ internal sealed class AutoLoginService : IDisposable
             return;
         }
 
-        _lastFilledDialog = IntPtr.Zero;
+        if (force)
+        {
+            // 只有明确的新一轮密码验证才重置本次连接的填充预算。
+            Interlocked.Exchange(ref _fillAttempts, 0);
+            _lastFilledDialog = IntPtr.Zero;
+        }
+
         _watchForce = force;
 
         var cancellation = new CancellationTokenSource();
@@ -625,6 +632,8 @@ internal sealed class AutoLoginService : IDisposable
         var cancellation = _watchCancellation;
         _watchCancellation = null;
         _watchForce = false;
+        Interlocked.Exchange(ref _fillAttempts, 0);
+        _lastFilledDialog = IntPtr.Zero;
         if (cancellation is null)
         {
             return;
@@ -659,12 +668,11 @@ internal sealed class AutoLoginService : IDisposable
         try
         {
         var deadline = DateTime.UtcNow + WatchDuration;
-        var attempts = 0;
 
         AppLog.Info("自动登录：开始监听 Windows 凭据弹窗。");
 
         while (!token.IsCancellationRequested
-               && attempts < MaxFillAttempts
+               && Volatile.Read(ref _fillAttempts) < MaxFillAttempts
                && DateTime.UtcNow < deadline)
         {
             if (!_watchForce && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
@@ -692,7 +700,7 @@ internal sealed class AutoLoginService : IDisposable
                 continue;
             }
 
-            attempts++;
+            var attempts = Interlocked.Increment(ref _fillAttempts);
             AppLog.Info($"自动登录：已填写凭据弹窗（第 {attempts} 次，上限 {MaxFillAttempts}）。");
 
             if (attempts >= MaxFillAttempts)

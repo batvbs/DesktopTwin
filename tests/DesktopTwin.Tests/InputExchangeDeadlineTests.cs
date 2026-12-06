@@ -217,26 +217,30 @@ public sealed class InputExchangeDeadlineTests
         Field(typeof(InputExchangeDeadline), "_expiresAt").SetValue(deadline, 1L);
 
         var observeTask = Task.Run(deadline.Observe);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        var disposeTask = Task.Run(deadline.Dispose);
-        var disposeStarted = SpinWait.SpinUntil(
-            () => (bool)Field(typeof(InputExchangeDeadline), "_disposed").GetValue(deadline)!,
-            TimeSpan.FromSeconds(5));
+        Task? disposeTask = null;
         try
         {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            disposeTask = Task.Run(deadline.Dispose);
+            var disposeStarted = SpinWait.SpinUntil(
+                () => (bool)Field(typeof(InputExchangeDeadline), "_disposed").GetValue(deadline)!,
+                TimeSpan.FromSeconds(5));
             Assert.True(disposeStarted, "Dispose did not start within the test timeout.");
             Assert.False(disposeTask.IsCompleted, "Dispose must wait for the in-flight callback.");
         }
         finally
         {
-            // 断言失败时也必须释放回调，否则 registration.Dispose 会等待
-            // 一个永远阻塞的 CancellationToken 回调，测试进程会挂住。
+            // 断言或等待超时也必须释放回调，否则 registration.Dispose
+            // 会等待一个永远阻塞的 CancellationToken 回调。
             release.TrySetResult();
         }
 
         await observeTask.WaitAsync(TimeSpan.FromSeconds(5));
-        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        if (disposeTask is not null)
+        {
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     [Fact]
