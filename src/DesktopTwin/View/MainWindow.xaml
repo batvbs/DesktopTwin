@@ -349,6 +349,11 @@
                                     <ui:MenuItem Command="{Binding DisableChildSessionsCommand}"
                                                  Header="{loc:Loc Menu.Diagnostics.DisableChildSessions}"
                                                  Icon="{ui:SymbolIcon ArrowReset24}" />
+                                     <Separator />
+                                     <ui:MenuItem Command="{Binding ExitAndResetDataCommand}"
+                                                  Header="{loc:Loc Menu.Diagnostics.ExitAndResetData}" />
+                                     <ui:MenuItem Command="{Binding ExitPreserveSessionCommand}"
+                                                  Header="{loc:Loc Menu.Diagnostics.ExitPreserveSession}" />
                                 </ui:MenuItem>
                             </ContextMenu>
                         </ui:DropDownButton.Flyout>

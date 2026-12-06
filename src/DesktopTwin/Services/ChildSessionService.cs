@@ -153,6 +153,7 @@ public sealed class ChildSessionService : IDisposable
     private bool _watchModeVerified;
     private bool _statusTickInProgress;
     private bool _disposed;
+    private bool _preserveSessionOnExit;
     private string? _lastOperationMessage;
 
     private readonly StartupSnoozeService _startupSnooze;
@@ -2939,6 +2940,62 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 保留分身退出时立即恢复启动项。与正常注销不同，这里允许子会话仍存在；
+    /// 调用方必须在确认框里明确提示启动项可能进入仍在运行的分身。
+    /// </summary>
+    internal async Task<StartupSnoozeResult> RestoreStartupIsolationForPreservedExitAsync()
+    {
+        var result = await Task.Run(RestoreStartupIsolationKeepingSessionCore).ConfigureAwait(true);
+        if (result.Success)
+        {
+            StopStartupGuard();
+        }
+
+        return result;
+    }
+
+    private StartupSnoozeResult RestoreStartupIsolationKeepingSessionCore()
+    {
+        lock (_startupIsolationRestoreGate)
+        {
+            if (!_startupSnooze.IsSnoozed)
+            {
+                _startupIsolationActive = false;
+                Interlocked.Exchange(ref _startupIsolationRestoreNotBeforeTick, 0);
+                return StartupSnoozeResult.Ok("没有需要恢复的启动项。");
+            }
+
+            var result = _startupSnooze.RestoreKeepingChildSession();
+            if (result.Success)
+            {
+                _startupIsolationActive = false;
+                Interlocked.Exchange(ref _startupIsolationRestoreNotBeforeTick, 0);
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// 清空数据前强制确认启动项已恢复；失败时必须中止清理，不能先删日志。
+    /// </summary>
+    internal async Task<StartupSnoozeResult> RestoreStartupIsolationForResetAsync()
+    {
+        var result = await Task.Run(RestoreStartupIsolationCore).ConfigureAwait(true);
+        if (result.Success)
+        {
+            StopStartupGuard();
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 标记下一次 Dispose 不注销子会话，只断开 RDP 并退出。
+    /// </summary>
+    internal void PreserveSessionOnExit() => _preserveSessionOnExit = true;
+
+    /// <summary>
     /// 兜底：会话自己消失了（用户从子桌面注销、会话被系统回收）时把启动项恢复回去。
     ///
     /// 刚关完启动项、会话还没建起来的这段窗口期里 ChildSessionId 也是空的，
@@ -3301,7 +3358,9 @@ public sealed class ChildSessionService : IDisposable
         // WTS 查询失败时不能伪造一个「没有会话」的结论，否则既不会注销，
         // 也不会启动恢复助手，启动项日志会一直悬着。
         var sessionQuerySucceeded = ChildSessionNativeMethods.TryQueryChildSessionId(out var sessionId);
-        if (sessionQuerySucceeded && sessionId is { } knownSessionId)
+        if (!_preserveSessionOnExit
+            && sessionQuerySucceeded
+            && sessionId is { } knownSessionId)
         {
             try
             {

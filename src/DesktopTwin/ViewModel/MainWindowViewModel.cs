@@ -2808,6 +2808,97 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
+    [RelayCommand]
+    private async Task ExitPreserveSessionAsync()
+    {
+        var confirmed = await Dialogs.ConfirmAsync(
+            Locale.Get("Diag.ExitPreserveSession.Message"),
+            Locale.Get("Menu.Diagnostics.ExitPreserveSession"));
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            var restore = await _childSessionService
+                .RestoreStartupIsolationForPreservedExitAsync();
+            if (!restore.Success)
+            {
+                AppLog.Warn("保留分身退出前恢复启动项失败：" + restore.Message);
+                ShowNotification(
+                    Locale.Get("Notify.ExitPreserveFailed.Title"),
+                    Locale.Get("Notify.ExitPreserveFailed.Message"),
+                    InfoBarSeverity.Warning,
+                    TimeSpan.FromSeconds(8));
+                return;
+            }
+
+            _childSessionService.PreserveSessionOnExit();
+            ShutdownApplication();
+        }
+        catch (Exception exception)
+        {
+            ShowError(exception);
+        }
+    }
+
+    [RelayCommand]
+    private async Task ExitAndResetDataAsync()
+    {
+        var confirmed = await Dialogs.ConfirmAsync(
+            Locale.Get("Diag.ExitAndResetData.Message"),
+            Locale.Get("Menu.Diagnostics.ExitAndResetData"));
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            // 先正常注销并恢复启动项，避免删除仍在使用的 Agent/日志。
+            await _childSessionService.LogoffAndHideAsync();
+            var restore = await _childSessionService
+                .RestoreStartupIsolationForResetAsync();
+            if (!restore.Success)
+            {
+                AppLog.Warn("清空数据前恢复启动项失败：" + restore.Message);
+                ShowNotification(
+                    Locale.Get("Notify.ResetDataFailed.Title"),
+                    Locale.Get("Notify.ResetDataFailed.Message"),
+                    InfoBarSeverity.Warning,
+                    TimeSpan.FromSeconds(8));
+                return;
+            }
+
+            if (!DataResetCommand.TryLaunch(Environment.ProcessId))
+            {
+                ShowNotification(
+                    Locale.Get("Notify.ResetDataFailed.Title"),
+                    Locale.Get("Notify.ResetDataFailed.Message"),
+                    InfoBarSeverity.Warning,
+                    TimeSpan.FromSeconds(8));
+                return;
+            }
+
+            ShutdownApplication();
+        }
+        catch (Exception exception)
+        {
+            ShowError(exception);
+        }
+    }
+
+    private void ShutdownApplication()
+    {
+        if (_hotkeyWindow is MainWindow mainWindow)
+        {
+            mainWindow.AllowClose = true;
+        }
+
+        Application.Current?.Shutdown();
+    }
+
     private async Task ExecuteAsync(Func<Task> action)
     {
         try

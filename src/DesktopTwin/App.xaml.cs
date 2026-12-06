@@ -51,6 +51,14 @@ public partial class App : Application
             return;
         }
 
+        // 退出后清空数据：必须在单实例检查之前处理，且不初始化日志/设置，
+        // 否则会重新创建刚删掉的目录。
+        if (DataResetCommand.TryHandle(e.Args, out var resetExitCode))
+        {
+            Shutdown(resetExitCode);
+            return;
+        }
+
         // 命令行入口要先处理：它只生成语言模板，不该走到单实例检查（否则已有实例在跑时
         // 会变成「把旧窗口叫到前台」，什么都不生成），也不该创建任何窗口。
         if (LocalizationCommandLine.TryHandle(e.Args))
