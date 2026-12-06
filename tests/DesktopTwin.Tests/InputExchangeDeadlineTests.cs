@@ -228,10 +228,11 @@ public sealed class InputExchangeDeadlineTests
                 TimeSpan.FromSeconds(5));
             Assert.True(disposeStarted, "Dispose did not start within the test timeout.");
             // 只看到 _disposed 变 true 不足以证明 Dispose 真的在等回调；
-            // 给它一个完整的调度窗口，若提前返回就说明没有等待阻塞中的回调。
-            Assert.False(
-                disposeTask.Wait(TimeSpan.FromMilliseconds(250)),
-                "Dispose returned while the cancellation callback was still blocked.");
+            // 给它一个完整的调度窗口，若它先完成就说明没有等待阻塞中的回调。
+            var completed = await Task.WhenAny(
+                disposeTask,
+                Task.Delay(TimeSpan.FromMilliseconds(250)));
+            Assert.NotSame(disposeTask, completed);
         }
         finally
         {
