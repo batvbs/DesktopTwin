@@ -2135,8 +2135,12 @@ public partial class MainWindow : FluentWindow
                         return;
                     }
 
-                    // 已经是前台就不打扰；用户若误点主窗口，下一次轮询会重新拉。
-                    if (foreground == dialog)
+                    // 凭据框已经在前台时通常不必再置前；但如果主窗口仍是
+                    // 置顶状态，它仍可能盖住这个非置顶的凭据框，此时必须
+                    // 继续走一次降置顶，不能因为焦点已在凭据框就提前返回。
+                    var needsLower = (_isFullscreen || _windowTopmost)
+                                     && !_topmostSuppressedForCredential;
+                    if (foreground == dialog && !needsLower)
                     {
                         _revealedCredentialDialog = dialog;
                         return;

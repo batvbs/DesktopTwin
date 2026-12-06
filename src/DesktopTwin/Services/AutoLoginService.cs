@@ -101,6 +101,7 @@ internal sealed class AutoLoginService : IDisposable
     private readonly object _watchGate = new();
     private volatile bool _watchForce;
     private bool _watchEnded;
+    private long _watchDeadlineTicks;
     private int _fillAttempts;
     private int _watchGeneration;
 
@@ -615,6 +616,12 @@ internal sealed class AutoLoginService : IDisposable
             if (_watchCancellation is not null)
             {
                 _watchForce |= force;
+                if (force)
+                {
+                    // 保存后立即验证：从此刻重新计时，但填充次数仍保留。
+                    _watchDeadlineTicks = (DateTime.UtcNow + WatchDuration).Ticks;
+                }
+
                 return;
             }
 
@@ -631,6 +638,13 @@ internal sealed class AutoLoginService : IDisposable
                 // 只有明确的新一轮密码验证才重置本次连接的填充预算。
                 _fillAttempts = 0;
                 _lastFilledDialog = IntPtr.Zero;
+            }
+
+            // 同一轮连接只保留一个监听时限：用户中途关掉再打开自动填充时
+            // 继续使用剩余时间，而不是重新获得完整的 60 秒。
+            if (force || _watchDeadlineTicks == 0)
+            {
+                _watchDeadlineTicks = (DateTime.UtcNow + WatchDuration).Ticks;
             }
 
             _watchEnded = false;
@@ -657,6 +671,7 @@ internal sealed class AutoLoginService : IDisposable
             _watchCancellation = null;
             _watchForce = false;
             _watchEnded = false;
+            _watchDeadlineTicks = 0;
             _watchGeneration++;
             _fillAttempts = 0;
             _lastFilledDialog = IntPtr.Zero;
@@ -695,19 +710,21 @@ internal sealed class AutoLoginService : IDisposable
         CancellationTokenSource cancellation,
         int generation)
     {
+        var settingsStopped = false;
         try
         {
-        var deadline = DateTime.UtcNow + WatchDuration;
-
         AppLog.Info("自动登录：开始监听 Windows 凭据弹窗。");
 
         while (!token.IsCancellationRequested
                && Volatile.Read(ref _fillAttempts) < MaxFillAttempts
-               && DateTime.UtcNow < deadline)
+               && DateTime.UtcNow.Ticks < Volatile.Read(ref _watchDeadlineTicks))
         {
             if (!_watchForce && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
             {
-                AppLog.Info("自动登录：自动填充凭证框已关闭，停止监听。");
+                // 设置关闭不是本轮监听的“结束”：用户重新打开后仍可在
+                // 剩余时限内继续，不能重开一个新的 60 秒窗口。
+                settingsStopped = true;
+                AppLog.Info("自动登录：自动填充凭证框已关闭，暂停监听。");
                 return;
             }
 
@@ -725,27 +742,27 @@ internal sealed class AutoLoginService : IDisposable
                 return;
             }
 
-            // 延迟期间用户可能关闭了自动填充；填写前再读一次设置，
-            // 强制监听（保存后立即验证）仍保留例外。
-            if (!_watchForce && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
-            {
-                AppLog.Info("自动登录：自动填充凭据设置已关闭，停止本次填写。");
-                return;
-            }
-
-            if (!TryFillCredentialDialog())
-            {
-                continue;
-            }
-
             int attempts;
             lock (_watchGate)
             {
-                // 计数必须和代次检查原子完成：StopWatching 已清零并换人时，
-                // 旧监听不能把新监听的填充预算加满。
+                // 代次、设置复查、实际填写和去重记录必须在同一把锁内完成：
+                // StopWatching 不能在“检查完但还没填”之间插进来，否则旧监听
+                // 还能提交一次凭据并写入新监听的 _lastFilledDialog。
                 if (_watchGeneration != generation)
                 {
                     return;
+                }
+
+                if (!_watchForce && (!IsEnabled || !IsAutoFillCredentialDialogEnabled))
+                {
+                    settingsStopped = true;
+                    AppLog.Info("自动登录：自动填充凭据设置已关闭，暂停本次填写。");
+                    return;
+                }
+
+                if (!TryFillCredentialDialog())
+                {
+                    continue;
                 }
 
                 attempts = ++_fillAttempts;
@@ -770,7 +787,9 @@ internal sealed class AutoLoginService : IDisposable
                 {
                     _watchCancellation = null;
                     _watchForce = false;
-                    _watchEnded = true;
+                    // 设置关闭只暂停；超时或填满预算才真正结束本轮，避免
+                    // 状态轮询把它无限续期，同时允许重新打开设置后继续。
+                    _watchEnded = !settingsStopped;
                 }
             }
 

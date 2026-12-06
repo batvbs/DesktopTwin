@@ -57,6 +57,7 @@ public partial class MainWindowViewModel : ObservableObject
     private Window? _hotkeyWindow;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
+    private bool _resetInProgress;
     private bool _uuSwitchInProgress;
 
     [ObservableProperty]
@@ -811,6 +812,14 @@ public partial class MainWindowViewModel : ObservableObject
         bool showErrors,
         bool disclose)
     {
+        // 清空数据流程已经注销分身、即将删除配置；等待启动项恢复期间
+        // MCP 或界面命令都不能再开一个新会话。
+        if (_resetInProgress)
+        {
+            AppLog.Info("正在清空数据，忽略新的启动请求。");
+            return false;
+        }
+
         using var operation = _childSessionService.BeginSessionOperation(cancellationToken);
 
         // 上次异常退出可能留下尚未恢复的启动项。恢复失败只记录日志，
@@ -2883,6 +2892,10 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
+        // 从确认开始直到进程退出，都不允许再启动新会话：等待启动项恢复
+        // 的对话框可能停留很久，期间 MCP 仍可能尝试连接。
+        _resetInProgress = true;
+        var shutdownStarted = false;
         try
         {
             // 先正常注销并恢复启动项，避免删除仍在使用的 Agent/日志。
@@ -2945,11 +2958,20 @@ public partial class MainWindowViewModel : ObservableObject
                 return;
             }
 
+            shutdownStarted = true;
             ShutdownApplication();
         }
         catch (Exception exception)
         {
             ShowError(exception);
+        }
+        finally
+        {
+            // 成功路径会把标记保留到进程退出；取消或失败则恢复启动能力。
+            if (!shutdownStarted)
+            {
+                _resetInProgress = false;
+            }
         }
     }
 

@@ -4311,7 +4311,13 @@ public sealed class ChildSessionService : IDisposable
             var appliedChanges = resolutionUnconfirmed
                 ? completedSettingChanges & ~RdpSettingChange.Resolution
                 : completedSettingChanges;
-            _resolutionConfirmationPending = resolutionUnconfirmed;
+            // 只有分辨率重连才能改写“分辨率待确认”状态；音频等无关重连
+            // 完成时不能把仍然有效的固定分辨率待确认标记清掉。
+            if ((completedSettingChanges & RdpSettingChange.Resolution) != 0)
+            {
+                _resolutionConfirmationPending = resolutionUnconfirmed;
+            }
+
             _pendingRdpSettingChanges = RdpSettingChange.None;
             _rdpSettingsReconnectRetriesRemaining = 0;
             _rdpSettingsReconnectRetryInProgress = false;
