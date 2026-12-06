@@ -322,6 +322,36 @@ internal sealed class RelativeInputSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// 在写入开始前持有租约锁；返回的 guard 由传输层在写入启动后释放。
+    /// 这样撤销/续期不会与“检查代次后、真正写包”的瞬间交错。
+    /// </summary>
+    internal IDisposable? TryBeginSubmission(long revocation)
+    {
+        Monitor.Enter(_leaseGate);
+        if (_queue.RevocationVersion != revocation
+            || _armedUntil <= _signal.Milliseconds)
+        {
+            Monitor.Exit(_leaseGate);
+            return null;
+        }
+
+        return new SubmissionGuard(this);
+    }
+
+    private sealed class SubmissionGuard(RelativeInputSession owner) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                Monitor.Exit(owner._leaseGate);
+            }
+        }
+    }
+
     internal void RequestStatus()
     {
         if (!Ready || Volatile.Read(ref _disposed) != 0) return;
@@ -344,7 +374,8 @@ internal sealed class RelativeInputSession : IDisposable
         try
         {
             var pump = new RelativeInputPump(_transport, _queue, _signal,
-                ReadLease, IsLeaseLive, ClearIfLeaseExpired, TakeStatusRequest, PublishStatus);
+                ReadLease, IsLeaseLive, ClearIfLeaseExpired, TakeStatusRequest, PublishStatus,
+                beginSubmission: TryBeginSubmission);
             await pump.RunAsync(sessionId, _stop.Token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException or ObjectDisposedException or Win32Exception)

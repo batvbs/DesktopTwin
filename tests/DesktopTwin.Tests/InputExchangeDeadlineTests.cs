@@ -220,9 +220,12 @@ public sealed class InputExchangeDeadlineTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var disposeTask = Task.Run(deadline.Dispose);
-        await Task.Delay(100);
+        var disposeStarted = SpinWait.SpinUntil(
+            () => (bool)Field(typeof(InputExchangeDeadline), "_disposed").GetValue(deadline)!,
+            TimeSpan.FromSeconds(5));
         try
         {
+            Assert.True(disposeStarted, "Dispose did not start within the test timeout.");
             Assert.False(disposeTask.IsCompleted, "Dispose must wait for the in-flight callback.");
         }
         finally

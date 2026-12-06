@@ -8,10 +8,12 @@ namespace DesktopTwin.Services;
 internal sealed class RelativeInputPump(RelativeInputTransport transport, InputPacketQueue queue, InputWakeSignal signal,
     Func<InputLeaseSnapshot> readLease, Func<long, bool> isLeaseLive, Func<long, bool> clearExpiredLease,
     Func<bool> takeStatusRequest, Action<RelativeInputStatus> publish,
-    Func<long>? milliseconds = null)
+    Func<long>? milliseconds = null,
+    Func<long, IDisposable?>? beginSubmission = null)
 {
     private const int HeartbeatMilliseconds = 50;
     private readonly Func<long> _now = milliseconds ?? (() => signal.Milliseconds);
+    private readonly Func<long, IDisposable?>? _beginSubmission = beginSubmission;
 
     internal async Task RunAsync(uint sessionId, CancellationToken stop)
     {
@@ -89,7 +91,21 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
 
                     if (queue.RevocationVersion != acknowledgedRevocation) break;
 
-                    publish(await transport.ExchangeAsync(packet, sessionId).ConfigureAwait(false));
+                    var guard = _beginSubmission?.Invoke(acknowledgedRevocation);
+                    if (_beginSubmission is not null && guard is null)
+                    {
+                        break;
+                    }
+
+                    try
+                    {
+                        publish(await transport.ExchangeAsync(packet, sessionId, guard)
+                            .ConfigureAwait(false));
+                    }
+                    finally
+                    {
+                        guard?.Dispose();
+                    }
                     exchangedAt = _now();
                     exchanged = true;
                 }

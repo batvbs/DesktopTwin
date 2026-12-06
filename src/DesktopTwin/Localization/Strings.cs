@@ -440,6 +440,7 @@ internal static class Strings
         Pair("Svc.Status.LaunchedElevated", "（管理员权限）"),
         Pair("Svc.Error.NoSession", "当前没有可用的分身会话，请先启动桌面分身。"),
         Pair("Svc.Status.RdpSettingsApplied", "自动重新连接完成，RDP 设置已生效"),
+        Pair("Svc.Status.ResolutionUnconfirmed", "分辨率 {0} × {1} 未确认，仍保留当前桌面"),
         Pair("Svc.Status.LoginInitialized", "桌面分身登录初始化完成"),
         Pair("Svc.Status.AutoLaunchSkippedAdmin", "已跳过自动启动：管理员权限启动需要先在菜单里确认一次"),
         Pair("Svc.Status.AutoLaunchSkippedAdminItem", "已跳过 {0}：管理员权限启动需要先确认一次"),

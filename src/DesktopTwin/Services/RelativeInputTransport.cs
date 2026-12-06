@@ -25,16 +25,25 @@ internal sealed class RelativeInputTransport : IDisposable
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal async ValueTask<RelativeInputStatus> ExchangeAsync(InputPacket packet, uint sessionId)
+    internal async ValueTask<RelativeInputStatus> ExchangeAsync(
+        InputPacket packet,
+        uint sessionId,
+        IDisposable? writeGuard = null)
     {
         var io = _io ??= new InputPipeStream((PipeStream)_stream, _requestBytes, _statusBytes, _deadline.Token);
-        if (io is InputPipeStream && !InputPipeStream.IsIoWorker)
+        if (writeGuard is null
+            && io is InputPipeStream
+            && !InputPipeStream.IsIoWorker)
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-        _deadline.Begin();
         try
         {
+            _deadline.Begin();
             RelativeInputProtocol.WritePacket(_requestBytes, packet);
-            await io.WriteAsync(_requestBytes, _deadline.Token).ConfigureAwait(false);
+            var write = io.WriteAsync(_requestBytes, _deadline.Token);
+            // 写入已经开始后即可释放租约锁；等待接收端回复不占用这个边界。
+            writeGuard?.Dispose();
+            writeGuard = null;
+            await write.ConfigureAwait(false);
             await io.ReadExactlyAsync(_statusBytes, _deadline.Token).ConfigureAwait(false);
             var status = RelativeInputStatus.Read(_statusBytes);
             if (!_deadline.TryComplete())
@@ -45,7 +54,11 @@ internal sealed class RelativeInputTransport : IDisposable
             if (status.SessionId != sessionId) throw new IOException("Input receiver session changed.");
             return status;
         }
-        finally { _deadline.End(); }
+        finally
+        {
+            writeGuard?.Dispose();
+            _deadline.End();
+        }
     }
 
     public void Dispose()

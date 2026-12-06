@@ -664,6 +664,18 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        var targetBeforeRetry = GetWindowDisplaySettings();
+        if (!SizeMatches(targetBeforeRetry.DesktopSize, pending.DesktopSize))
+        {
+            // 目标已经改变：这次失败属于旧目标，不能消耗新目标的重试次数。
+            _pendingDisplaySettings = null;
+            _displayRetryCount = 0;
+            _displayRequestRejected = false;
+            _displayRequireFreshReport = false;
+            QueueDisplayResize();
+            return;
+        }
+
         if (_displayRetryCount == 0)
         {
             // 第一次失败：按当前视口再请求一次，不打扰用户。

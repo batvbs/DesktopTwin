@@ -2331,13 +2331,11 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void StopMcpService()
     {
-        // WGC 只为 MCP 截图服务；关闭 MCP 时一并释放常驻捕获会话。
-        _childSessionService.ResetWgcCapture();
-
         var server = _mcpServer;
         if (server is null)
         {
             IsMcpListening = false;
+            _childSessionService.ResetWgcCapture();
             return;
         }
 
@@ -2358,6 +2356,12 @@ public partial class MainWindowViewModel : ObservableObject
         {
             IsMcpListening = server.IsListening;
             throw;
+        }
+        finally
+        {
+            // 先停监听器再清理 WGC；若在停止过程中有截图恢复执行，
+            // 这里仍能把新登记的捕获会话释放掉。
+            _childSessionService.ResetWgcCapture();
         }
     }
 

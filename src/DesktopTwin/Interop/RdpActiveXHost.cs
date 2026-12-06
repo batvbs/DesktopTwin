@@ -280,6 +280,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             return;
         }
 
+        // 直接启动会替代所有正在等待“会话释放”的旧重连任务；
+        // 推进代次后，旧任务恢复时不能再清掉新连接排队的设置。
+        _reconnectGeneration++;
+        _pendingReconnectDesktopSize = null;
+        _pendingReconnectRequiresSettings = false;
+        _pendingReconnectExactSize = false;
+        _reconnectAfterLoginScheduled = false;
+
         // 新一次连接尝试开始：先清掉上一次的失败标记和诊断，否则本次在
         // 配置/末次预检阶段失败时会被当成重复报告直接丢弃。
         _connectionFailureReported = false;
@@ -399,23 +407,13 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             // 每次连接（包括重连）都会重新计算，避免沿用上一条连接的状态。
             var securedDisabled = TryReadAudioRedirectionDisabled(securedActual);
             var advancedDisabled = TryReadAudioRedirectionDisabled(advancedActual);
-            bool? disabled;
-            if (securedDisabled is null && advancedDisabled is null)
-            {
-                disabled = _audioMuted;
-            }
-            else if (securedDisabled is null)
-            {
-                disabled = advancedDisabled;
-            }
-            else if (advancedDisabled is null)
-            {
-                disabled = securedDisabled;
-            }
-            else
-            {
-                disabled = securedDisabled == advancedDisabled ? securedDisabled : null;
-            }
+            // 只有两份读回都可用且一致时才能确认音频状态；只有一份可用
+            // 时视为未知，避免把实际仍在播放的连接误报为已静音。
+            bool? disabled = securedDisabled is not null
+                             && advancedDisabled is not null
+                             && securedDisabled == advancedDisabled
+                ? securedDisabled
+                : null;
 
             AudioRedirectionDisabledForCurrentConnection = disabled;
             AppLog.Info(

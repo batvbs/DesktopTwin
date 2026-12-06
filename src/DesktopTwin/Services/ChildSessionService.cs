@@ -1916,6 +1916,7 @@ public sealed class ChildSessionService : IDisposable
         int generation,
         int settingsGeneration)
     {
+        long? statusReadFailedSince = null;
         while (true)
         {
             if (generation != _fixedDesktopSizeGeneration
@@ -1962,6 +1963,20 @@ public sealed class ChildSessionService : IDisposable
             if (state == 0)
             {
                 return false;
+            }
+
+            if (state == -1)
+            {
+                statusReadFailedSince ??= Environment.TickCount64;
+                if (Environment.TickCount64 - statusReadFailedSince.Value >= 10_000)
+                {
+                    AppLog.Warn("等待登录完成时连续读取连接状态失败，已停止等待。");
+                    return false;
+                }
+            }
+            else
+            {
+                statusReadFailedSince = null;
             }
 
             await Task.Delay(100).ConfigureAwait(true);
@@ -4256,19 +4271,34 @@ public sealed class ChildSessionService : IDisposable
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         var settingsReconnectDeferred = rdpHost.NeedsDeferredReconnect;
+        var resolutionUnconfirmed = (completedSettingChanges & RdpSettingChange.Resolution) != 0
+                                    && !AutomaticDesktopSizeEnabled
+                                    && !(rdpHost.ReportedDesktopSize is { } reportedSize
+                                         && reportedSize.Width == DesktopSize.Width
+                                         && reportedSize.Height == DesktopSize.Height);
         if (completedSettingChanges != RdpSettingChange.None && !settingsReconnectDeferred)
         {
-            _pendingRdpSettingChanges = RdpSettingChange.None;
+            var appliedChanges = resolutionUnconfirmed
+                ? completedSettingChanges & ~RdpSettingChange.Resolution
+                : completedSettingChanges;
+            _pendingRdpSettingChanges = resolutionUnconfirmed
+                ? RdpSettingChange.Resolution
+                : RdpSettingChange.None;
             _rdpSettingsReconnectRetriesRemaining = 0;
             _rdpSettingsReconnectRetryInProgress = false;
-            RefreshState(Locale.Get("Svc.Status.RdpSettingsApplied"));
+            RefreshState(resolutionUnconfirmed
+                ? Locale.Format(
+                    "Svc.Status.ResolutionUnconfirmed",
+                    DesktopSize.Width,
+                    DesktopSize.Height)
+                : Locale.Get("Svc.Status.RdpSettingsApplied"));
 
-            if (completedSettingChanges.HasFlag(RdpSettingChange.SystemShortcuts))
+            if (appliedChanges.HasFlag(RdpSettingChange.SystemShortcuts))
             {
                 SystemShortcutsReconnectCompleted?.Invoke(this, EventArgs.Empty);
             }
 
-            if (completedSettingChanges.HasFlag(RdpSettingChange.Audio))
+            if (appliedChanges.HasFlag(RdpSettingChange.Audio))
             {
                 AudioReconnectCompleted?.Invoke(this, EventArgs.Empty);
             }
