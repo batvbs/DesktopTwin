@@ -831,6 +831,14 @@ public sealed class ChildSessionService : IDisposable
         bool background)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            // 入口检查可能发生在暂停之前（例如排队到 UI 线程的 MCP 请求），
+            // 真正开始连接前必须再确认一次。
+            AppLog.Info("会话启动已暂停，取消排队中的启动操作。");
+            return false;
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         _connectionAttemptGeneration++;
         _controlRecreatedForAttempt = false;
@@ -1420,6 +1428,13 @@ public sealed class ChildSessionService : IDisposable
                 if (existingSessionOnly && ChildSessionNativeMethods.TryGetChildSessionId() is null)
                 {
                     AppLog.Info("后台重连分身：会话已结束，按既有会话限制放弃（不重建）。");
+                    return false;
+                }
+
+                if (SessionStartsSuspended)
+                {
+                    // 延时期间可能已经进入清空数据流程。
+                    AppLog.Info("会话启动已暂停，放弃后台重连。");
                     return false;
                 }
 
@@ -3855,7 +3870,8 @@ public sealed class ChildSessionService : IDisposable
             // 重试这一轮例外：它的意义就是让用户重新输一次，自动填会把同一份（很可能
             // 已经失效的）密码再提交一遍，白白多一次失败登录。
             // 必须读控件的实时状态：上面丢弃过期快照后，缓存字段可能还停在 2。
-            if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
+            if (!SessionStartsSuspended
+                && (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
                 && _autoLogin is
                 {
                     IsEnabled: true,
