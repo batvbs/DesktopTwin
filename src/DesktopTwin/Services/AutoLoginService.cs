@@ -831,9 +831,11 @@ internal sealed class AutoLoginService : IDisposable
     private bool TryFillCredentialDialog(int generation)
     {
         // 定位对话框和枚举字段可能耗时；真正写入前再确认这一次填写仍属于
-        // 当前监听，且用户没有在途中关闭自动填充。
+        // 当前监听、没有超过本轮时限，且用户没有在途中关闭自动填充。
+        // 时限对强制监听同样生效；强制只放宽设置开关。
         bool FillAllowed() =>
             _watchGeneration == generation
+            && DateTime.UtcNow.Ticks < Volatile.Read(ref _watchDeadlineTicks)
             && (_watchForce || (IsEnabled && IsAutoFillCredentialDialogEnabled));
 
         var handle = FindCredentialDialog();
@@ -916,7 +918,11 @@ internal sealed class AutoLoginService : IDisposable
 
             if (userNameField is not null)
             {
-                TrySetValue(userNameField, dialogUserName, onlyWhenEmpty: true);
+                TrySetValue(
+                    userNameField,
+                    dialogUserName,
+                    onlyWhenEmpty: true,
+                    allowed: FillAllowed);
             }
 
             if (!FillAllowed())
@@ -924,7 +930,11 @@ internal sealed class AutoLoginService : IDisposable
                 return false;
             }
 
-            if (!TrySetValue(passwordField, password, onlyWhenEmpty: false))
+            if (!TrySetValue(
+                    passwordField,
+                    password,
+                    onlyWhenEmpty: false,
+                    allowed: FillAllowed))
             {
                 return false;
             }
@@ -934,7 +944,7 @@ internal sealed class AutoLoginService : IDisposable
                 return false;
             }
 
-            if (!TryInvokeConfirm(dialog))
+            if (!TryInvokeConfirm(dialog, FillAllowed))
             {
                 AppLog.Warn("自动登录：已填入密码，但没找到可点击的确认按钮。");
                 return false;
@@ -993,7 +1003,11 @@ internal sealed class AutoLoginService : IDisposable
         return IntPtr.Zero;
     }
 
-    private static bool TrySetValue(AutomationElement element, string value, bool onlyWhenEmpty)
+    private static bool TrySetValue(
+        AutomationElement element,
+        string value,
+        bool onlyWhenEmpty,
+        Func<bool>? allowed = null)
     {
         try
         {
@@ -1011,6 +1025,13 @@ internal sealed class AutoLoginService : IDisposable
             if (onlyWhenEmpty && !string.IsNullOrWhiteSpace(valuePattern.Current.Value))
             {
                 return true;
+            }
+
+            // 取得并检查完 ValuePattern 后、真正写入前再确认一次，
+            // 避免在枚举字段期间超时或用户关闭自动填充。
+            if (allowed is not null && !allowed())
+            {
+                return false;
             }
 
             valuePattern.SetValue(value);
@@ -1031,7 +1052,7 @@ internal sealed class AutoLoginService : IDisposable
     /// 框里又有「取消」时，取第一个等于替用户点了取消，而调用方还会把它记成
     /// 「已经填过」，这一轮就再也不会重试。
     /// </summary>
-    private static bool TryInvokeConfirm(AutomationElement dialog)
+    private static bool TryInvokeConfirm(AutomationElement dialog, Func<bool>? allowed = null)
     {
         var buttons = dialog.FindAll(
             TreeScope.Descendants,
@@ -1107,6 +1128,12 @@ internal sealed class AutoLoginService : IDisposable
         {
             if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)
                 || pattern is not InvokePattern invokePattern)
+            {
+                return false;
+            }
+
+            // 找到并检查确认按钮后、真正提交前再确认一次设置与时限。
+            if (allowed is not null && !allowed())
             {
                 return false;
             }
