@@ -607,7 +607,7 @@ internal static class Strings
         Pair("Diag.ExitAndResetData.Message", "将注销当前分身、恢复启动项、禁用子会话并退出程序，然后删除 DesktopTwin 的配置与数据：\n\n%AppData%\\DesktopTwin\n%LocalAppData%\\DesktopTwin\n%ProgramData%\\DesktopTwin\n%Temp%\\DesktopTwin\n\n同时会删除已保存的登录密码、相关计划任务和注册表启动项。\n\n如果启动项恢复不完整，会提供“重试 / 忽略 / 取消”三个选项。\n\n不会删除 DesktopTwin.exe、本地化文件和用户自己的文件。此操作不可撤销。是否继续？"),
         Pair("Diag.RestoreIncomplete.Title", "启动项恢复不完整"),
         Pair("Diag.RestoreIncomplete.Message", "以下启动项未能恢复：\n\n{0}\n\n可以重试、忽略并继续，或取消剩余清理。取消不会撤销已经完成的分身注销。"),
-        Pair("Notify.ExitPreserveFailed.Title", "无法保留分身退出"),
+        Pair("Notify.ExitPreserveFailed.Title", "启动项恢复失败"),
         Pair("Notify.ExitPreserveFailed.Message", "启动项恢复失败，但已按设置继续退出。请查看日志并稍后手动恢复被隔离的启动项。"),
         Pair("Notify.ResetDataFailed.Title", "无法清空数据"),
         Pair("Notify.ResetDataFailed.Message", "清理助手未能启动，数据尚未清理。当前分身可能已注销，子会话可能已禁用。请查看日志后重试。"),

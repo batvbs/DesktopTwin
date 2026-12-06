@@ -111,6 +111,7 @@ public partial class MainWindow : FluentWindow
     private IntPtr _revealedCredentialDialog;
     private long _lastCredentialRevealTick;
     private bool _topmostSuppressedForCredential;
+    private int _credentialSuppressionGeneration;
     private bool _credentialDialogWatchEnabled;
 
     /// <summary>
@@ -524,7 +525,8 @@ public partial class MainWindow : FluentWindow
         _supersededDisplaySettings = null;
         var reportVersionBeforeRequest = RdpHost.DesktopSizeReportVersion;
         var update = RdpHost.RequestDesktopDisplay(settings);
-        if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)
+        if (update is RdpActiveXHost.RdpDisplayUpdateResult.NotConnected
+            or RdpActiveXHost.RdpDisplayUpdateResult.NotReady)
         {
             // 第一次被拒也进入确认流程：确认超时后会再试一次，仍失败才重连。
             _displayConfirmationTimer.Stop();
@@ -639,6 +641,12 @@ public partial class MainWindow : FluentWindow
                 _displayRetryCount = 0;
                 _displayRequestRejected = false;
                 _displayRequireFreshReport = false;
+                // 不要静默丢弃：用户需要知道自动分辨率这次没有生效。
+                if (DataContext is MainWindowViewModel viewModel)
+                {
+                    viewModel.NotifyAutomaticResolutionUnavailable();
+                }
+
                 return;
             }
 
@@ -703,7 +711,8 @@ public partial class MainWindow : FluentWindow
             var retry = GetWindowDisplaySettings();
             var retryReportVersion = RdpHost.DesktopSizeReportVersion;
             var retryUpdate = RdpHost.RequestDesktopDisplay(retry);
-            if (retryUpdate != RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)
+            if (retryUpdate is not RdpActiveXHost.RdpDisplayUpdateResult.NotConnected
+                and not RdpActiveXHost.RdpDisplayUpdateResult.NotReady)
             {
                 _pendingDisplaySettings = retry;
                 _displayRequestRejected = false;
@@ -2177,8 +2186,10 @@ public partial class MainWindow : FluentWindow
     private void MaybeRestoreCredentialTopmost()
     {
         bool marshalRestore;
+        int suppressionGeneration;
         lock (_credentialDialogWatchGate)
         {
+            suppressionGeneration = _credentialSuppressionGeneration;
             // 全屏时窗口不在前台就不恢复，等 OnWindowActivated 再处理；
             // 普通窗口的置顶是用户保存的偏好，凭据框消失后即使焦点在
             // 别的程序，也应恢复原生置顶（但不要激活本窗口）。
@@ -2193,7 +2204,9 @@ public partial class MainWindow : FluentWindow
         {
             // 恢复置顶必须回到 UI 线程做：在线程池里直接 SetWindowPos，用的是
             // 「查完状态就过期」的判断，UI 线程这期间可能又失焦/退全屏了。
-            _ = Dispatcher.BeginInvoke(new Action(RestoreTopmostAfterCredentialDialog));
+            // 带上抑制代次：如果排队期间又出现了新的凭据框，旧恢复必须作废。
+            _ = Dispatcher.BeginInvoke(new Action(
+                () => RestoreTopmostAfterCredentialDialog(suppressionGeneration)));
         }
     }
 
@@ -2228,6 +2241,9 @@ public partial class MainWindow : FluentWindow
 
             if (suppressTopmost)
             {
+                // 每出现一次需要降置顶的凭据框就换代，已排队的旧恢复
+                // 不能清掉新对话框的抑制标记。
+                _credentialSuppressionGeneration++;
                 _topmostSuppressedForCredential = true;
                 // 记录标记和真正放下置顶必须在同一临界区：恢复逻辑也会
                 // 拿这把锁，否则它可能先清标记恢复置顶，随后这里又把
@@ -2273,10 +2289,18 @@ public partial class MainWindow : FluentWindow
     /// 或凭据框消失后由轮询线程 <c>Dispatcher.BeginInvoke</c> 回来。
     /// 在这里统一重新检查「仍全屏 + 窗口是前台」，避免用过期判断改 Z 序。
     /// </summary>
-    private void RestoreTopmostAfterCredentialDialog()
+    private void RestoreTopmostAfterCredentialDialog(int? suppressionGeneration = null)
     {
         lock (_credentialDialogWatchGate)
         {
+            // 这个恢复是为更早的凭据框排队的；期间又出现了新对话框时，
+            // 不能清掉新对话框的抑制标记。
+            if (suppressionGeneration is { } expected
+                && expected != _credentialSuppressionGeneration)
+            {
+                return;
+            }
+
             // 仍在全屏时，只有窗口是前台才恢复（否则会把本窗顶上去盖住别的程序）；
             // 退出全屏时（_isFullscreen 已置 false）必须按当前用户偏好决定是否恢复。
             var needsTopmost = _isFullscreen || _windowTopmost;

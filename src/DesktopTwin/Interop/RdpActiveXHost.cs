@@ -71,6 +71,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     internal bool NeedsDeferredReconnect =>
         _pendingReconnectDesktopSize is { } pending
         && (_pendingReconnectRequiresSettings
+            || _desktopSizeFromPropertyReadback
             || ReportedDesktopSize is not { } reported
             || PendingSizeDiffers(pending, reported));
 
@@ -94,10 +95,36 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// </summary>
     internal long DesktopSizeReportVersion { get; private set; }
 
+    /// <summary>
+    /// 当前 ReportedDesktopSize 是否来自实时回调，而不是连接初始属性读回。
+    /// </summary>
+    internal bool ReportedDesktopSizeIsLive =>
+        _liveDesktopSizeReported && !_desktopSizeFromPropertyReadback;
+
     private bool UpdateReportedDesktopSize(DrawingSize? size)
     {
         if (ReportedDesktopSize == size)
         {
+            return false;
+        }
+
+        ReportedDesktopSize = size;
+        DesktopSizeReportVersion++;
+        return true;
+    }
+
+    /// <summary>
+    /// 记录一次实时尺寸回调。即使尺寸与缓存相同，也要推进报告版本：
+    /// 这是一份“请求之后产生”的新证据，等待确认的逻辑不能把它当旧报告。
+    /// 返回尺寸是否发生变化（只有变化时才需要通知订阅者）。
+    /// </summary>
+    internal bool NoteLiveDesktopSizeReport(DrawingSize size)
+    {
+        _liveDesktopSizeReported = true;
+        _desktopSizeFromPropertyReadback = false;
+        if (ReportedDesktopSize == size)
+        {
+            DesktopSizeReportVersion++;
             return false;
         }
 
@@ -628,7 +655,10 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         /// <summary>当前没有可用连接，请求没有发出。</summary>
         NotConnected,
 
-        /// <summary>请求已受理但尚未确认，或登录尚未完成需要等登录后提交。</summary>
+        /// <summary>登录尚未完成，请求还不能提交；调用方应重新等待登录。</summary>
+        NotReady,
+
+        /// <summary>请求已受理但尚未确认，或相同请求已在确认窗口内提交。</summary>
         Queued,
 
         /// <summary>本次确实向控件提交了一个新请求。</summary>
@@ -641,9 +671,15 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             // ConnectedState 是 COM 读取，也可能瞬时失败；放进 try 里，
             // 让单次显示路径异常由调用方按“可重试”处理。
-            if (!_displayReady || ConnectedState != 1)
+            if (!_displayReady)
             {
-                // 登录还没完成不代表失败：请求应在登录后按最新目标提交。
+                // 登录还没完成不代表失败，但调用方不能把当前缓存尺寸
+                // 当成“请求已提交后的确认”；应重新等待登录再提交。
+                return RdpDisplayUpdateResult.NotReady;
+            }
+
+            if (ConnectedState != 1)
+            {
                 return RdpDisplayUpdateResult.Queued;
             }
 
@@ -2568,11 +2604,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             if (width <= 0 || height <= 0) return;
             var size = new DrawingSize(width, height);
-            // 即使尺寸与属性读回值相同（UpdateReportedDesktopSize 返回 false），
-            // 也要先记录“这是实时报告”，否则延迟重连会继续把初始值当成未确认。
-            owner._liveDesktopSizeReported = true;
-            owner._desktopSizeFromPropertyReadback = false;
-            if (!owner.UpdateReportedDesktopSize(size)) return;
+            // 实时报告即使尺寸与缓存相同也要推进版本，避免等待方把
+            // 这份新证据误判成请求前的旧报告。
+            if (!owner.NoteLiveDesktopSizeReport(size)) return;
             AppLog.Info($"RDP 确认桌面尺寸 {width}×{height}。");
             owner.DesktopSizeChanged?.Invoke(owner, EventArgs.Empty);
             if (owner._displayReady) owner._smartSizing.ScheduleRefresh();

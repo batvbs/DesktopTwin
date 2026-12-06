@@ -182,7 +182,11 @@ internal static class DataResetCommand
                                                   or System.ComponentModel.Win32Exception
                                                   or NotSupportedException)
             {
-                return true;
+                // 读取进程信息失败不等于父进程已经退出：可能是权限不足或
+                // 跨会话访问被拒绝。无法确认时必须放弃清理，避免删掉仍在
+                // 运行的应用正在使用的数据。
+                WriteLog($"无法确认原进程是否已退出，取消清理：{exception.GetType().Name}: {exception.Message}");
+                return false;
             }
         }
     }

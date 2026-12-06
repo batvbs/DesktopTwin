@@ -1799,6 +1799,7 @@ public sealed class ChildSessionService : IDisposable
             var dpi = window.Dispatcher.Invoke(
                 () => VisualTreeHelper.GetDpi(window).DpiScaleX);
             var requested = RdpDisplaySettings.FromClientPixels(width, height, dpi);
+            var targetSize = requested.DesktopSize;
 
             // Windows 登录界面可能锁定分辨率。登录完成前不提交任何
             // UpdateSessionDisplaySettings，等真正进入桌面后再按最新目标发一次。
@@ -1807,6 +1808,11 @@ public sealed class ChildSessionService : IDisposable
             {
                 if (!StillOwned())
                 {
+                    RecordUnconfirmedFixedSizeIfSuperseded(
+                        window.RdpHost,
+                        targetSize,
+                        generation,
+                        settingsGeneration);
                     return;
                 }
 
@@ -1822,6 +1828,11 @@ public sealed class ChildSessionService : IDisposable
             {
                 if (!StillOwned())
                 {
+                    RecordUnconfirmedFixedSizeIfSuperseded(
+                        window.RdpHost,
+                        targetSize,
+                        generation,
+                        settingsGeneration);
                     return;
                 }
 
@@ -1842,6 +1853,16 @@ public sealed class ChildSessionService : IDisposable
                     continue;
                 }
 
+                if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotReady)
+                {
+                    // 登录状态在等待期间丢失：重新等登录，再提交一次，
+                    // 不能用属性读回的缓存尺寸直接确认。
+                    await WaitForLoginCompleteAsync(window, generation, settingsGeneration)
+                        .ConfigureAwait(true);
+                    await Task.Delay(200).ConfigureAwait(true);
+                    continue;
+                }
+
                 // 只有本次真的提交了新请求，才要求一个“请求之后”的新报告。
                 // 相同请求在确认窗口内被合并时，当前报告仍可作为结果。
                 var minimumReportVersion =
@@ -1858,6 +1879,11 @@ public sealed class ChildSessionService : IDisposable
                 {
                     if (!StillOwned())
                     {
+                        RecordUnconfirmedFixedSizeIfSuperseded(
+                            window.RdpHost,
+                            targetSize,
+                            generation,
+                            settingsGeneration);
                         return;
                     }
 
@@ -1873,6 +1899,11 @@ public sealed class ChildSessionService : IDisposable
 
             if (!StillOwned())
             {
+                RecordUnconfirmedFixedSizeIfSuperseded(
+                    window.RdpHost,
+                    targetSize,
+                    generation,
+                    settingsGeneration);
                 return;
             }
 
@@ -1880,6 +1911,11 @@ public sealed class ChildSessionService : IDisposable
             {
                 if (!StillOwned())
                 {
+                    RecordUnconfirmedFixedSizeIfSuperseded(
+                        window.RdpHost,
+                        targetSize,
+                        generation,
+                        settingsGeneration);
                     return;
                 }
 
@@ -1910,6 +1946,40 @@ public sealed class ChildSessionService : IDisposable
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 固定分辨率请求被无关的设置重连取代时，把仍未确认的目标保留下来，
+    /// 避免重连后的登录流程只看到设置变更而漏掉分辨率。
+    /// </summary>
+    private void RecordUnconfirmedFixedSizeIfSuperseded(
+        RdpActiveXHost host,
+        DrawingSize target,
+        int generation,
+        int settingsGeneration)
+    {
+        // 被新的固定分辨率请求取代时，由新请求自己维护待确认状态。
+        if (generation != _fixedDesktopSizeGeneration
+            || settingsGeneration == _settingsReconnectGeneration
+            || AutomaticDesktopSizeEnabled)
+        {
+            return;
+        }
+
+        if (host.ReportedDesktopSizeIsLive
+            && host.ReportedDesktopSize is { } reported
+            && reported.Width == target.Width
+            && reported.Height == target.Height)
+        {
+            _resolutionConfirmationPendingFor = null;
+            return;
+        }
+
+        _resolutionConfirmationPendingFor = target;
+        RefreshState(Locale.Format(
+            "Svc.Status.ResolutionUnconfirmed",
+            target.Width,
+            target.Height));
     }
 
     /// <summary>
@@ -3440,7 +3510,12 @@ public sealed class ChildSessionService : IDisposable
                 // 退出前必须把启动项写回原样。进程内等待有上限，超时或失败时再启动
                 // 独立助手：它等主进程彻底退出后接管互斥体继续恢复，避免应用退出把
                 // 正在执行的任务直接截断。日志始终保留，下次启动仍可兜底。
-                var restore = Task.Run(RestoreStartupIsolationCore);
+                // 保留分身时子会话仍在运行，必须走允许会话存在的恢复路径；
+                // 正常退出的路径才要求子会话已经消失。
+                Func<StartupSnoozeResult> restoreAction = _preserveSessionOnExit
+                    ? RestoreStartupIsolationKeepingSessionCore
+                    : RestoreStartupIsolationCore;
+                var restore = Task.Run(restoreAction);
                 if (!restore.Wait(TimeSpan.FromSeconds(10)))
                 {
                     needsDetachedRecovery = true;
@@ -3597,6 +3672,7 @@ public sealed class ChildSessionService : IDisposable
         if (_resolutionConfirmationPendingFor is { } pendingTarget
             && !AutomaticDesktopSizeEnabled
             && sender is RdpActiveXHost host
+            && host.ReportedDesktopSizeIsLive
             && host.ReportedDesktopSize is { } reported
             && pendingTarget.Width == DesktopSize.Width
             && pendingTarget.Height == DesktopSize.Height
@@ -4309,9 +4385,12 @@ public sealed class ChildSessionService : IDisposable
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         var settingsReconnectDeferred = rdpHost.NeedsDeferredReconnect;
+        // 只有实时回调才能证明目标尺寸已经生效；连接初始的桌面属性读回
+        // 可能正是我们写进去的配置值，不能拿来当确认。
         var resolutionUnconfirmed = (completedSettingChanges & RdpSettingChange.Resolution) != 0
                                     && !AutomaticDesktopSizeEnabled
-                                    && !(rdpHost.ReportedDesktopSize is { } reportedSize
+                                    && !(rdpHost.ReportedDesktopSizeIsLive
+                                         && rdpHost.ReportedDesktopSize is { } reportedSize
                                          && reportedSize.Width == DesktopSize.Width
                                          && reportedSize.Height == DesktopSize.Height);
         if (completedSettingChanges != RdpSettingChange.None && !settingsReconnectDeferred)
