@@ -2825,22 +2825,21 @@ public partial class MainWindowViewModel : ObservableObject
                 .RestoreStartupIsolationForPreservedExitAsync();
             if (!restore.Success)
             {
-                AppLog.Warn("保留分身退出前恢复启动项失败：" + restore.Message);
-                ShowNotification(
-                    Locale.Get("Notify.ExitPreserveFailed.Title"),
-                    Locale.Get("Notify.ExitPreserveFailed.Message"),
-                    InfoBarSeverity.Warning,
-                    TimeSpan.FromSeconds(8));
-                return;
+                // 单项失败不阻止退出；恢复核心已经继续处理后续项。
+                AppLog.Warn("保留分身退出前启动项恢复不完整，仍继续退出："
+                            + restore.Message
+                            + " | "
+                            + string.Join(" | ", restore.Warnings));
             }
-
-            _childSessionService.PreserveSessionOnExit();
-            ShutdownApplication();
         }
         catch (Exception exception)
         {
-            ShowError(exception);
+            // 恢复流程异常也不能阻止“保留分身退出”。
+            AppLog.Warn("保留分身退出前恢复启动项发生异常，仍继续退出。", exception);
         }
+
+        _childSessionService.PreserveSessionOnExit();
+        ShutdownApplication();
     }
 
     [RelayCommand]
@@ -2860,15 +2859,46 @@ public partial class MainWindowViewModel : ObservableObject
             await _childSessionService.LogoffAndHideAsync();
             var restore = await _childSessionService
                 .RestoreStartupIsolationForResetAsync();
-            if (!restore.Success)
+
+            while (!restore.Success)
             {
-                AppLog.Warn("清空数据前恢复启动项失败：" + restore.Message);
-                ShowNotification(
-                    Locale.Get("Notify.ResetDataFailed.Title"),
-                    Locale.Get("Notify.ResetDataFailed.Message"),
-                    InfoBarSeverity.Warning,
-                    TimeSpan.FromSeconds(8));
+                var choice = await Dialogs.ChooseAsync(
+                    Locale.Format(
+                        "Diag.RestoreIncomplete.Message",
+                        FormatStartupRestoreFailures(restore)),
+                    Locale.Get("Diag.RestoreIncomplete.Title"),
+                    Locale.Get("Common.Retry"),
+                    Locale.Get("Common.Ignore"));
+
+                if (choice == DialogChoice.Primary)
+                {
+                    restore = await _childSessionService
+                        .RestoreStartupIsolationForResetAsync();
+                    continue;
+                }
+
+                if (choice == DialogChoice.Secondary)
+                {
+                    AppLog.Warn("用户选择忽略启动项恢复不完整，继续清空数据："
+                                + restore.Message
+                                + " | "
+                                + string.Join(" | ", restore.Warnings));
+                    break;
+                }
+
+                // 取消：放弃整个清空流程。
                 return;
+            }
+
+            // “清空配置和数据”同时把系统 Child Sessions 开关恢复为禁用。
+            // 这一步只是尽力而为：失败只记日志，不弹窗，也不阻止后续清理。
+            try
+            {
+                _childSessionService.DisableChildSessionsFeature();
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("清空数据时禁用子会话失败，继续清理。", exception);
             }
 
             if (!DataResetCommand.TryLaunch(Environment.ProcessId))
@@ -2887,6 +2917,18 @@ public partial class MainWindowViewModel : ObservableObject
         {
             ShowError(exception);
         }
+    }
+
+    private static string FormatStartupRestoreFailures(StartupSnoozeResult result)
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(result.Message))
+        {
+            lines.Add(result.Message);
+        }
+
+        lines.AddRange(result.Warnings);
+        return string.Join("\n", lines.Distinct(StringComparer.Ordinal));
     }
 
     private void ShutdownApplication()

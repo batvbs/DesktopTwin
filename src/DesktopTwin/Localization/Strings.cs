@@ -158,7 +158,7 @@ internal static class Strings
         Pair("Menu.Diagnostics.Settings", "打开设置目录"),
         Pair("Menu.Diagnostics.DisableChildSessions", "禁用子会话"),
         Pair("Menu.Diagnostics.ExitPreserveSession", "退出但不注销分身…"),
-        Pair("Menu.Diagnostics.ExitAndResetData", "退出并清空配置与数据…"),
+        Pair("Menu.Diagnostics.ExitAndResetData", "清空配置和数据…"),
 
         // ---- 全屏顶栏 ----
         Pair("Fullscreen.Minimize", "最小化"),
@@ -179,6 +179,8 @@ internal static class Strings
         Pair("Common.Apply", "应用"),
         Pair("Common.Continue", "继续"),
         Pair("Common.GotIt", "知道了"),
+        Pair("Common.Retry", "重试"),
+        Pair("Common.Ignore", "忽略"),
         Pair("Common.Cancel", "取消"),
         Pair("Common.Close", "关闭"),
         Pair("Common.ListSeparator", "、"),
@@ -599,7 +601,9 @@ internal static class Strings
         Pair("Notify.ChildSessionsOff.Message", "系统已恢复原状，下次启动桌面分身时会重新启用。"),
         Pair("Diag.DisableChildSessions.Message", "禁用子会话会撤销本程序对 Windows 的修改，之后本机将无法再创建第二个桌面会话，直到再次启动桌面分身。\n\n当前分身会被注销，其中正在运行的程序会被关闭。是否继续？"),
         Pair("Diag.ExitPreserveSession.Message", "退出后不会注销当前分身，里面的程序会继续运行。\n\n退出时会立即恢复被隔离的开机启动项（如果存在）；启动项可能会在仍运行的分身里重新启动。恢复失败时会取消退出。是否继续？"),
-        Pair("Diag.ExitAndResetData.Message", "将注销当前分身、恢复启动项并退出程序，然后删除 DesktopTwin 的配置与数据：\n\n%AppData%\\DesktopTwin\n%LocalAppData%\\DesktopTwin\n%ProgramData%\\DesktopTwin\n%Temp%\\DesktopTwin\n\n同时会删除已保存的登录密码、相关计划任务和注册表启动项。\n\n不会删除 DesktopTwin.exe、本地化文件和用户自己的文件。此操作不可撤销。是否继续？"),
+        Pair("Diag.ExitAndResetData.Message", "将注销当前分身、恢复启动项、禁用子会话并退出程序，然后删除 DesktopTwin 的配置与数据：\n\n%AppData%\\DesktopTwin\n%LocalAppData%\\DesktopTwin\n%ProgramData%\\DesktopTwin\n%Temp%\\DesktopTwin\n\n同时会删除已保存的登录密码、相关计划任务和注册表启动项。\n\n如果启动项恢复不完整，会提供“重试 / 忽略 / 取消”三个选项。\n\n不会删除 DesktopTwin.exe、本地化文件和用户自己的文件。此操作不可撤销。是否继续？"),
+        Pair("Diag.RestoreIncomplete.Title", "启动项恢复不完整"),
+        Pair("Diag.RestoreIncomplete.Message", "以下启动项未能恢复：\n\n{0}\n\n可以重试、忽略并继续，或取消整个操作。"),
         Pair("Notify.ExitPreserveFailed.Title", "无法保留分身退出"),
         Pair("Notify.ExitPreserveFailed.Message", "启动项恢复失败，为避免留下禁用的开机启动项，已取消退出。请查看日志后重试。"),
         Pair("Notify.ResetDataFailed.Title", "无法清空数据"),
