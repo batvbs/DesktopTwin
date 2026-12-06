@@ -3418,7 +3418,10 @@ public sealed class ChildSessionService : IDisposable
         // 因此必须先确认会话真正消失，不能在 WTSLogoffSession 返回后立刻写回。
         // 没有任何隔离日志时无需等待，避免默认配置退出多等最多 10 秒。
         var needsStartupRestore = _startupSnooze.IsSnoozed;
-        var sessionExited = !needsStartupRestore
+        // 用户选择保留分身时不要等会话退出：这个会话本就会继续运行，
+        // 立即恢复启动项即可，最多等 10 秒只会拖慢退出。
+        var sessionExited = _preserveSessionOnExit
+                            || !needsStartupRestore
                             || (sessionQuerySucceeded
                                 && (sessionId is null
                                     || ChildSessionNativeMethods.WaitForSessionExit(

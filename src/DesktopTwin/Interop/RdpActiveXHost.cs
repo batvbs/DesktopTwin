@@ -754,6 +754,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             return;
         }
 
+        // 这次值来自属性读回，不是实时回调；即使覆盖了旧的实时尺寸，
+        // 也不能把来源标成实时，否则延迟重连会误判为已有实时证据。
+        _desktopSizeFromPropertyReadback = true;
         AppLog.Info($"RDP 尺寸读回确认 {size.Width}×{size.Height}。");
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
         _smartSizing.ScheduleRefresh();

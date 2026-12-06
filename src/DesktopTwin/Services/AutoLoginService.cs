@@ -95,7 +95,7 @@ internal sealed class AutoLoginService : IDisposable
     private static readonly TimeSpan WatchDuration = TimeSpan.FromSeconds(60);
 
     private readonly SettingsService _settings;
-    private CancellationTokenSource? _watchCancellation;
+    private WatchSource? _watchCancellation;
     private IntPtr _lastFilledDialog;
     private bool _disposed;
     private readonly object _watchGate = new();
@@ -588,6 +588,38 @@ internal sealed class AutoLoginService : IDisposable
     }
 
     /// <summary>
+    /// 一次监听持有的取消源。取消和释放分开：停止线程只调用
+    /// <see cref="Cancel"/>，实际 <see cref="Dispose"/> 由工作线程在结束时
+    /// 执行一次，避免 Cancel 尚未返回时源就被另一个线程释放。
+    /// </summary>
+    private sealed class WatchSource
+    {
+        private int _disposed;
+        private readonly CancellationTokenSource _cancellation = new();
+
+        internal CancellationToken Token => _cancellation.Token;
+
+        internal void Cancel()
+        {
+            try
+            {
+                _cancellation.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        internal void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                _cancellation.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
     /// 开始监听凭据弹窗。每次连接尝试调用一次。
     /// </summary>
     /// <param name="force">
@@ -607,7 +639,7 @@ internal sealed class AutoLoginService : IDisposable
         }
 
         CancellationToken token;
-        CancellationTokenSource cancellation;
+        WatchSource source;
         int generation;
         lock (_watchGate)
         {
@@ -650,13 +682,13 @@ internal sealed class AutoLoginService : IDisposable
             _watchEnded = false;
             _watchForce = force;
 
-            cancellation = new CancellationTokenSource();
-            token = cancellation.Token;
+            source = new WatchSource();
+            token = source.Token;
             generation = ++_watchGeneration;
-            _watchCancellation = cancellation;
+            _watchCancellation = source;
         }
 
-        _ = Task.Run(() => WatchAsync(token, cancellation, generation));
+        _ = Task.Run(() => WatchAsync(token, source, generation));
     }
 
     /// <summary>
@@ -664,10 +696,10 @@ internal sealed class AutoLoginService : IDisposable
     /// </summary>
     public void StopWatching()
     {
-        CancellationTokenSource? cancellation;
+        WatchSource? source;
         lock (_watchGate)
         {
-            cancellation = _watchCancellation;
+            source = _watchCancellation;
             _watchCancellation = null;
             _watchForce = false;
             _watchEnded = false;
@@ -677,20 +709,9 @@ internal sealed class AutoLoginService : IDisposable
             _lastFilledDialog = IntPtr.Zero;
         }
 
-        if (cancellation is null)
-        {
-            return;
-        }
-
-        try
-        {
-            // 释放留给 WatchAsync 的 finally：这里只取消，避免工作线程
-            // 还在读 Token 时就把源释放掉。
-            cancellation.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        // 只取消，不释放：释放由工作线程的 finally 执行一次，
+        // 避免 Cancel 尚未返回时另一个线程调用 Dispose。
+        source?.Cancel();
     }
 
     /// <inheritdoc />
@@ -707,7 +728,7 @@ internal sealed class AutoLoginService : IDisposable
 
     private async Task WatchAsync(
         CancellationToken token,
-        CancellationTokenSource cancellation,
+        WatchSource source,
         int generation)
     {
         var settingsStopped = false;
@@ -767,7 +788,7 @@ internal sealed class AutoLoginService : IDisposable
                     return;
                 }
 
-                if (!TryFillCredentialDialog())
+                if (!TryFillCredentialDialog(generation))
                 {
                     continue;
                 }
@@ -790,7 +811,7 @@ internal sealed class AutoLoginService : IDisposable
                 // 只有仍属于当前代次的监听才能清理共享状态；被 StopWatching
                 // 或新监听取代的旧任务不能清掉后者的引用。
                 if (_watchGeneration == generation
-                    && ReferenceEquals(_watchCancellation, cancellation))
+                    && ReferenceEquals(_watchCancellation, source))
                 {
                     _watchCancellation = null;
                     _watchForce = false;
@@ -800,15 +821,21 @@ internal sealed class AutoLoginService : IDisposable
                 }
             }
 
-            cancellation.Dispose();
+            source.Dispose();
         }
     }
 
     /// <summary>
     /// 找到凭据弹窗就填一次。没有弹窗或填不进去返回 false。
     /// </summary>
-    private bool TryFillCredentialDialog()
+    private bool TryFillCredentialDialog(int generation)
     {
+        // 定位对话框和枚举字段可能耗时；真正写入前再确认这一次填写仍属于
+        // 当前监听，且用户没有在途中关闭自动填充。
+        bool FillAllowed() =>
+            _watchGeneration == generation
+            && (_watchForce || (IsEnabled && IsAutoFillCredentialDialogEnabled));
+
         var handle = FindCredentialDialog();
         if (handle == IntPtr.Zero || handle == _lastFilledDialog)
         {
@@ -882,12 +909,27 @@ internal sealed class AutoLoginService : IDisposable
             //
             // 填错也不要紧：自动登录只有一次机会（MaxFillAttempts = 1），
             // 这次没成就交给用户手动输入，不会反复试。
+            if (!FillAllowed())
+            {
+                return false;
+            }
+
             if (userNameField is not null)
             {
                 TrySetValue(userNameField, dialogUserName, onlyWhenEmpty: true);
             }
 
+            if (!FillAllowed())
+            {
+                return false;
+            }
+
             if (!TrySetValue(passwordField, password, onlyWhenEmpty: false))
+            {
+                return false;
+            }
+
+            if (!FillAllowed())
             {
                 return false;
             }
