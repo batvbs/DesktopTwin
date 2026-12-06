@@ -187,7 +187,7 @@ internal static class Strings
 
         // ---- 密码输入框 ----
         Pair("Password.Title", "自动登录分身"),
-        Pair("Password.Intro", "自动登录会使用账户「{0}」的 Windows 登录密码。默认在连接或重连分身时直接把凭据提交给 RDP；只有开启「自动填写 Windows 凭据框」后，才会在系统凭据框出现时替你填写。"),
+        Pair("Password.Intro", "自动登录会使用账户「{0}」的 Windows 登录密码。默认在连接或重连分身时直接把凭据提交给 RDP；只有开启「自动填充凭证框」后，才会在系统凭据框出现时替你填写。"),
         Pair("Password.Placeholder", "Windows 登录密码（不是 PIN）"),
         Pair("Password.Note", "密码保存在 Windows 凭据管理器，只有当前 Windows 账户能读取；不会上传到任何地方。"),
         Pair("Password.Confirm.Default", "保存并验证"),

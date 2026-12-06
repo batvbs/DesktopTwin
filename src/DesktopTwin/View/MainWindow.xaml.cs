@@ -700,7 +700,9 @@ public partial class MainWindow : FluentWindow
         if (!SizeMatches(targetBeforeRetry.DesktopSize, pending.DesktopSize))
         {
             // 目标已经改变：这次失败属于旧目标，不能消耗新目标的重试次数，
-            // 旧目标的读取失败次数也不能带过去。
+            // 旧目标的读取失败次数也不能带过去。旧目标交给 QueueDisplayResize
+            // 的替换路径保存，避免新请求用旧缓存直接确认成功。
+            _supersededDisplaySettings = pending;
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
             _displayStateReadFailureCount = 0;

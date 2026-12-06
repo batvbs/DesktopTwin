@@ -979,16 +979,19 @@ internal sealed class AutoLoginService : IDisposable
             }
 
             // 停止监听后不要再把旧对话框记到新监听的去重槽里。
-            // 这里只检查代次和时限：设置是在提交前检查的，成功提交后即使
-            // 用户马上关掉自动填充，也必须记录这次尝试，避免重新打开后
-            // 在同一轮里再填一次。
-            if (Volatile.Read(ref _watchGeneration) != generation
-                || DateTime.UtcNow.Ticks >= Volatile.Read(ref _watchDeadlineTicks))
+            // 设置和时限是在提交前检查的；成功提交后即使用户马上关掉自动
+            // 填充或时限到期，也必须记录这次尝试，避免同一轮里再填一次。
+            // 代次检查与写入在同一把锁内，防止旧监听覆盖新监听的去重槽。
+            lock (_watchGate)
             {
-                return false;
+                if (Volatile.Read(ref _watchGeneration) != generation)
+                {
+                    return false;
+                }
+
+                _lastFilledDialog = handle;
             }
 
-            _lastFilledDialog = handle;
             return true;
         }
         catch (ElementNotAvailableException)

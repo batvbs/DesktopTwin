@@ -2133,7 +2133,10 @@ public sealed class ChildSessionService : IDisposable
                 window.RdpHost.RefreshReportedDesktopSize();
                 // 固定分辨率必须精确匹配；2px 容差会把 1280×720 当成
                 // 1282×720 已生效，从而提前结束重试。
-                var matches = window.RdpHost.ReportedDesktopSize is { } reported
+                // 固定分辨率必须有实时回调佐证；属性读回可能只是我们把
+                // 目标值写进控件后的初始尺寸。
+                var matches = window.RdpHost.ReportedDesktopSizeIsLive
+                              && window.RdpHost.ReportedDesktopSize is { } reported
                               && reported.Width == expected.Width
                               && reported.Height == expected.Height;
                 if (matches && minimumReportVersion is { } minimum)
@@ -4456,7 +4459,13 @@ public sealed class ChildSessionService : IDisposable
         else
         {
             // 设置重连还在宿主里排队：等它真正登录后才会清除/上报完成。
-            RefreshState(Locale.Get("Svc.Status.LoginInitialized"));
+            // 若有遗留的未确认固定分辨率，登录成功也不能把提示覆盖掉。
+            RefreshState(_resolutionConfirmationPendingFor is { } pending
+                ? Locale.Format(
+                    "Svc.Status.ResolutionUnconfirmed",
+                    pending.Width,
+                    pending.Height)
+                : Locale.Get("Svc.Status.LoginInitialized"));
         }
 
         if (!IsCurrentLoginGeneration(
