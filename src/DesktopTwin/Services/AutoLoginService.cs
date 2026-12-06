@@ -98,7 +98,9 @@ internal sealed class AutoLoginService : IDisposable
     private CancellationTokenSource? _watchCancellation;
     private IntPtr _lastFilledDialog;
     private bool _disposed;
-    private bool _watchForce;
+    private readonly object _watchGate = new();
+    private volatile bool _watchForce;
+    private bool _watchEnded;
     private int _fillAttempts;
     private int _watchGeneration;
 
@@ -603,27 +605,44 @@ internal sealed class AutoLoginService : IDisposable
             return;
         }
 
-        // 已经在监听就直接返回：状态轮询每 500ms 调一次，重启会不断把重试次数清零。
-        // 但“保存并验证”的强制监听要能把已经运行的普通监听升级为强制。
-        if (_watchCancellation is not null)
+        CancellationToken token;
+        CancellationTokenSource cancellation;
+        int generation;
+        lock (_watchGate)
         {
-            _watchForce |= force;
-            return;
+            // 已经在监听就直接返回：状态轮询每 500ms 调一次，重启会不断把重试次数清零。
+            // 但“保存并验证”的强制监听要能把已经运行的普通监听升级为强制。
+            if (_watchCancellation is not null)
+            {
+                _watchForce |= force;
+                return;
+            }
+
+            // 本轮监听已经自行结束（超过时限或已填过一次）：状态轮询不能把它
+            // 无限续期，否则交互式登录可以一直拖住连接超时。只有新连接
+            // （StopWatching 会清除结束标记）或明确验证才重新开始。
+            if (_watchEnded && !force)
+            {
+                return;
+            }
+
+            if (force)
+            {
+                // 只有明确的新一轮密码验证才重置本次连接的填充预算。
+                _fillAttempts = 0;
+                _lastFilledDialog = IntPtr.Zero;
+            }
+
+            _watchEnded = false;
+            _watchForce = force;
+
+            cancellation = new CancellationTokenSource();
+            token = cancellation.Token;
+            generation = ++_watchGeneration;
+            _watchCancellation = cancellation;
         }
 
-        if (force)
-        {
-            // 只有明确的新一轮密码验证才重置本次连接的填充预算。
-            Interlocked.Exchange(ref _fillAttempts, 0);
-            _lastFilledDialog = IntPtr.Zero;
-        }
-
-        _watchForce = force;
-
-        var cancellation = new CancellationTokenSource();
-        var generation = Interlocked.Increment(ref _watchGeneration);
-        _watchCancellation = cancellation;
-        _ = Task.Run(() => WatchAsync(cancellation, generation));
+        _ = Task.Run(() => WatchAsync(token, cancellation, generation));
     }
 
     /// <summary>
@@ -631,12 +650,18 @@ internal sealed class AutoLoginService : IDisposable
     /// </summary>
     public void StopWatching()
     {
-        var cancellation = _watchCancellation;
-        _watchCancellation = null;
-        _watchForce = false;
-        Interlocked.Increment(ref _watchGeneration);
-        Interlocked.Exchange(ref _fillAttempts, 0);
-        _lastFilledDialog = IntPtr.Zero;
+        CancellationTokenSource? cancellation;
+        lock (_watchGate)
+        {
+            cancellation = _watchCancellation;
+            _watchCancellation = null;
+            _watchForce = false;
+            _watchEnded = false;
+            _watchGeneration++;
+            _fillAttempts = 0;
+            _lastFilledDialog = IntPtr.Zero;
+        }
+
         if (cancellation is null)
         {
             return;
@@ -644,13 +669,13 @@ internal sealed class AutoLoginService : IDisposable
 
         try
         {
+            // 释放留给 WatchAsync 的 finally：这里只取消，避免工作线程
+            // 还在读 Token 时就把源释放掉。
             cancellation.Cancel();
         }
         catch (ObjectDisposedException)
         {
         }
-
-        cancellation.Dispose();
     }
 
     /// <inheritdoc />
@@ -665,9 +690,11 @@ internal sealed class AutoLoginService : IDisposable
         StopWatching();
     }
 
-    private async Task WatchAsync(CancellationTokenSource cancellation, int generation)
+    private async Task WatchAsync(
+        CancellationToken token,
+        CancellationTokenSource cancellation,
+        int generation)
     {
-        var token = cancellation.Token;
         try
         {
         var deadline = DateTime.UtcNow + WatchDuration;
@@ -711,12 +738,19 @@ internal sealed class AutoLoginService : IDisposable
                 continue;
             }
 
-            if (Volatile.Read(ref _watchGeneration) != generation)
+            int attempts;
+            lock (_watchGate)
             {
-                return;
+                // 计数必须和代次检查原子完成：StopWatching 已清零并换人时，
+                // 旧监听不能把新监听的填充预算加满。
+                if (_watchGeneration != generation)
+                {
+                    return;
+                }
+
+                attempts = ++_fillAttempts;
             }
 
-            var attempts = Interlocked.Increment(ref _fillAttempts);
             AppLog.Info($"自动登录：已填写凭据弹窗（第 {attempts} 次，上限 {MaxFillAttempts}）。");
 
             if (attempts >= MaxFillAttempts)
@@ -727,10 +761,17 @@ internal sealed class AutoLoginService : IDisposable
         }
         finally
         {
-            if (ReferenceEquals(_watchCancellation, cancellation))
+            lock (_watchGate)
             {
-                _watchCancellation = null;
-                _watchForce = false;
+                // 只有仍属于当前代次的监听才能清理共享状态；被 StopWatching
+                // 或新监听取代的旧任务不能清掉后者的引用。
+                if (_watchGeneration == generation
+                    && ReferenceEquals(_watchCancellation, cancellation))
+                {
+                    _watchCancellation = null;
+                    _watchForce = false;
+                    _watchEnded = true;
+                }
             }
 
             cancellation.Dispose();

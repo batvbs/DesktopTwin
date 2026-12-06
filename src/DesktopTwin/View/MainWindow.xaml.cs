@@ -434,6 +434,7 @@ public partial class MainWindow : FluentWindow
             _supersededDisplaySettings = pending;
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayStateReadFailureCount = 0;
             _displayRequestRejected = false;
         }
         if (_settings.Current.Session.AutomaticDesktopSize)
@@ -621,6 +622,7 @@ public partial class MainWindow : FluentWindow
         {
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayStateReadFailureCount = 0;
             _displayRequestRejected = false;
             return;
         }
@@ -650,6 +652,7 @@ public partial class MainWindow : FluentWindow
         {
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayStateReadFailureCount = 0;
             _displayRequestRejected = false;
             _displayRequireFreshReport = false;
             return;
@@ -671,6 +674,7 @@ public partial class MainWindow : FluentWindow
         {
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayStateReadFailureCount = 0;
             _displayRequestRejected = false;
             _displayRequireFreshReport = false;
             ResetAutomaticResolutionRecovery();
@@ -681,9 +685,11 @@ public partial class MainWindow : FluentWindow
         var targetBeforeRetry = GetWindowDisplaySettings();
         if (!SizeMatches(targetBeforeRetry.DesktopSize, pending.DesktopSize))
         {
-            // 目标已经改变：这次失败属于旧目标，不能消耗新目标的重试次数。
+            // 目标已经改变：这次失败属于旧目标，不能消耗新目标的重试次数，
+            // 旧目标的读取失败次数也不能带过去。
             _pendingDisplaySettings = null;
             _displayRetryCount = 0;
+            _displayStateReadFailureCount = 0;
             _displayRequestRejected = false;
             _displayRequireFreshReport = false;
             QueueDisplayResize();

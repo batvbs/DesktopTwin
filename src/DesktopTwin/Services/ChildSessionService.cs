@@ -654,7 +654,8 @@ public sealed class ChildSessionService : IDisposable
         || (connectedState == 1 && !loginComplete)
         || _connectionRetryInProgress
         || _connectionAttemptCompletionSource is { Task.IsCompleted: false }
-        || _pendingRdpSettingChanges != RdpSettingChange.None;
+        // 未应用完的设置可能只是保留着等下次连接，并不代表现在正在登录。
+        || _rdpSettingsReconnectRetryInProgress;
 
     /// <summary>
     /// 创建服务。构造时立即刷新一次状态，界面随后可以安全读取。
@@ -1859,6 +1860,8 @@ public sealed class ChildSessionService : IDisposable
                         return;
                     }
 
+                    // 后续一次精确确认成功，也消费掉之前遗留的“未确认”提示。
+                    _resolutionConfirmationPending = false;
                     RefreshState(Locale.Format(
                         "Svc.Status.ResolutionApplied", width, height));
                     return;
@@ -2058,6 +2061,13 @@ public sealed class ChildSessionService : IDisposable
             }
 
             var now = Environment.TickCount64;
+            // 尺寸窗口一旦开始计时，即使中间状态读取失败也要持续生效，
+            // 迟到的匹配报告不能绕过已经过期的确认窗口。
+            if (sizeDeadline != long.MaxValue && now >= sizeDeadline)
+            {
+                return false;
+            }
+
             if (snapshot.Ready)
             {
                 if (snapshot.Matches)
@@ -2068,10 +2078,6 @@ public sealed class ChildSessionService : IDisposable
                 if (sizeDeadline == long.MaxValue)
                 {
                     sizeDeadline = now + 3000;
-                }
-                else if (now >= sizeDeadline)
-                {
-                    return false;
                 }
             }
             else if (now >= loginDeadline)

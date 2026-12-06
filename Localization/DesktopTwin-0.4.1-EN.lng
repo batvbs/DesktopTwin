@@ -1,6 +1,6 @@
 ﻿# Desktop Twin · UI language file (English)
 #
-# 703 entries · for Desktop Twin 0.4.1 · see Localization/README.md
+# 705 entries · for Desktop Twin 0.4.1 · see Localization/README.md
 #
 # How to use: rename this file to DesktopTwin.lng and put it next to
 # DesktopTwin.exe (same base name as the executable). There is no language
@@ -545,11 +545,13 @@ Diag.DisableChildSessions.Message=Disabling child sessions undoes this app's cha
 Diag.ExitPreserveSession.Message=The current twin will keep running after you exit; programs inside it will continue.\n\nIf startup-item isolation is active, the isolated startup items will be restored immediately, and they may start inside the still-running twin. If restoration fails, the app logs a warning and still exits. Continue?
 Diag.ExitAndResetData.Message=This will sign out the current twin, restore startup items, disable child sessions, exit the app, and then delete DesktopTwin configuration and data:\n\n%AppData%\\DesktopTwin\n%LocalAppData%\\DesktopTwin\n%ProgramData%\\DesktopTwin\n%Temp%\\DesktopTwin\n\nSaved sign-in passwords, related scheduled tasks, and registry startup entries will also be removed.\n\nIf startup-item restoration is incomplete, you can choose Retry, Ignore, or Cancel.\n\nDesktopTwin.exe, localization files, and your own files are not deleted. This cannot be undone. Continue?
 Diag.RestoreIncomplete.Title=Startup items partially restored
-Diag.RestoreIncomplete.Message=The following startup items could not be restored:\n\n{0}\n\nYou can retry, ignore and continue, or cancel the whole operation.
+Diag.RestoreIncomplete.Message=The following startup items could not be restored:\n\n{0}\n\nYou can retry, ignore and continue, or cancel the remaining cleanup. Cancel does not undo the twin sign-out that already happened.
 Notify.ExitPreserveFailed.Title=Cannot exit while keeping the twin
 Notify.ExitPreserveFailed.Message=Startup-item restoration failed, but the app continued to exit as configured. Check the log and restore the isolated startup items manually later.
 Notify.ResetDataFailed.Title=Cannot clear data
-Notify.ResetDataFailed.Message=Startup-item restoration or launching the data-reset helper failed. The operation was cancelled. Check the log and try again.
+Notify.ResetDataFailed.Message=The cleanup helper did not start, so data was not cleared. The twin may already be signed out and Child Sessions may already be disabled. Check the log and try again.
+Notify.ResetDisableChildSessionsFailed.Title=Cannot disable Child Sessions
+Notify.ResetDisableChildSessionsFailed.Message=Disabling Windows Child Sessions failed, so data cleanup was stopped. Check the log and try again.
 Notify.EnvCopied.Title=Environment info copied
 Notify.EnvCopied.Message=Copied to the clipboard; paste it straight into an issue.
 Notify.AudioSwitchFailed.Title=Could not change the audio setting
@@ -561,7 +563,7 @@ Notify.AudioSaved=Audio setting saved
 Notify.AudioApplied=Audio changed
 Notify.AudioApplied.Muted=The twin is now muted.
 Notify.AudioApplied.On=The twin sound is back on.
-Notify.WatchMode.On.Message=This PC's mouse and keyboard no longer affect the twin, but the Config shortcuts still work.
+Notify.WatchMode.On.Message=This PC's mouse and keyboard no longer affect the twin. Window switching, Show Desktop, and Task View require leaving watch mode first.
 Notify.WatchMode.Off.Message=This PC's mouse and keyboard control the twin again.
 Notify.WatchMode.On=Watch mode on
 Notify.WatchMode.Off=Watch mode off

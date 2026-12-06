@@ -7,7 +7,7 @@ namespace DesktopTwin.Services;
 
 internal sealed class RelativeInputPump(RelativeInputTransport transport, InputPacketQueue queue, InputWakeSignal signal,
     Func<InputLeaseSnapshot> readLease, Func<long, bool> isLeaseLive, Func<long, bool> clearExpiredLease,
-    Func<bool> takeStatusRequest, Action<RelativeInputStatus> publish,
+    Func<bool> takeStatusRequest, Func<long> beginExchange, Action<RelativeInputStatus, long> publish,
     Func<long>? milliseconds = null,
     Func<long, IDisposable?>? beginSubmission = null)
 {
@@ -15,11 +15,22 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
     private readonly Func<long> _now = milliseconds ?? (() => signal.Milliseconds);
     private readonly Func<long, IDisposable?>? _beginSubmission = beginSubmission;
 
+    /// <summary>
+    /// 发起一次交换并把回复标记为这次交换产生的。标记在发送前取得，
+    /// 因而请求之前就在途的旧回复不会带上新序号。
+    /// </summary>
+    private async Task ExchangeAsync(uint sessionId, InputPacket packet, IDisposable? guard = null)
+    {
+        var exchange = beginExchange();
+        var status = await transport.ExchangeAsync(packet, sessionId, guard).ConfigureAwait(false);
+        publish(status, exchange);
+    }
+
     internal async Task RunAsync(uint sessionId, CancellationToken stop)
     {
         var armed = false;
         var acknowledgedRevocation = queue.RevocationVersion;
-        publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, 0), sessionId).ConfigureAwait(false));
+        await ExchangeAsync(sessionId, new(InputOperation.Heartbeat, 0)).ConfigureAwait(false);
         var exchangedAt = _now();
         while (!stop.IsCancellationRequested)
         {
@@ -31,7 +42,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
             var revocation = queue.RevocationVersion;
             if (revocation != acknowledgedRevocation)
             {
-                publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, 0), sessionId).ConfigureAwait(false));
+                await ExchangeAsync(sessionId, new(InputOperation.Heartbeat, 0)).ConfigureAwait(false);
                 armed = false;
                 acknowledgedRevocation = revocation;
                 exchangedAt = _now();
@@ -42,7 +53,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
                 // 读快照后租约可能刚好变化；发送授予/撤销前再确认一次。
                 lease = readLease();
                 allowed = _now() < lease.Deadline;
-                publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, allowed ? 1 : 0), sessionId).ConfigureAwait(false));
+                await ExchangeAsync(sessionId, new(InputOperation.Heartbeat, allowed ? 1 : 0)).ConfigureAwait(false);
                 armed = allowed;
                 exchangedAt = _now();
                 exchanged = true;
@@ -68,7 +79,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
                     if (!isLeaseLive(acknowledgedRevocation)
                         && clearExpiredLease(acknowledgedRevocation))
                     {
-                        publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, 0), sessionId).ConfigureAwait(false));
+                        await ExchangeAsync(sessionId, new(InputOperation.Heartbeat, 0)).ConfigureAwait(false);
                         armed = false;
                         exchangedAt = _now();
                         exchanged = true;
@@ -80,9 +91,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
                     if (!isLeaseLive(acknowledgedRevocation)
                         && clearExpiredLease(acknowledgedRevocation))
                     {
-                        publish(await transport.ExchangeAsync(
-                            new(InputOperation.Heartbeat, 0),
-                            sessionId).ConfigureAwait(false));
+                        await ExchangeAsync(sessionId, new(InputOperation.Heartbeat, 0)).ConfigureAwait(false);
                         armed = false;
                         exchangedAt = _now();
                         exchanged = true;
@@ -99,8 +108,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
 
                     try
                     {
-                        publish(await transport.ExchangeAsync(packet, sessionId, guard)
-                            .ConfigureAwait(false));
+                        await ExchangeAsync(sessionId, packet, guard).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -116,7 +124,7 @@ internal sealed class RelativeInputPump(RelativeInputTransport transport, InputP
                 // 发送心跳前用会话锁内的当前租约判断；续期后不能因为
                 // 之前读到的旧期限而误发撤销。
                 var stillAllowed = armed && isLeaseLive(acknowledgedRevocation);
-                publish(await transport.ExchangeAsync(new(InputOperation.Heartbeat, stillAllowed ? 1 : 0), sessionId).ConfigureAwait(false));
+                await ExchangeAsync(sessionId, new(InputOperation.Heartbeat, stillAllowed ? 1 : 0)).ConfigureAwait(false);
                 armed = stillAllowed;
                 exchangedAt = _now();
                 exchanged = true;

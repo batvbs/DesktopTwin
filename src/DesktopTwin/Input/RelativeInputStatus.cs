@@ -7,6 +7,12 @@ internal readonly record struct RelativeInputStatus(int SessionId, uint Foregrou
 {
     public long Sequence { get; init; }
 
+    /// <summary>
+    /// 产生这份状态的交换序号。控制器用它确认回复来自请求之后的交换，
+    /// 而不是请求前就已经在途的旧回复。
+    /// </summary>
+    public long Exchange { get; init; }
+
     internal static RelativeInputStatus Read(byte[] bytes)
     {
         if (bytes.Length != RelativeInputProtocol.StatusBytes) throw new InvalidDataException("Invalid receiver status length.");

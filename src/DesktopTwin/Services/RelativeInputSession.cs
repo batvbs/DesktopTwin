@@ -32,10 +32,17 @@ internal sealed class RelativeInputSession : IDisposable
     private readonly object _leaseGate = new();
     private long _armedUntil;
     private int _statusRequested;
+    private long _exchangeSequence;
     private int _disposed;
     private readonly object _statusGate = new();
     private RelativeInputStatus? _status;
     internal RelativeInputStatus? Status { get { lock (_statusGate) return _status; } }
+
+    /// <summary>
+    /// 即将开始或已经开始的交换序号。前台恢复时记录水位，
+    /// 只有之后发起的交换回复才包含新的焦点状态。
+    /// </summary>
+    internal long ExchangeSequence => Interlocked.Read(ref _exchangeSequence);
     private int _ready;
     internal bool Ready => Volatile.Read(ref _ready) == ReadyState;
     internal Task Completion => _loop;
@@ -374,7 +381,8 @@ internal sealed class RelativeInputSession : IDisposable
         try
         {
             var pump = new RelativeInputPump(_transport, _queue, _signal,
-                ReadLease, IsLeaseLive, ClearIfLeaseExpired, TakeStatusRequest, PublishStatus,
+                ReadLease, IsLeaseLive, ClearIfLeaseExpired, TakeStatusRequest,
+                () => Interlocked.Increment(ref _exchangeSequence), PublishStatus,
                 beginSubmission: TryBeginSubmission);
             await pump.RunAsync(sessionId, _stop.Token).ConfigureAwait(false);
         }
@@ -389,9 +397,16 @@ internal sealed class RelativeInputSession : IDisposable
             finally { _pipe.Dispose(); }
         }
     }
-    private void PublishStatus(RelativeInputStatus status)
+    private void PublishStatus(RelativeInputStatus status, long exchange)
     {
-        lock (_statusGate) _status = status with { Sequence = (_status?.Sequence ?? 0) + 1 };
+        lock (_statusGate)
+        {
+            _status = status with
+            {
+                Sequence = (_status?.Sequence ?? 0) + 1,
+                Exchange = exchange
+            };
+        }
     }
     public void Dispose()
     {

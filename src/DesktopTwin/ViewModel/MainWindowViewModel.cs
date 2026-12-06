@@ -2921,23 +2921,27 @@ public partial class MainWindowViewModel : ObservableObject
             }
 
             // “清空配置和数据”同时把系统 Child Sessions 开关恢复为禁用。
-            // 这一步只是尽力而为：失败只记日志，不弹窗，也不阻止后续清理。
+            // 删除配置前必须确认这个系统级开关真的关掉了，否则会留下
+            // 一个用户以为已恢复、实际仍启用的系统功能。
             try
             {
                 _childSessionService.DisableChildSessionsFeature();
             }
             catch (Exception exception)
             {
-                AppLog.Warn("清空数据时禁用子会话失败，继续清理。", exception);
+                AppLog.Warn("清空数据时禁用子会话失败，停止清理。", exception);
+                await Dialogs.ErrorAsync(
+                    Locale.Get("Notify.ResetDisableChildSessionsFailed.Message"),
+                    Locale.Get("Notify.ResetDisableChildSessionsFailed.Title"));
+                return;
             }
 
             if (!DataResetCommand.TryLaunch(Environment.ProcessId))
             {
-                ShowNotification(
-                    Locale.Get("Notify.ResetDataFailed.Title"),
+                // 主窗口已在注销流程里隐藏，InfoBar 通知用户看不到。
+                await Dialogs.ErrorAsync(
                     Locale.Get("Notify.ResetDataFailed.Message"),
-                    InfoBarSeverity.Warning,
-                    TimeSpan.FromSeconds(8));
+                    Locale.Get("Notify.ResetDataFailed.Title"));
                 return;
             }
 

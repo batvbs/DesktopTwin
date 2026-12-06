@@ -1823,7 +1823,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                                   ? latest.Width == reported.Width && latest.Height == reported.Height
                                   : Math.Abs(latest.Width - reported.Width) <= 2
                                     && Math.Abs(latest.Height - reported.Height) <= 2);
-                if (!requiresSettings && matches)
+                // 初始 DesktopWidth/DesktopHeight 只是连接时的读回值，不能证明
+                // 远端已按目标尺寸显示；延迟检查也必须有实时尺寸报告。
+                if (!requiresSettings && matches && !_desktopSizeFromPropertyReadback)
                 {
                     PendingResolutionSatisfied?.Invoke(this, EventArgs.Empty);
                     return;

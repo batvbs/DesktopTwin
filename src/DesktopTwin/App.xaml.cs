@@ -37,6 +37,7 @@ public partial class App : Application
     private bool _ownsSingleInstanceMutex;
     private EventWaitHandle? _activateEvent;
     private RegisteredWaitHandle? _activateRegistration;
+    private bool _isDataResetHelper;
 
     /// <inheritdoc />
     protected override void OnStartup(StartupEventArgs e)
@@ -55,6 +56,8 @@ public partial class App : Application
         // 否则会重新创建刚删掉的目录。
         if (DataResetCommand.TryHandle(e.Args, out var resetExitCode))
         {
+            // 清空数据后这里再写日志会重新创建 %AppData%\DesktopTwin\logs。
+            _isDataResetHelper = true;
             Shutdown(resetExitCode);
             return;
         }
@@ -248,7 +251,10 @@ public partial class App : Application
     /// <inheritdoc />
     protected override void OnExit(ExitEventArgs e)
     {
-        AppLog.Info("DesktopTwin 退出");
+        if (!_isDataResetHelper)
+        {
+            AppLog.Info("DesktopTwin 退出");
+        }
 
         // 托盘先释放：它会订阅服务的状态事件，服务释放后回调会打到已失效的对象上。
         _trayIcon?.Dispose();

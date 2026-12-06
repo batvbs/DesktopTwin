@@ -29,7 +29,7 @@ internal sealed class RelativeInputController : IDisposable
     private bool _failed;
     private bool _disposed;
     private bool _foregroundActive;
-    private long _backgroundStatusSequence;
+    private long _foregroundExchangeWatermark;
     private bool _requiresFreshStatus;
     internal bool Captured => _capture.Active;
     internal bool Ready => _session?.Ready == true;
@@ -114,7 +114,6 @@ internal sealed class RelativeInputController : IDisposable
         if (!foreground || !session.Ready)
         {
             _foregroundActive = false;
-            _backgroundStatusSequence = session.Status?.Sequence ?? _backgroundStatusSequence;
             _poll.Stop();
             // 先撤销租约，再释放指针：ReleaseForegroundLease 需要短暂
             // 放行一个释放包，不能被紧接着的 authorize(false) 清掉。
@@ -126,9 +125,10 @@ internal sealed class RelativeInputController : IDisposable
         if (!_foregroundActive)
         {
             // 重新回到前台后，后台期间缓存的光标/菜单状态可能已经过期。
-            // 记录当前水位，再等待终端发布更新的状态，避免使用旧回复。
+            // 记录交换水位：只有回到前台之后才发起的交换，其回复才可信，
+            // 请求前已在途的旧回复即使稍后到达也不能采用。
             _foregroundActive = true;
-            _backgroundStatusSequence = session.Status?.Sequence ?? _backgroundStatusSequence;
+            _foregroundExchangeWatermark = session.ExchangeSequence;
             _requiresFreshStatus = true;
         }
 
@@ -142,7 +142,7 @@ internal sealed class RelativeInputController : IDisposable
     {
         if (_requiresFreshStatus)
         {
-            if (Status is not { } fresh || fresh.Sequence <= _backgroundStatusSequence)
+            if (Status is not { } fresh || fresh.Exchange <= _foregroundExchangeWatermark)
             {
                 // 此时 inputAvailable=false 会让 RelativeInputActivity 跳过状态请求，
                 // 必须在这里主动要一份新状态，否则前台恢复后会一直等不到。
@@ -273,7 +273,7 @@ internal sealed class RelativeInputController : IDisposable
         _sessionId = null;
         // 新会话的序号从 1 重新开始，不能沿用旧会话的水位或前台状态。
         _foregroundActive = false;
-        _backgroundStatusSequence = 0;
+        _foregroundExchangeWatermark = 0;
         _requiresFreshStatus = false;
     }
     public void Dispose()

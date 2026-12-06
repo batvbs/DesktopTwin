@@ -296,6 +296,7 @@ public sealed class RelativeInputPumpTests
         private int _requested;
         private readonly bool _useSignalClock;
         internal int Published;
+        private long _exchangeSequence;
         internal long Now, Until;
         internal Action? BeforeTakeRequest;
         private bool _failureExpected;
@@ -325,7 +326,8 @@ public sealed class RelativeInputPumpTests
                     return true;
                 },
                 Take,
-                _ => { Interlocked.Increment(ref Published); _publishedSignal.Release(); },
+                () => Interlocked.Increment(ref _exchangeSequence),
+                (_, _) => { Interlocked.Increment(ref Published); _publishedSignal.Release(); },
                 _useSignalClock ? null : () => Volatile.Read(ref Now)).RunAsync(17, Stop.Token);
             return _run;
         }
