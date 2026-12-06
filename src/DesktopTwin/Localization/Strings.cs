@@ -25,9 +25,9 @@ internal static class Strings
         Pair("Main.Start.ToolTip", "启动并连接桌面分身"),
         Pair("Main.Hide", "隐藏"),
         Pair("Main.Hide.ToolTip", "隐藏窗口并保持 RDP 连接"),
-        Pair("Main.SwitchWindow", "切换窗口"),
+        Pair("Main.SwitchWindow", "切换"),
         Pair("Main.SwitchWindow.ToolTip", "向桌面分身发送 Win+Tab"),
-        Pair("Main.ControlCenter", "控制中心"),
+        Pair("Main.ControlCenter", "设置"),
         Pair("Main.Status.NotStarted", "桌面分身尚未启动"),
 
         // ---- 欢迎/连接引导 ----
@@ -537,6 +537,8 @@ internal static class Strings
         Pair("Startup.NeedTarget.Message", "「自动启动 + 管理员权限」需要一个明确的目标程序。选好之后会再确认一次。"),
         Pair("Main.WatchMode.Watch", "观看模式"),
         Pair("Main.WatchMode.Control", "控制模式"),
+        Pair("Main.WatchMode.WatchShort", "观看"),
+        Pair("Main.WatchMode.ControlShort", "控制"),
         Pair("Main.WatchMode.Button.Watch.ToolTip", "当前处于观看模式：本机键鼠不会进入桌面分身。点击切换为控制模式。"),
         Pair("Main.WatchMode.Button.Watch.McpEnabled.ToolTip", "当前处于观看模式：本机键鼠不会进入桌面分身，MCP 仍可直接操作分身。点击切换为控制模式。"),
         Pair("Main.WatchMode.Button.Control.ToolTip", "当前处于控制模式：本机键鼠可以操作桌面分身。点击切换为观看模式。"),

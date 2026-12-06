@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -81,6 +82,12 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _isRdpConnected;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StartOrHideCommand))]
+    [NotifyPropertyChangedFor(nameof(StartOrHideButtonText))]
+    [NotifyPropertyChangedFor(nameof(StartOrHideButtonToolTip))]
+    private bool _isLoginComplete;
+
+    [ObservableProperty]
     private bool _isConnectionPromptVisible = true;
 
     [ObservableProperty]
@@ -126,6 +133,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(WatchModeButtonText))]
+    [NotifyPropertyChangedFor(nameof(WatchModeButtonShortText))]
     [NotifyPropertyChangedFor(nameof(WatchModeButtonToolTip))]
     [NotifyCanExecuteChangedFor(nameof(SwitchWindowCommand))]
     [NotifyCanExecuteChangedFor(nameof(ShowDesktopCommand))]
@@ -378,9 +386,27 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 标题栏上观看/控制切换按钮显示的文字：显示**当前**所处的模式。
     /// </summary>
+    /// <summary>
+    /// 标题栏主按钮：登录完成后显示“隐藏”，否则显示“启动”。
+    /// </summary>
+    public ICommand StartOrHideCommand => IsLoginComplete ? HideCommand : StartCommand;
+
+    public string StartOrHideButtonText => IsLoginComplete
+        ? Locale.Get("Main.Hide")
+        : Locale.Get("Main.Start");
+
+    public string StartOrHideButtonToolTip => IsLoginComplete
+        ? Locale.Get("Main.Hide.ToolTip")
+        : Locale.Get("Main.Start.ToolTip");
+
     public string WatchModeButtonText => IsWatchModeEnabled
         ? Locale.Get("Main.WatchMode.Watch")
         : Locale.Get("Main.WatchMode.Control");
+
+    /// <summary>标题栏使用短文案，避免压缩其它按钮；全屏工具条仍使用完整文案。</summary>
+    public string WatchModeButtonShortText => IsWatchModeEnabled
+        ? Locale.Get("Main.WatchMode.WatchShort")
+        : Locale.Get("Main.WatchMode.ControlShort");
 
     /// <summary>
     /// 观看/控制切换按钮的提示：说明当前模式，并告知点击后的去向。
@@ -3385,6 +3411,7 @@ public partial class MainWindowViewModel : ObservableObject
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         IsAudioMuted = _childSessionService.AudioMuted;
         IsRdpConnected = connectedState == 1;
+        IsLoginComplete = !IsSessionClosing && _childSessionService.IsLoginComplete;
         UpdateMcpStatus();
         IsConnectionPromptVisible = IsSessionClosing || (connectedState == 0 && !_startRequested);
 

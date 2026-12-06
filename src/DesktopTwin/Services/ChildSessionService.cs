@@ -129,6 +129,7 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     private bool _credentialFailureSuspected;
     private volatile bool _loginInProgress;
+    private volatile bool _loginComplete;
 
     /// <summary>
     /// 本轮尝试是否不自动填凭据弹窗。
@@ -643,6 +644,9 @@ public sealed class ChildSessionService : IDisposable
     /// 线程池里访问 RDP ActiveX 的 COM 状态。
     /// </summary>
     internal bool IsLoginInProgress => _loginInProgress;
+
+    /// <summary>当前连接是否已经完成登录；用于标题栏在启动/隐藏之间切换。</summary>
+    internal bool IsLoginComplete => _loginComplete;
 
     private bool ComputeLoginInProgress(int connectedState, bool loginComplete) =>
         connectedState == 2
@@ -3115,6 +3119,7 @@ public sealed class ChildSessionService : IDisposable
             var host = _desktopWindow?.RdpHost;
             var connectedState = host?.ConnectedState ?? 0;
             _loginInProgress = ComputeLoginInProgress(connectedState, host?.LoginComplete == true);
+            _loginComplete = connectedState == 1 && host?.LoginComplete == true;
             ApplyStatusSnapshot(QueryStatusSnapshot(), connectedState);
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
@@ -3145,6 +3150,7 @@ public sealed class ChildSessionService : IDisposable
             var host = _desktopWindow?.RdpHost;
             connectedState = host?.ConnectedState ?? 0;
             _loginInProgress = ComputeLoginInProgress(connectedState, host?.LoginComplete == true);
+            _loginComplete = connectedState == 1 && host?.LoginComplete == true;
             snapshot = await Task.Run(QueryStatusSnapshot);
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))

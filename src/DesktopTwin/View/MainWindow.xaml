@@ -51,11 +51,24 @@
                     <b:Interaction.Behaviors>
                         <behaviors:WindowDragBehavior />
                     </b:Interaction.Behaviors>
-                    <Ellipse Width="9"
-                             Height="9"
-                             Margin="0,0,8,0"
-                             Fill="{Binding ConnectionStatusBrush}"
-                             ToolTip="{Binding ConnectionStatusToolTip}" />
+                    <Grid Width="20"
+                          Height="20"
+                          Margin="0,0,6,0"
+                          VerticalAlignment="Center"
+                          ToolTip="{Binding ConnectionStatusToolTip}">
+                        <Ellipse Width="9"
+                                 Height="9"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"
+                                 Fill="{Binding ConnectionStatusBrush}"
+                                 Visibility="{Binding McpEnabled, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                        <ui:SymbolIcon FontSize="16"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding ConnectionStatusBrush}"
+                                       Symbol="Bot24"
+                                       Visibility="{Binding McpEnabled, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    </Grid>
                     <TextBlock MaxWidth="160"
                                VerticalAlignment="Center"
                                Text="{loc:Loc Main.Title}"
@@ -70,47 +83,50 @@
                         <behaviors:ResponsiveTitleBarBehavior />
                     </b:Interaction.Behaviors>
 
-                    <ui:Button x:Name="StartButton"
+                    <ui:Button x:Name="StartHideButton"
                                Width="80"
                                Height="32"
                                Background="Transparent"
                                BorderBrush="Transparent"
                                behaviors:ResponsiveTitleBarBehavior.CollapseOrder="1"
-                               Command="{Binding StartCommand}"
-                               Content="{loc:Loc Main.Start}"
+                               Command="{Binding StartOrHideCommand}"
+                               Content="{Binding StartOrHideButtonText}"
                                CornerRadius="0"
-                               Icon="{ui:SymbolIcon Play24}"
-                               ToolTip="{loc:Loc Main.Start.ToolTip}" />
-                    <ui:Button x:Name="HideButton"
-                               Width="80"
+                               ToolTip="{Binding StartOrHideButtonToolTip}">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon>
+                                <ui:SymbolIcon.Style>
+                                    <Style TargetType="{x:Type ui:SymbolIcon}">
+                                        <Setter Property="Symbol" Value="Play24" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsLoginComplete}" Value="True">
+                                                <Setter Property="Symbol" Value="EyeOff24" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ui:SymbolIcon.Style>
+                            </ui:SymbolIcon>
+                        </ui:Button.Icon>
+                    </ui:Button>
+                    <ui:Button x:Name="SwitchWindowButton"
+                               Width="92"
                                Height="32"
                                Background="Transparent"
                                BorderBrush="Transparent"
                                behaviors:ResponsiveTitleBarBehavior.CollapseOrder="2"
-                               Command="{Binding HideCommand}"
-                               Content="{loc:Loc Main.Hide}"
-                               CornerRadius="0"
-                               Icon="{ui:SymbolIcon EyeOff24}"
-                               ToolTip="{loc:Loc Main.Hide.ToolTip}" />
-                    <ui:Button x:Name="SwitchWindowButton"
-                               Width="110"
-                               Height="32"
-                               Background="Transparent"
-                               BorderBrush="Transparent"
-                               behaviors:ResponsiveTitleBarBehavior.CollapseOrder="3"
                                Command="{Binding SwitchWindowCommand}"
                                Content="{loc:Loc Main.SwitchWindow}"
                                CornerRadius="0"
                                Icon="{ui:SymbolIcon ArrowSwap24}"
                                ToolTip="{loc:Loc Main.SwitchWindow.ToolTip}" />
                     <ui:Button x:Name="WatchModeButton"
-                               Width="110"
+                               Width="92"
                                Height="32"
                                Background="Transparent"
                                BorderBrush="Transparent"
-                               behaviors:ResponsiveTitleBarBehavior.CollapseOrder="4"
+                               behaviors:ResponsiveTitleBarBehavior.CollapseOrder="3"
                                Command="{Binding ToggleWatchModeCommand}"
-                               Content="{Binding WatchModeButtonText}"
+                               Content="{Binding WatchModeButtonShortText}"
                                CornerRadius="0"
                                ToolTip="{Binding WatchModeButtonToolTip}">
                         <ui:Button.Icon>
@@ -139,34 +155,58 @@
                                        Background="Transparent"
                                        BorderBrush="Transparent"
                                        CornerRadius="0"
-                                       Visibility="{Binding ElementName=StartButton, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
+                                       Visibility="{Binding ElementName=StartHideButton, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                         <ui:DropDownButton.Icon>
                             <ui:SymbolIcon FontSize="16" Symbol="MoreHorizontal24" />
                         </ui:DropDownButton.Icon>
                         <ui:DropDownButton.Flyout>
                             <ContextMenu>
-                                <ui:MenuItem Command="{Binding StartCommand}"
-                                             Header="{loc:Loc Menu.Start}"
-                                             Icon="{ui:SymbolIcon Play24}"
-                                             Visibility="{Binding Source={x:Reference StartButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
-                                <ui:MenuItem Command="{Binding HideCommand}"
-                                             Header="{loc:Loc Menu.Hide}"
-                                             Icon="{ui:SymbolIcon EyeOff24}"
-                                             Visibility="{Binding Source={x:Reference HideButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                                <ui:MenuItem Command="{Binding StartOrHideCommand}"
+                                             Header="{Binding StartOrHideButtonText}"
+                                             Visibility="{Binding Source={x:Reference StartHideButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
+                                    <ui:MenuItem.Icon>
+                                        <ui:SymbolIcon>
+                                            <ui:SymbolIcon.Style>
+                                                <Style TargetType="{x:Type ui:SymbolIcon}">
+                                                    <Setter Property="Symbol" Value="Play24" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsLoginComplete}" Value="True">
+                                                            <Setter Property="Symbol" Value="EyeOff24" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ui:SymbolIcon.Style>
+                                        </ui:SymbolIcon>
+                                    </ui:MenuItem.Icon>
+                                </ui:MenuItem>
                                 <ui:MenuItem Command="{Binding SwitchWindowCommand}"
                                              Header="{loc:Loc Menu.SwitchWindow}"
                                              Icon="{ui:SymbolIcon ArrowSwap24}"
                                              Visibility="{Binding Source={x:Reference SwitchWindowButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
                                 <ui:MenuItem Command="{Binding ToggleWatchModeCommand}"
-                                             Header="{Binding WatchModeButtonText}"
-                                             Icon="{ui:SymbolIcon Eye24}"
+                                             Header="{Binding WatchModeButtonShortText}"
                                              ToolTip="{Binding WatchModeButtonToolTip}"
-                                             Visibility="{Binding Source={x:Reference WatchModeButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                                             Visibility="{Binding Source={x:Reference WatchModeButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
+                                    <ui:MenuItem.Icon>
+                                        <ui:SymbolIcon>
+                                            <ui:SymbolIcon.Style>
+                                                <Style TargetType="{x:Type ui:SymbolIcon}">
+                                                    <Setter Property="Symbol" Value="Cursor24" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsWatchModeEnabled}" Value="True">
+                                                            <Setter Property="Symbol" Value="Eye24" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ui:SymbolIcon.Style>
+                                        </ui:SymbolIcon>
+                                    </ui:MenuItem.Icon>
+                                </ui:MenuItem>
                             </ContextMenu>
                         </ui:DropDownButton.Flyout>
                     </ui:DropDownButton>
 
-                    <ui:DropDownButton Width="120"
+                    <ui:DropDownButton Width="108"
                                        Height="32"
                                        Background="Transparent"
                                        BorderBrush="Transparent"
@@ -386,21 +426,23 @@
                                Background="Transparent"
                                BorderBrush="Transparent"
                                Command="{Binding ToggleTopmostCommand}"
-                               behaviors:ResponsiveTitleBarBehavior.MutuallyExclusiveGroup="Topmost"
                                CornerRadius="0"
-                               Icon="{ui:SymbolIcon PinOff24}"
-                               ToolTip="{Binding TopmostButtonToolTip}"
-                               Visibility="{Binding IsTopmost, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
-                    <ui:Button Width="40"
-                               Height="32"
-                               Background="Transparent"
-                               BorderBrush="Transparent"
-                               Command="{Binding ToggleTopmostCommand}"
-                               behaviors:ResponsiveTitleBarBehavior.MutuallyExclusiveGroup="Topmost"
-                               CornerRadius="0"
-                               Icon="{ui:SymbolIcon Pin24}"
-                               ToolTip="{Binding TopmostButtonToolTip}"
-                               Visibility="{Binding IsTopmost, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                               ToolTip="{Binding TopmostButtonToolTip}">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon>
+                                <ui:SymbolIcon.Style>
+                                    <Style TargetType="{x:Type ui:SymbolIcon}">
+                                        <Setter Property="Symbol" Value="PinOff24" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsTopmost}" Value="True">
+                                                <Setter Property="Symbol" Value="Pin24" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ui:SymbolIcon.Style>
+                            </ui:SymbolIcon>
+                        </ui:Button.Icon>
+                    </ui:Button>
                 </StackPanel>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
