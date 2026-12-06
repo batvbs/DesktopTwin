@@ -168,13 +168,22 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AutoLoginMenuHeader))]
+    [NotifyPropertyChangedFor(nameof(CanShowAutoFillCredentialDialog))]
     private bool _autoLoginEnabled;
 
     [ObservableProperty]
     private bool _autoFillCredentialDialogEnabled;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanShowAutoFillCredentialDialog))]
     private bool _hasAutoLoginPassword;
+
+    /// <summary>
+    /// 自动填凭证框只在自动登录真正可用（已启用且已保存密码）时显示，
+    /// 避免默认状态下菜单里多出一个无效开关。
+    /// </summary>
+    public bool CanShowAutoFillCredentialDialog =>
+        AutoLoginEnabled && HasAutoLoginPassword;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(McpMenuHeader))]

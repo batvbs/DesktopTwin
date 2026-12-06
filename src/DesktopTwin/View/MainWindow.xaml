@@ -300,7 +300,7 @@
                                                  Header="{loc:Loc Menu.AutoLogin.AutoFillDialog}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding AutoFillCredentialDialogEnabled, Mode=OneWay}"
-                                                 IsEnabled="{Binding AutoLoginEnabled}"
+                                                 Visibility="{Binding CanShowAutoFillCredentialDialog, Converter={StaticResource BooleanToVisibilityConverter}}"
                                                  ToolTip="{loc:Loc Menu.AutoLogin.AutoFillDialog.ToolTip}" />
                                     <ui:MenuItem Command="{Binding SetAutoLoginPasswordCommand}"
                                                  Header="{loc:Loc Menu.AutoLogin.SetPassword}" />

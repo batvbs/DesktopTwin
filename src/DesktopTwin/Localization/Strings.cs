@@ -96,7 +96,7 @@ internal static class Strings
         Pair("Menu.AutoLogin.Enable", "启用自动登录（本程序）"),
         Pair("Menu.AutoLogin.Enable.ToolTip", "连接分身时自动填入 Windows 登录凭据。密码保存在 Windows 凭据管理器，只有当前账户能读取；若凭据框仍出现，需要同时开启「自动填充凭证框」才会尝试填写。"),
         Pair("Menu.AutoLogin.AutoFillDialog", "自动填充凭证框"),
-        Pair("Menu.AutoLogin.AutoFillDialog.ToolTip", "仅在自动登录已启用时生效。连接或重连分身时，如果仍弹出 Windows 凭据框，自动填入已保存的密码并确认。默认关闭。"),
+        Pair("Menu.AutoLogin.AutoFillDialog.ToolTip", "仅在启用自动登录并保存密码后显示。连接或重连分身时，如果仍弹出 Windows 凭据框，自动填入已保存的密码并确认。默认关闭。"),
         Pair("Menu.AutoLogin.SetPassword", "设置登录密码…"),
         Pair("Menu.AutoLogin.ClearPassword", "清除已保存的密码"),
         Pair("Menu.AutoLogin.System", "打开系统自动登录设置…"),

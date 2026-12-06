@@ -101,11 +101,13 @@ public partial class MainWindow : FluentWindow
     /// 但足够避免无谓的 CPU 占用；凭据框出现到被拉到前台最多差这一拍。
     /// </summary>
     private const int CredentialDialogPollMilliseconds = 400;
+    private const int CredentialDialogRevealCooldownMilliseconds = 1000;
 
     private readonly object _credentialDialogWatchGate = new();
     private System.Threading.Timer? _credentialDialogWatchTimer;
     private IntPtr _windowHandle;
     private IntPtr _revealedCredentialDialog;
+    private long _lastCredentialRevealTick;
     private bool _topmostSuppressedForCredential;
     private bool _credentialDialogWatchEnabled;
 
@@ -1992,6 +1994,7 @@ public partial class MainWindow : FluentWindow
             if (!_credentialDialogWatchEnabled)
             {
                 _revealedCredentialDialog = IntPtr.Zero;
+                _lastCredentialRevealTick = 0;
                 _topmostSuppressedForCredential = false;
                 _windowIsActive = IsActive;
             }
@@ -2025,6 +2028,8 @@ public partial class MainWindow : FluentWindow
         lock (_credentialDialogWatchGate)
         {
             _credentialDialogWatchEnabled = false;
+            _revealedCredentialDialog = IntPtr.Zero;
+            _lastCredentialRevealTick = 0;
         }
 
         RestoreTopmostAfterCredentialDialog();
@@ -2084,14 +2089,32 @@ public partial class MainWindow : FluentWindow
                     return;
                 }
 
+                var now = Environment.TickCount64;
                 lock (_credentialDialogWatchGate)
                 {
-                    if (!_credentialDialogWatchEnabled || dialog == _revealedCredentialDialog)
+                    if (!_credentialDialogWatchEnabled)
+                    {
+                        return;
+                    }
+
+                    // 已经是前台就不打扰；用户若误点主窗口，下一次轮询会重新拉。
+                    if (foreground == dialog)
+                    {
+                        _revealedCredentialDialog = dialog;
+                        return;
+                    }
+
+                    // 同一个句柄允许重新拉，但加冷却，避免 400ms 轮询反复
+                    // SetForegroundWindow 和用户抢焦点。
+                    if (dialog == _revealedCredentialDialog
+                        && now - _lastCredentialRevealTick
+                        < CredentialDialogRevealCooldownMilliseconds)
                     {
                         return;
                     }
 
                     _revealedCredentialDialog = dialog;
+                    _lastCredentialRevealTick = now;
                 }
 
                 RevealCredentialDialog(handle, dialog);
@@ -2120,6 +2143,7 @@ public partial class MainWindow : FluentWindow
                              && _credentialDialogWatchEnabled
                              && _windowIsActive;
             _revealedCredentialDialog = IntPtr.Zero;
+            _lastCredentialRevealTick = 0;
         }
 
         if (marshalRestore)
