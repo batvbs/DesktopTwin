@@ -738,7 +738,20 @@ public sealed class ChildSessionService : IDisposable
     internal void SuspendSessionStarts()
     {
         Interlocked.Exchange(ref _sessionStartsSuspended, 1);
-        AppLog.Info("已暂停会话启动与自动恢复。");
+
+        // 只拦新入口不够：已经排队的设置重试、控件延迟重连和分辨率确认
+        // 仍可能在注销等待期间被唤醒并恢复会话。这里立即作废这些在途任务。
+        _settingsReconnectGeneration++;
+        _intentionalDisconnectGeneration = _settingsReconnectGeneration;
+        _pendingRdpSettingChanges = RdpSettingChange.None;
+        _rdpSettingsReconnectRetriesRemaining = 0;
+        _rdpSettingsReconnectRetryInProgress = false;
+        _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
+        _desktopWindow?.RdpHost.CancelPendingReconnect();
+        _autoLogin?.StopWatching();
+
+        AppLog.Info("已暂停会话启动与自动恢复，并作废排队中的重连。");
     }
 
     /// <summary>恢复新建/恢复会话的入口（清空数据流程被取消或失败时）。</summary>
@@ -4687,6 +4700,12 @@ public sealed class ChildSessionService : IDisposable
                 return;
             }
 
+            if (SessionStartsSuspended)
+            {
+                // 暂停可能发生在延时期间，不能绕过暂停直接重建连接。
+                return;
+            }
+
             RefreshState(
                 Locale.Format("Svc.Status.RdpReconnectRetryNow", retryNumber, RdpSettingsReconnectRetryCount));
             _rdpSettingsReconnectRetryInProgress = false;
@@ -4694,7 +4713,9 @@ public sealed class ChildSessionService : IDisposable
                 DesktopSize,
                 // 仅分辨率在重试时，如果登录后的尺寸已经匹配就不要再断开。
                 requireSettingsReconnect:
-                    (_pendingRdpSettingChanges & ~RdpSettingChange.Resolution) != RdpSettingChange.None);
+                    (_pendingRdpSettingChanges & ~RdpSettingChange.Resolution) != RdpSettingChange.None,
+                // 固定分辨率重试也必须精确匹配，不能沿用 2px 容差。
+                exactDesktopSize: !AutomaticDesktopSizeEnabled);
         }
         catch (OperationCanceledException)
         {

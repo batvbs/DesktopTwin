@@ -2256,7 +2256,10 @@ public partial class MainWindow : FluentWindow
                 // 记录标记和真正放下置顶必须在同一临界区：恢复逻辑也会
                 // 拿这把锁，否则它可能先清标记恢复置顶，随后这里又把
                 // 窗口降下去，最终没有标记触发再次恢复。
-                if (!WindowNativeMethods.SetWindowTopmost(handle, false))
+                // 这里在后台轮询线程上，且持有凭据框锁。同步 SetWindowPos
+                // 会等待 UI 线程处理窗口消息，而 UI 线程失焦时又在等同一把锁，
+                // 可能互相卡死；用异步投递保证锁内调用不阻塞。
+                if (!WindowNativeMethods.SetWindowTopmost(handle, false, async: true))
                 {
                     // 放下失败（窗口可能正在销毁）：回滚标记，下一轮再试。
                     _topmostSuppressedForCredential = false;

@@ -37,6 +37,12 @@ internal static class WindowNativeMethods
     /// </summary>
     internal const uint SwpNoActivate = 0x0010;
 
+    /// <summary>
+    /// 调用线程与窗口线程不同时，把请求投递过去而不是等待窗口线程处理，
+    /// 避免持锁的后台线程和 UI 线程互相等待。
+    /// </summary>
+    internal const uint SwpAsyncWindowPos = 0x4000;
+
     /// <summary>窗口位置变化后重新计算非客户区。</summary>
     internal const uint SwpFrameChanged = 0x0020;
 
@@ -123,8 +129,14 @@ internal static class WindowNativeMethods
     /// 凭据框是模态的，UI 线程会卡在它的消息循环里，WPF 的 Dispatcher 派发不了
     /// 属性赋值；SetWindowPos 不经过 Dispatcher，任何时候都能立刻生效。
     /// </summary>
-    internal static bool SetWindowTopmost(IntPtr window, bool topmost)
+    internal static bool SetWindowTopmost(IntPtr window, bool topmost, bool async = false)
     {
+        var flags = SwpNoMove | SwpNoSize | SwpNoActivate;
+        if (async)
+        {
+            flags |= SwpAsyncWindowPos;
+        }
+
         return SetWindowPos(
             window,
             topmost ? HwndTopmost : HwndNotopmost,
@@ -132,7 +144,7 @@ internal static class WindowNativeMethods
             0,
             0,
             0,
-            SwpNoMove | SwpNoSize | SwpNoActivate);
+            flags);
     }
 
     /// <summary>

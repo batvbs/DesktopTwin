@@ -182,9 +182,30 @@ internal static class DataResetCommand
                                                   or System.ComponentModel.Win32Exception
                                                   or NotSupportedException)
             {
-                // 读取进程信息失败不等于父进程已经退出：可能是权限不足或
-                // 跨会话访问被拒绝。无法确认时必须放弃清理，避免删掉仍在
-                // 运行的应用正在使用的数据。
+                // 读取进程信息失败不一定是权限问题：父进程也可能刚在查询后
+                // 退出。重新按 PID 确认一次；已不存在才允许继续清理。
+                try
+                {
+                    using var remaining = Process.GetProcessById(parentPid);
+                    if (remaining.HasExited)
+                    {
+                        return true;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    return true;
+                }
+                catch (Exception recheckError)
+                {
+                    WriteLog(
+                        "无法确认原进程是否已退出，取消清理："
+                        + $"{recheckError.GetType().Name}: {recheckError.Message}");
+                    return false;
+                }
+
+                // 进程仍然存在：可能是权限不足或跨会话访问被拒绝。无法确认
+                // 时放弃清理，避免删掉仍在运行的应用正在使用的数据。
                 WriteLog($"无法确认原进程是否已退出，取消清理：{exception.GetType().Name}: {exception.Message}");
                 return false;
             }
