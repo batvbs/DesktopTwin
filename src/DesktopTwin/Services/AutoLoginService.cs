@@ -979,7 +979,11 @@ internal sealed class AutoLoginService : IDisposable
             }
 
             // 停止监听后不要再把旧对话框记到新监听的去重槽里。
-            if (!FillAllowed())
+            // 这里只检查代次和时限：设置是在提交前检查的，成功提交后即使
+            // 用户马上关掉自动填充，也必须记录这次尝试，避免重新打开后
+            // 在同一轮里再填一次。
+            if (Volatile.Read(ref _watchGeneration) != generation
+                || DateTime.UtcNow.Ticks >= Volatile.Read(ref _watchDeadlineTicks))
             {
                 return false;
             }

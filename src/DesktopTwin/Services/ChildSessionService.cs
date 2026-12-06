@@ -539,6 +539,7 @@ public sealed class ChildSessionService : IDisposable
     {
         ThrowIfDisposed();
         _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
         _settings.Current.Session.AutomaticDesktopSize = true;
         _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.Window;
         _settings.SaveSoon();
@@ -556,6 +557,7 @@ public sealed class ChildSessionService : IDisposable
     {
         ThrowIfDisposed();
         _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
         _settings.Current.Session.AutomaticDesktopSize = true;
         _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.MainDesktop;
         _settings.SaveSoon();
@@ -1826,6 +1828,7 @@ public sealed class ChildSessionService : IDisposable
                 return;
             }
 
+            var loginRetries = 0;
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 if (!StillOwned())
@@ -1859,9 +1862,21 @@ public sealed class ChildSessionService : IDisposable
                 {
                     // 登录状态在等待期间丢失：重新等登录，再提交一次，
                     // 不能用属性读回的缓存尺寸直接确认。
-                    await WaitForLoginCompleteAsync(window, generation, settingsGeneration)
-                        .ConfigureAwait(true);
+                    var recovered = loginRetries < 2
+                        && await WaitForLoginCompleteAsync(
+                                window,
+                                generation,
+                                settingsGeneration)
+                            .ConfigureAwait(true)
+                        && StillOwned();
                     await Task.Delay(200).ConfigureAwait(true);
+                    if (recovered)
+                    {
+                        // 登录恢复后重新提交，不消耗真正提交请求的次数。
+                        loginRetries++;
+                        attempt--;
+                    }
+
                     continue;
                 }
 
@@ -2782,6 +2797,8 @@ public sealed class ChildSessionService : IDisposable
 
                 // 注销也是主动断开：作废还在延时里的控件重建，别让它把刚注销的会话又连回来。
                 _settingsReconnectGeneration++;
+                _intentionalDisconnectGeneration = _settingsReconnectGeneration;
+                _resolutionConfirmationPendingFor = null;
                 _connectionAttemptCompletionSource?.TrySetResult(false);
 
                 TryDisconnectRdpHost();

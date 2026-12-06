@@ -2604,12 +2604,16 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             if (width <= 0 || height <= 0) return;
             var size = new DrawingSize(width, height);
+            var wasLive = owner.ReportedDesktopSizeIsLive;
             // 实时报告即使尺寸与缓存相同也要推进版本，避免等待方把
             // 这份新证据误判成请求前的旧报告。
-            if (!owner.NoteLiveDesktopSizeReport(size)) return;
+            var changed = owner.NoteLiveDesktopSizeReport(size);
+            if (!changed && wasLive) return;
             AppLog.Info($"RDP 确认桌面尺寸 {width}×{height}。");
+            // 尺寸没变但来源从属性读回变为实时报告时，也要通知等待方
+            // 清除“未确认”状态；布局刷新只在尺寸真的变化时需要。
             owner.DesktopSizeChanged?.Invoke(owner, EventArgs.Empty);
-            if (owner._displayReady) owner._smartSizing.ScheduleRefresh();
+            if (changed && owner._displayReady) owner._smartSizing.ScheduleRefresh();
         }
 
         public void OnIdleTimeoutNotification()
