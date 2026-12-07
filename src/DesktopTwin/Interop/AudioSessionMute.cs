@@ -164,13 +164,12 @@ internal static class AudioSessionMute
             processSessions,
             appliedSessions,
             processFailed,
-            unresolvedSessions || defaultDiscoveryFailed);
+            unresolvedSessions || auxiliaryScanIncomplete || defaultDiscoveryFailed);
     }
 
     /// <summary>
-    /// 只有当前进程的会话全部达到目标状态、且没有归属未知或默认端点
-    /// 发现失败时才算成功。辅助端点无法枚举（例如远程/服务器端点）不应
-    /// 否定已经成功处理的默认端点。
+    /// 只有当前进程的会话全部达到目标状态、且没有归属未知或端点检查
+    /// 失败时才算成功。某个端点无法检查时，不能排除那里仍有本进程会话。
     /// </summary>
     internal static bool DidApplyAllOwnedSessions(
         int processSessions,
