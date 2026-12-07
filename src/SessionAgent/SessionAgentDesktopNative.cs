@@ -30,6 +30,10 @@ namespace DesktopTwinSessionAgent
         public const int SmCxVirtualScreen = 78;
         public const int SmCyVirtualScreen = 79;
         public const int SwRestore = 9;
+        public const int SwMaximize = 3;
+        public const uint SwpNoSize = 0x0001;
+        public const uint SwpNoZOrder = 0x0004;
+        public const uint SwpNoActivate = 0x0010;
         public const uint WmClose = 0x0010;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -162,5 +166,15 @@ namespace DesktopTwinSessionAgent
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetWindowPos(
+            IntPtr window,
+            IntPtr insertAfter,
+            int x,
+            int y,
+            int width,
+            int height,
+            uint flags);
     }
 }

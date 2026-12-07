@@ -38,6 +38,8 @@ internal sealed class McpProtocolHandler
         WriteIndented = true
     };
 
+    internal const int RequiredAgentApiVersion = 2;
+
     private readonly object _snapshotLock = new();
     private readonly Dictionary<string, SnapshotState> _snapshots = new(StringComparer.Ordinal);
     private readonly Queue<string> _snapshotOrder = new();
@@ -471,6 +473,20 @@ internal sealed class McpProtocolHandler
         if (string.Equals(toolName, "desktop_doctor", StringComparison.Ordinal))
         {
             return await DoctorAsync(id, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal)
+            && ReadInteger(arguments["windowId"]) is > 0
+            && !HasAnyRegion(arguments))
+        {
+            var windowError = await ApplyScreenshotWindowRegionAsync(
+                    arguments,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (windowError is not null)
+            {
+                return Result(id, windowError);
+            }
         }
 
         var transport = ReadString(arguments["transport"]);
@@ -994,6 +1010,87 @@ internal sealed class McpProtocolHandler
             screenshotHeight));
     }
 
+    private async Task<JsonObject?> ApplyScreenshotWindowRegionAsync(
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        var pipeName = _pipeNameProvider();
+        if (string.IsNullOrWhiteSpace(pipeName))
+        {
+            return ToolError("agent_unavailable", "分身控制通道尚未启动。");
+        }
+
+        var windowId = ReadInteger(arguments["windowId"]);
+        if (windowId is not > 0)
+        {
+            return null;
+        }
+
+        var windowsResult = await ExecuteAgentAsync(
+                pipeName,
+                "desktop_list_windows",
+                new JsonObject
+                {
+                    ["includeHidden"] = false,
+                    ["includeUntitled"] = false
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!windowsResult.Ok)
+        {
+            return ToolError(
+                windowsResult.ErrorCode ?? "agent_error",
+                windowsResult.ErrorMessage ?? "读取分身窗口列表失败。");
+        }
+
+        var windowsPayload = JsonNode.Parse(windowsResult.Result.GetRawText()) as JsonObject;
+        if (windowsPayload is null
+            || !TryGetWindowClientBounds(
+                windowsPayload,
+                windowId.Value,
+                out var left,
+                out var top,
+                out var width,
+                out var height))
+        {
+            return ToolError("invalid_window", $"找不到窗口 {windowId.Value} 的客户区。");
+        }
+
+        var infoResult = await ExecuteAgentAsync(
+                pipeName,
+                "desktop_get_info",
+                new JsonObject(),
+                cancellationToken)
+            .ConfigureAwait(false);
+        var infoNode = infoResult.Ok
+            ? JsonNode.Parse(infoResult.Result.GetRawText())
+            : null;
+        if (TryGetScreenBounds(infoNode, out var screenLeft, out var screenTop,
+                out var screenWidth, out var screenHeight))
+        {
+            var right = Math.Min(left + width, screenLeft + screenWidth);
+            var bottom = Math.Min(top + height, screenTop + screenHeight);
+            left = Math.Max(left, screenLeft);
+            top = Math.Max(top, screenTop);
+            width = right - left;
+            height = bottom - top;
+        }
+
+        if (width <= 0 || height <= 0)
+        {
+            return ToolError(
+                "window_offscreen",
+                "窗口客户区完全位于分身虚拟屏幕之外。"
+                + "可先调用 desktop_focus_window(ensureVisible=true) 把它移回可见区域。");
+        }
+
+        arguments["left"] = left;
+        arguments["top"] = top;
+        arguments["width"] = width;
+        arguments["height"] = height;
+        return null;
+    }
+
     private async Task<JsonObject> ActAsync(
         JsonNode? id,
         JsonObject arguments,
@@ -1029,6 +1126,8 @@ internal sealed class McpProtocolHandler
 
         var focusFirst = arguments["focusFirst"] is null
                          || ReadBoolean(arguments["focusFirst"]);
+        var ensureVisible = arguments["ensureVisible"] is not null
+                            && ReadBoolean(arguments["ensureVisible"]);
         var ensureForeground = arguments["ensureForeground"] is null
                                || ReadBoolean(arguments["ensureForeground"]);
         var verifyMode = ReadString(arguments["verify"])?.ToLowerInvariant() ?? "auto";
@@ -1051,10 +1150,19 @@ internal sealed class McpProtocolHandler
 
         if (targetWindowId is > 0 && focusFirst)
         {
+            var focusArguments = new JsonObject
+            {
+                ["windowId"] = targetWindowId.Value
+            };
+            if (ensureVisible)
+            {
+                focusArguments["ensureVisible"] = true;
+            }
+
             var focus = await ExecuteAgentAsync(
                     pipeName,
                     "desktop_focus_window",
-                    new JsonObject { ["windowId"] = targetWindowId.Value },
+                    focusArguments,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (!focus.Ok)
@@ -1205,7 +1313,8 @@ internal sealed class McpProtocolHandler
                 {
                     if (settleMs > 0)
                     {
-                        await Task.Delay(settleMs, cancellationToken).ConfigureAwait(false);
+                        await SettleAsync(pipeName, settleMs, cancellationToken)
+                            .ConfigureAwait(false);
                     }
 
                     if (string.Equals(action, "set_value", StringComparison.Ordinal)
@@ -1232,6 +1341,7 @@ internal sealed class McpProtocolHandler
                                 pipeName,
                                 beforeFocus,
                                 beforeText,
+                                string.Equals(action, "type", StringComparison.Ordinal),
                                 cancellationToken)
                             .ConfigureAwait(false);
                     }
@@ -1436,7 +1546,21 @@ internal sealed class McpProtocolHandler
                     .ConfigureAwait(false);
                 if (info.Ok)
                 {
-                    payload["agent"] = JsonNode.Parse(info.Result.GetRawText());
+                    var agentInfo = JsonNode.Parse(info.Result.GetRawText()) as JsonObject;
+                    payload["agent"] = agentInfo;
+                    payload["requiredAgentApiVersion"] = RequiredAgentApiVersion;
+                    var apiVersion = agentInfo is null
+                        ? null
+                        : ReadInteger(agentInfo["apiVersion"]);
+                    var compatible = apiVersion is { } version
+                                     && version >= RequiredAgentApiVersion;
+                    payload["agentCompatible"] = compatible;
+                    if (!compatible)
+                    {
+                        warnings.Add(
+                            $"agent_version_mismatch: 代理 API {apiVersion?.ToString() ?? "unknown"}，"
+                            + $"需要 {RequiredAgentApiVersion}；请重启分身代理或重新连接会话。");
+                    }
                 }
                 else
                 {
@@ -1476,12 +1600,27 @@ internal sealed class McpProtocolHandler
 
         var windowCondition = arguments["window"] as JsonObject;
         var elementCondition = arguments["element"] as JsonObject;
+        var processCondition = arguments["process"] as JsonObject;
         var processId = ReadInteger(arguments["processId"]);
+        var processAbsent = false;
+        if (processCondition is not null)
+        {
+            processId = ReadInteger(processCondition["processId"]);
+            processAbsent = processCondition["absent"] is not null
+                            && ReadBoolean(processCondition["absent"]);
+            if (!processId.HasValue)
+            {
+                return Result(id, ToolError(
+                    "invalid_arguments",
+                    "process 需要 processId。"));
+            }
+        }
+
         if (windowCondition is null && elementCondition is null && !processId.HasValue)
         {
             return Result(id, ToolError(
                 "invalid_arguments",
-                "window、element、processId 至少提供一个。"));
+                "window、element、process 或 processId 至少提供一个。"));
         }
 
         var windowTitle = windowCondition is null ? null : ReadString(windowCondition["titleContains"]);
@@ -1524,6 +1663,13 @@ internal sealed class McpProtocolHandler
             elementArguments["maxResults"] = 1;
         }
 
+        var valueContains = elementCondition is null
+            ? null
+            : ReadString(elementCondition["valueContains"]);
+        var valueEquals = elementCondition is null
+            ? null
+            : ReadString(elementCondition["valueEquals"]);
+
         var timeoutMs = (int)(ReadInteger(arguments["timeoutMs"]) ?? 10000);
         var intervalMs = (int)(ReadInteger(arguments["intervalMs"]) ?? 250);
         var stopwatch = Stopwatch.StartNew();
@@ -1534,6 +1680,7 @@ internal sealed class McpProtocolHandler
             JsonObject? matchedWindow = null;
             JsonObject? matchedElement = null;
             JsonObject? matchedProcess = null;
+            var processMatched = true;
 
             if (windowCondition is not null)
             {
@@ -1590,6 +1737,34 @@ internal sealed class McpProtocolHandler
                     {
                         matchedElement = (JsonObject)element.DeepClone();
                     }
+
+                    if (matchedElement is not null
+                        && (valueContains is not null || valueEquals is not null))
+                    {
+                        var elementId = ReadInteger(matchedElement["elementId"]);
+                        var text = elementId is > 0
+                            ? await TryReadElementTextAsync(
+                                    pipeName,
+                                    elementId.Value,
+                                    10000,
+                                    cancellationToken)
+                                .ConfigureAwait(false)
+                            : null;
+                        var valueOk = text is not null
+                                      && (valueEquals is null
+                                          || string.Equals(
+                                              text,
+                                              valueEquals,
+                                              StringComparison.Ordinal))
+                                      && (valueContains is null
+                                          || text.IndexOf(
+                                              valueContains,
+                                              StringComparison.Ordinal) >= 0);
+                        if (!valueOk)
+                        {
+                            matchedElement = null;
+                        }
+                    }
                 }
                 else
                 {
@@ -1626,11 +1801,15 @@ internal sealed class McpProtocolHandler
                 {
                     lastError = DescribeAgentError("desktop_list_processes", processesResult);
                 }
+
+                processMatched = processAbsent
+                    ? matchedProcess is null
+                    : matchedProcess is not null;
             }
 
             var windowOk = windowCondition is null || matchedWindow is not null;
             var elementOk = elementCondition is null || matchedElement is not null;
-            var processOk = !processId.HasValue || matchedProcess is not null;
+            var processOk = !processId.HasValue || processMatched;
             if (windowOk && elementOk && processOk)
             {
                 var payload = new JsonObject
@@ -1650,10 +1829,19 @@ internal sealed class McpProtocolHandler
                     matched.Add("element");
                 }
 
-                if (matchedProcess is not null)
+                if (processId.HasValue)
                 {
-                    payload["process"] = matchedProcess;
-                    matched.Add("process");
+                    if (processAbsent)
+                    {
+                        payload["processId"] = processId.Value;
+                        payload["processAbsent"] = true;
+                        matched.Add("process_absent");
+                    }
+                    else if (matchedProcess is not null)
+                    {
+                        payload["process"] = matchedProcess;
+                        matched.Add("process");
+                    }
                 }
 
                 payload["matched"] = matched;
@@ -1699,6 +1887,8 @@ internal sealed class McpProtocolHandler
         public long ForegroundWindowId { get; init; }
 
         public long? ElementId { get; init; }
+
+        public string? Name { get; init; }
 
         public string? Value { get; init; }
     }
@@ -1764,6 +1954,9 @@ internal sealed class McpProtocolHandler
                 ElementId = element is null
                     ? null
                     : ReadInteger(element["elementId"]),
+                Name = element is null
+                    ? null
+                    : ReadNullableString(element["name"]),
                 Value = element is null
                     ? null
                     : ReadNullableString(element["value"])
@@ -1867,6 +2060,7 @@ internal sealed class McpProtocolHandler
         string pipeName,
         ActFocusState? before,
         string? beforeText,
+        bool textInput,
         CancellationToken cancellationToken)
     {
         if (before is null)
@@ -1906,13 +2100,63 @@ internal sealed class McpProtocolHandler
                 : "verified";
         }
 
-        if (after.State.ForegroundWindowId != before.ForegroundWindowId
-            || after.State.ElementId != before.ElementId)
+        var focusChanged = after.State.ForegroundWindowId != before.ForegroundWindowId
+                           || after.State.ElementId != before.ElementId
+                           || !string.Equals(
+                               before.Name,
+                               after.State.Name,
+                               StringComparison.Ordinal);
+        if (focusChanged)
         {
-            return "unverified";
+            return textInput ? "unverified" : "verified";
         }
 
         return "dispatched";
+    }
+
+    private async Task SettleAsync(
+        string pipeName,
+        int settleMs,
+        CancellationToken cancellationToken)
+    {
+        if (settleMs <= 0)
+        {
+            return;
+        }
+
+        var deadline = Environment.TickCount64 + settleMs;
+        string? lastSignature = null;
+        var stableSamples = 0;
+        while (Environment.TickCount64 < deadline)
+        {
+            var read = await TryReadActFocusAsync(pipeName, cancellationToken)
+                .ConfigureAwait(false);
+            var signature = read.State is null
+                ? "none"
+                : $"{read.State.ForegroundWindowId}|{read.State.ElementId}|{read.State.Name}|{read.State.Value}";
+            if (string.Equals(signature, lastSignature, StringComparison.Ordinal))
+            {
+                stableSamples++;
+                if (stableSamples >= 1)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                stableSamples = 0;
+                lastSignature = signature;
+            }
+
+            var remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0)
+            {
+                break;
+            }
+
+            await Task.Delay((int)Math.Min(100, remaining), cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     private async Task<string?> TryReadElementTextAsync(
@@ -2122,7 +2366,9 @@ internal sealed class McpProtocolHandler
                     return (null, null, "focus 需要 windowId。");
                 }
 
-                return ("desktop_focus_window", new JsonObject { ["windowId"] = windowId.Value }, null);
+                var arguments = new JsonObject { ["windowId"] = windowId.Value };
+                CopyIfPresent(step, arguments, "ensureVisible");
+                return ("desktop_focus_window", arguments, null);
             }
 
             default:

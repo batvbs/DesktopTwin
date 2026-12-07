@@ -109,11 +109,11 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 - `strict` 模式下 `unverified` 会作为失败并停止后续步骤；
 - `none` 关闭额外读取，只返回 `dispatched`/`completed`。
 
-带 `windowId` 且 `focusFirst=true`（默认）时，先激活窗口；每个键盘步骤前还会确认目标窗口仍是前台。`ensureForeground=false` 且目标窗口不是前台时返回 `focus_lost`，不会把文本打进当前焦点窗口。`settleMs` 在动作后固定等待 0–5000 毫秒再验证。带 `snapshotId` 时会校验快照是否过期，并在未给 `windowId` 时复用快照记录的窗口。`screenshotAfter=true` 会在动作序列结束后附带截图，并支持与 `desktop_screenshot` 相同的 `format/quality/maxWidth/maxHeight/includeCursor` 参数。
+带 `windowId` 且 `focusFirst=true`（默认）时，先激活窗口；每个键盘步骤前还会确认目标窗口仍是前台。`ensureForeground=false` 且目标窗口不是前台时返回 `focus_lost`，不会把文本打进当前焦点窗口。`settleMs` 会轮询前台窗口、焦点元素和文本，连续两次采样一致才继续验证（最多等待指定毫秒数）。`ensureVisible=true` 会在聚焦前把完全或部分在屏幕外的窗口移回可见区域；窗口比桌面还大时改为最大化。带 `snapshotId` 时会校验快照是否过期，并在未给 `windowId` 时复用快照记录的窗口。`screenshotAfter=true` 会在动作序列结束后附带截图，并支持与 `desktop_screenshot` 相同的 `format/quality/maxWidth/maxHeight/includeCursor` 参数。
 
-`desktop_wait` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找，顶层 `processId` 查分身进程；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
+`desktop_wait` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找并可用 `valueContains`/`valueEquals` 校验元素文本，`process` 用 `{ processId, absent }` 等待进程出现或退出；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；进程退出时返回 `processAbsent=true` 和 `processId`。超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
 
-`desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理。调用返回 `agent_unavailable`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
+`desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理，并给出 `agentCompatible` 和 `requiredAgentApiVersion`。调用返回 `agent_unavailable`、`agent_version_mismatch`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
 
 `desktop_doctor` 在同样内容上增加 `version`、`agentApiVersion`、`logDirectory` 和 `metrics`：`lastScreenshot`（宽高、格式、字节数、耗时）、`lastUia`（节点数、是否截断、耗时）和最近 20 次工具调用。它不会修改任何状态。
 
@@ -139,7 +139,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_get_info` | 获取分身桌面尺寸、虚拟屏幕边界、光标位置、DPI 和会话 ID | 无 |
-| `desktop_screenshot` | 截取整个分身桌面或指定区域，返回 PNG 或 JPEG | `left`、`top`、`width`、`height`；可选 `format`、`quality`、`maxWidth`、`maxHeight`、`includeCursor`、`transport`、`scale` |
+| `desktop_screenshot` | 截取整个分身桌面、指定区域或某个窗口的客户区，返回 PNG 或 JPEG | `windowId` 或 `left`/`top`/`width`/`height`；可选 `format`、`quality`、`maxWidth`、`maxHeight`、`includeCursor`、`transport`、`scale` |
 
 `desktop_screenshot` 的 MCP 结果是 `image` 内容，同时附带宽高和截图元数据的文字说明。区域必须完整落在分身虚拟屏幕内。
 
@@ -149,6 +149,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 - `quality`：JPEG 质量 1–100，默认 80；`1280×720` 的 JPEG 通常只有几十 KB；
 - `maxWidth`/`maxHeight`：只缩小不放大，保持比例；缩小后返回 `screenWidth`、`screenHeight`、`scaleX`、`scaleY` 和 `downscaled=true`；
 - `includeCursor`：在截图上叠加光标十字标记，并返回 `cursor` 坐标；`transport=rdp` 无法读取子会话光标，会附带 `warning`。
+
+给 `windowId` 且没有给区域时，截图裁剪到窗口客户区；窗口部分在屏幕外时只截可见部分，完全在屏幕外时返回 `window_offscreen`，可先用 `desktop_focus_window(ensureVisible=true)` 移回屏幕。
 
 `transport`：
 
@@ -250,7 +252,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_list_windows` | 列出分身会话的顶层窗口，返回 `bounds`（窗口矩形）和 `clientBounds`（客户区） | 可选 `includeHidden`、`includeUntitled` |
-| `desktop_focus_window` | 聚焦窗口；只有最小化时才还原，不会把最大化窗口退回普通尺寸 | `windowId` |
+| `desktop_focus_window` | 聚焦窗口；只有最小化时才还原，不会把最大化窗口退回普通尺寸；`ensureVisible` 可把屏幕外窗口移回可见区域 | `windowId`；可选 `ensureVisible` |
 | `desktop_close_window` | 向窗口发送 `WM_CLOSE` | `windowId` |
 | `desktop_list_processes` | 列出分身会话内的进程 | 可选 `includePath` |
 | `desktop_launch_process` | 在分身会话内直接启动可执行程序，可等待窗口出现 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`waitTimeoutMs` |
@@ -330,6 +332,8 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 | 显示「等待分身桌面连接」 | 先连接分身会话；MCP 监听不需要窗口位于前台，但子会话必须存在且已登录 |
 | 显示「正在启动分身代理」 | 等待几秒；仍不消失时重新连接分身，或检查日志中 `SessionAgent` 的安装与启动错误 |
 | 工具返回 `agent_unavailable` | 子会话或控制管道尚未就绪，确认分身已连接且状态变为「MCP 已就绪」 |
+| 工具返回 `agent_version_mismatch` | 分身代理是旧版本；重新连接会话或重新安装/部署代理，确保 `agentApiVersion` 不低于 `requiredAgentApiVersion` |
+| 工具返回 `window_offscreen` | 窗口客户区完全在屏幕外；先调用 `desktop_focus_window` 并传 `ensureVisible=true` |
 | 工具返回 `invalid_coordinates` | 坐标超出分身桌面虚拟屏幕；先调用 `desktop_get_info` 获取边界 |
 | 工具返回截图或输入失败 | 确认分身没有锁屏、不是 UAC 安全桌面，且目标窗口没有以更高完整性级别阻止注入 |
 | 代理截图是黑屏/空白 | 使用 `desktop_screenshot` 的 `transport:"rdp"`；需要原始像素时加 `scale:"native"` |

@@ -162,6 +162,10 @@ try {
     $doctor = CallTool 'desktop_doctor' @{}
     Assert-NotError $doctor 'desktop_doctor'
     $doctorPayload = Payload $doctor
+    if ($null -ne $doctorPayload.agentCompatible -and -not $doctorPayload.agentCompatible) {
+        $agentVersion = if ($null -ne $doctorPayload.agent) { $doctorPayload.agent.apiVersion } else { 'unknown' }
+        throw "Agent API version is not compatible: $agentVersion"
+    }
     Write-Host "doctor version=$($doctorPayload.version) agentApi=$($doctorPayload.agentApiVersion) log=$($doctorPayload.logDirectory)"
 
     Write-Host "PASS"

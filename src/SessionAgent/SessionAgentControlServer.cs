@@ -1524,12 +1524,74 @@ namespace DesktopTwinSessionAgent
                 DesktopNative.ShowWindow(window, DesktopNative.SwRestore);
             }
 
+            var visibility = GetBool(args, "ensureVisible", false)
+                ? EnsureWindowVisible(window)
+                : "unchanged";
+
             ActivateWindow(window);
             return new Dictionary<string, object>
             {
                 { "windowId", window.ToInt64() },
-                { "title", GetWindowTitle(window) }
+                { "title", GetWindowTitle(window) },
+                { "visibility", visibility }
             };
+        }
+
+        /// <summary>
+        /// 把完全或部分在屏幕外的窗口移回可见区域。窗口比桌面还大时改为最大化。
+        /// 只移动位置，不改变大小，也不激活窗口。
+        /// </summary>
+        private static string EnsureWindowVisible(IntPtr window)
+        {
+            var desktop = GetVirtualScreen();
+            DesktopNative.Rect rect;
+            if (!DesktopNative.GetWindowRect(window, out rect))
+            {
+                return "unknown";
+            }
+
+            var width = rect.Right - rect.Left;
+            var height = rect.Bottom - rect.Top;
+            if (width <= 0 || height <= 0)
+            {
+                return "unknown";
+            }
+
+            var current = new Rectangle(rect.Left, rect.Top, width, height);
+            var visible = Rectangle.Intersect(current, desktop);
+            if (visible.Width >= width && visible.Height >= height)
+            {
+                return "visible";
+            }
+
+            if (width > desktop.Width || height > desktop.Height)
+            {
+                DesktopNative.ShowWindow(window, DesktopNative.SwMaximize);
+                return "maximized";
+            }
+
+            var left = Math.Min(
+                Math.Max(rect.Left, desktop.Left),
+                desktop.Right - width);
+            var top = Math.Min(
+                Math.Max(rect.Top, desktop.Top),
+                desktop.Bottom - height);
+            if (left == rect.Left && top == rect.Top)
+            {
+                return "visible";
+            }
+
+            DesktopNative.SetWindowPos(
+                window,
+                IntPtr.Zero,
+                left,
+                top,
+                0,
+                0,
+                DesktopNative.SwpNoSize
+                | DesktopNative.SwpNoZOrder
+                | DesktopNative.SwpNoActivate);
+            return "moved";
         }
 
         private static void ActivateWindow(IntPtr window)

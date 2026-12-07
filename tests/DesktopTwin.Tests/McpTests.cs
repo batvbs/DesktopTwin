@@ -1019,6 +1019,7 @@ public sealed class McpProtocolHandlerTests
         var bridge = new RecordingBridge();
         bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
         {
+            apiVersion = 2,
             sessionId = 3,
             foregroundWindowId = 10
         });
@@ -1042,6 +1043,8 @@ public sealed class McpProtocolHandlerTests
         Assert.False(string.IsNullOrWhiteSpace(payload["logDirectory"]!.GetValue<string>()));
         Assert.True(payload["session"]!["connected"]!.GetValue<bool>());
         Assert.True(payload["agentAvailable"]!.GetValue<bool>());
+        Assert.True(payload["agentCompatible"]!.GetValue<bool>());
+        Assert.Equal(2, payload["requiredAgentApiVersion"]!.GetValue<int>());
     }
 
     [Fact]
@@ -1265,6 +1268,123 @@ public sealed class McpProtocolHandlerTests
         var payload = response["result"]!["structuredContent"]!;
         Assert.Equal("step_unverified", payload["errorCode"]!.GetValue<string>());
         Assert.Equal("unverified", payload["steps"]![0]!["effect"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task screenshot支持windowId客户区()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 42,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 500, height = 400 },
+                    clientBounds = new { left = 5, top = 30, width = 480, height = 350 }
+                }
+            },
+            count = 1
+        });
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 480,
+            height = 350,
+            left = 5,
+            top = 30,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"windowId":10}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_screenshot"];
+        Assert.Equal(5, arguments.GetProperty("left").GetInt32());
+        Assert.Equal(30, arguments.GetProperty("top").GetInt32());
+        Assert.Equal(480, arguments.GetProperty("width").GetInt32());
+        Assert.Equal(350, arguments.GetProperty("height").GetInt32());
+        Assert.Equal("image", response["result"]!["content"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task focus_window转发ensureVisible()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_focus_window"] = JsonSerializer.SerializeToElement(new
+        {
+            windowId = 10,
+            title = "Notepad",
+            visibility = "moved"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_focus_window","arguments":{"windowId":10,"ensureVisible":true}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_focus_window"];
+        Assert.True(arguments.GetProperty("ensureVisible").GetBoolean());
+    }
+
+    [Fact]
+    public async Task wait支持元素值条件()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+        {
+            elements = new[] { new { elementId = 7, name = "Edit" } },
+            count = 1,
+            truncated = false
+        });
+        bridge.Results["desktop_uia_get_text"] = JsonSerializer.SerializeToElement(new
+        {
+            text = "ready",
+            source = "valuePattern"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait","arguments":{"element":{"windowId":10,"name":"Edit","valueEquals":"ready"},"timeoutMs":1000}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.Equal(7, payload["element"]!["elementId"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task wait支持等待进程退出()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_list_processes"] = JsonSerializer.SerializeToElement(new
+        {
+            processes = Array.Empty<object>(),
+            count = 0
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait","arguments":{"process":{"processId":99,"absent":true},"timeoutMs":1000}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.True(payload["processAbsent"]!.GetValue<bool>());
+        Assert.Equal(99, payload["processId"]!.GetValue<int>());
     }
 
     private static void ConfigureFocus(RecordingBridge bridge, long foregroundWindowId)
