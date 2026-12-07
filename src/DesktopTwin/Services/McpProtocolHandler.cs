@@ -168,7 +168,7 @@ internal sealed class McpProtocolHandler
             ["instructions"] =
                 "Controls the isolated Windows child-session desktop hosted by DesktopTwin. "
                 + "Start with desktop_observe to get session geometry, windows, UIA elements and a screenshot in one call. "
-                + "Use desktop_act for one or more actions and desktop_wait_for_window instead of sleeping and polling. "
+                + "Use desktop_act for one or more actions and desktop_wait instead of sleeping and polling. "
                 + "Use the lower-level desktop_mouse_*, desktop_keyboard_*, desktop_uia_* and desktop_screenshot tools only when an explicit single action is needed. "
                 + "Use desktop_session_* to start, log off, disconnect, reconnect, mute, resize or switch input mode. "
                 + "Use desktop_terminal_exec for shell commands (elevated=true for administrator). "
@@ -217,9 +217,9 @@ internal sealed class McpProtocolHandler
             return await ActAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
 
-        if (string.Equals(toolName, "desktop_wait_for_window", StringComparison.Ordinal))
+        if (string.Equals(toolName, "desktop_wait", StringComparison.Ordinal))
         {
-            return await WaitForWindowAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+            return await WaitAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, "desktop_status", StringComparison.Ordinal))
@@ -874,7 +874,7 @@ internal sealed class McpProtocolHandler
         return payload;
     }
 
-    private async Task<JsonObject> WaitForWindowAsync(
+    private async Task<JsonObject> WaitAsync(
         JsonNode? id,
         JsonObject arguments,
         CancellationToken cancellationToken)
@@ -885,60 +885,186 @@ internal sealed class McpProtocolHandler
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
-        var titleContains = ReadString(arguments["titleContains"]);
-        var className = ReadString(arguments["className"]);
+        var windowCondition = arguments["window"] as JsonObject;
+        var elementCondition = arguments["element"] as JsonObject;
         var processId = ReadInteger(arguments["processId"]);
-        if (string.IsNullOrWhiteSpace(titleContains)
-            && string.IsNullOrWhiteSpace(className)
-            && !processId.HasValue)
+        if (windowCondition is null && elementCondition is null && !processId.HasValue)
         {
             return Result(id, ToolError(
                 "invalid_arguments",
-                "titleContains、className、processId 至少提供一个。"));
+                "window、element、processId 至少提供一个。"));
         }
 
-        var includeHidden = ReadBoolean(arguments["includeHidden"]);
+        var windowTitle = windowCondition is null ? null : ReadString(windowCondition["titleContains"]);
+        var windowClass = windowCondition is null ? null : ReadString(windowCondition["className"]);
+        var windowProcessId = windowCondition is null
+            ? null
+            : ReadInteger(windowCondition["processId"]);
+        if (windowCondition is not null
+            && string.IsNullOrWhiteSpace(windowTitle)
+            && string.IsNullOrWhiteSpace(windowClass)
+            && !windowProcessId.HasValue)
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "window 需要 titleContains、className 或 processId。"));
+        }
+
+        var elementArguments = new JsonObject();
+        if (elementCondition is not null)
+        {
+            foreach (var key in new[]
+                     {
+                         "windowId", "name", "automationId", "className", "controlType"
+                     })
+            {
+                CopyIfPresent(elementCondition, elementArguments, key);
+            }
+
+            if (elementArguments.Count == 0)
+            {
+                return Result(id, ToolError(
+                    "invalid_arguments",
+                    "element 需要 windowId、name、automationId、className 或 controlType。"));
+            }
+
+            elementArguments["maxResults"] = 1;
+        }
+
         var timeoutMs = (int)(ReadInteger(arguments["timeoutMs"]) ?? 10000);
         var intervalMs = (int)(ReadInteger(arguments["intervalMs"]) ?? 250);
         var stopwatch = Stopwatch.StartNew();
+        string? lastError = null;
 
         while (true)
         {
-            var windowsResult = await ExecuteAgentAsync(
-                    pipeName,
-                    "desktop_list_windows",
-                    new JsonObject { ["includeHidden"] = includeHidden },
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (!windowsResult.Ok)
-            {
-                return Result(id, ToolError(
-                    windowsResult.ErrorCode ?? "agent_error",
-                    windowsResult.ErrorMessage ?? "读取分身窗口列表失败。"));
-            }
+            JsonObject? matchedWindow = null;
+            JsonObject? matchedElement = null;
+            JsonObject? matchedProcess = null;
 
-            var windowsNode = JsonNode.Parse(windowsResult.Result.GetRawText());
-            var windows = windowsNode is JsonObject windowsObject
-                ? windowsObject["windows"] as JsonArray
-                : windowsNode as JsonArray;
-            if (windows is not null)
+            if (windowCondition is not null)
             {
-                foreach (var windowNode in windows)
+                var windowsResult = await ExecuteAgentAsync(
+                        pipeName,
+                        "desktop_list_windows",
+                        new JsonObject { ["includeHidden"] = false },
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (windowsResult.Ok)
                 {
-                    if (windowNode is not JsonObject window)
+                    var windowsNode = JsonNode.Parse(windowsResult.Result.GetRawText());
+                    var windows = windowsNode is JsonObject windowsObject
+                        ? windowsObject["windows"] as JsonArray
+                        : windowsNode as JsonArray;
+                    if (windows is not null)
                     {
-                        continue;
-                    }
-
-                    if (MatchesWindow(window, titleContains, className, processId))
-                    {
-                        return Result(id, BuildJsonResult(new JsonObject
+                        foreach (var windowNode in windows)
                         {
-                            ["window"] = window.DeepClone(),
-                            ["elapsedMs"] = stopwatch.ElapsedMilliseconds
-                        }));
+                            if (windowNode is JsonObject window
+                                && MatchesWindow(
+                                    window,
+                                    windowTitle,
+                                    windowClass,
+                                    windowProcessId))
+                            {
+                                matchedWindow = (JsonObject)window.DeepClone();
+                                break;
+                            }
+                        }
                     }
                 }
+                else
+                {
+                    lastError = DescribeAgentError("desktop_list_windows", windowsResult);
+                }
+            }
+
+            if (elementCondition is not null)
+            {
+                var findResult = await ExecuteAgentAsync(
+                        pipeName,
+                        "desktop_uia_find",
+                        (JsonObject)elementArguments.DeepClone(),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (findResult.Ok)
+                {
+                    var findNode = JsonNode.Parse(findResult.Result.GetRawText());
+                    if (findNode is JsonObject findObject
+                        && findObject["elements"] is JsonArray elements
+                        && elements.Count > 0
+                        && elements[0] is JsonObject element)
+                    {
+                        matchedElement = (JsonObject)element.DeepClone();
+                    }
+                }
+                else
+                {
+                    lastError = DescribeAgentError("desktop_uia_find", findResult);
+                }
+            }
+
+            if (processId.HasValue)
+            {
+                var processesResult = await ExecuteAgentAsync(
+                        pipeName,
+                        "desktop_list_processes",
+                        new JsonObject(),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (processesResult.Ok)
+                {
+                    var processesNode = JsonNode.Parse(processesResult.Result.GetRawText());
+                    if (processesNode is JsonObject processesObject
+                        && processesObject["processes"] is JsonArray processes)
+                    {
+                        foreach (var processNode in processes)
+                        {
+                            if (processNode is JsonObject process
+                                && ReadInteger(process["processId"]) == processId)
+                            {
+                                matchedProcess = (JsonObject)process.DeepClone();
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    lastError = DescribeAgentError("desktop_list_processes", processesResult);
+                }
+            }
+
+            var windowOk = windowCondition is null || matchedWindow is not null;
+            var elementOk = elementCondition is null || matchedElement is not null;
+            var processOk = !processId.HasValue || matchedProcess is not null;
+            if (windowOk && elementOk && processOk)
+            {
+                var payload = new JsonObject
+                {
+                    ["elapsedMs"] = stopwatch.ElapsedMilliseconds
+                };
+                var matched = new JsonArray();
+                if (matchedWindow is not null)
+                {
+                    payload["window"] = matchedWindow;
+                    matched.Add("window");
+                }
+
+                if (matchedElement is not null)
+                {
+                    payload["element"] = matchedElement;
+                    matched.Add("element");
+                }
+
+                if (matchedProcess is not null)
+                {
+                    payload["process"] = matchedProcess;
+                    matched.Add("process");
+                }
+
+                payload["matched"] = matched;
+                return Result(id, BuildJsonResult(payload));
             }
 
             if (stopwatch.ElapsedMilliseconds >= timeoutMs)
@@ -951,9 +1077,13 @@ internal sealed class McpProtocolHandler
                 .ConfigureAwait(false);
         }
 
-        return Result(id, ToolError(
-            "window_not_found",
-            $"在 {timeoutMs} 毫秒内没有找到匹配窗口。"));
+        var message = $"在 {timeoutMs} 毫秒内没有满足等待条件。";
+        if (!string.IsNullOrWhiteSpace(lastError))
+        {
+            message += " 最近一次错误：" + lastError;
+        }
+
+        return Result(id, ToolError("wait_timeout", message));
     }
 
     private async Task<McpAgentResult> ExecuteAgentAsync(

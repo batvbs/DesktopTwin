@@ -45,10 +45,10 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"focusFirst":{"type":"boolean","default":true},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_wait_for_window",
-                "Wait until a top-level child-desktop window matching a title fragment, class name and/or process id appears. Returns the matching window and elapsed time, or a window_not_found error after the timeout.",
+                "desktop_wait",
+                "Wait until a window, UI Automation element and/or process appears, or fail after the timeout. window matches titleContains/className/processId; element matches windowId/name/automationId/className/controlType; processId matches a process in the child session. When several conditions are given, all must match in the same poll. Returns the matched objects and elapsed time.",
                 """
-                {"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1},"includeHidden":{"type":"boolean","default":false},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000},"intervalMs":{"type":"integer","minimum":50,"maximum":5000,"default":250}},"additionalProperties":false}
+                {"type":"object","properties":{"window":{"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1}},"additionalProperties":false},"element":{"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"name":{"type":"string","minLength":1},"automationId":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"controlType":{"type":"string","minLength":1}},"additionalProperties":false},"processId":{"type":"integer","minimum":1},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000},"intervalMs":{"type":"integer","minimum":50,"maximum":5000,"default":250}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_status",
@@ -282,7 +282,7 @@ internal sealed class McpToolDefinition
         "desktop_session_status",
         "desktop_status",
         "desktop_doctor",
-        "desktop_wait_for_window"
+        "desktop_wait"
     };
 
     private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)

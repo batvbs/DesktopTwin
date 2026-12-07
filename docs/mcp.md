@@ -68,7 +68,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | --- | --- | --- |
 | `desktop_observe` | 一次返回会话信息、窗口列表、UIA 树和截图，并返回 `snapshotId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeUia`、`includeWindows`、`maxDepth`、`maxNodes`，以及截图参数 |
 | `desktop_act` | 在分身桌面按顺序执行多个动作 | `steps`；可选 `windowId`、`focusFirst`、`screenshotAfter` 和截图参数 |
-| `desktop_wait_for_window` | 等待匹配的顶层窗口出现 | `titleContains`、`className`、`processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
+| `desktop_wait` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`windowId`/`name`/`automationId`/`className`/`controlType`）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话状态、代理是否可用、桌面几何和警告 | 无 |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录和最近警告 | 无 |
 
@@ -91,7 +91,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 失败时返回已经完成的步骤和 `failedStep`，不会继续执行后续动作。每个成功步骤带 `effect`：`set_value` 会立即用 UIA 读回文本，匹配为 `verified`，不匹配或读不到为 `unverified`；点击、按键、输入等无法通用读回的步骤标记为 `dispatched`，不要把它当成“已经确认生效”。`screenshotAfter=true` 会在动作序列结束后附带截图，并支持与 `desktop_screenshot` 相同的 `format/quality/maxWidth/maxHeight/includeCursor` 参数。
 
-`desktop_wait_for_window` 每 `intervalMs` 读取一次窗口列表，命中后返回 `window` 和 `elapsedMs`；超时返回 `window_not_found`。它用来替代客户端自己 `sleep` 后反复轮询。
+`desktop_wait` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找，顶层 `processId` 查分身进程；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
 
 `desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理。调用返回 `agent_unavailable`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
 

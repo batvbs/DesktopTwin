@@ -69,7 +69,7 @@ public sealed class McpProtocolHandlerTests
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
-        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_wait_for_window");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_wait");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_keyboard_hotkey");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_clipboard_write");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_start");
@@ -687,7 +687,7 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
-    public async Task wait_for_window按标题匹配并返回窗口()
+    public async Task wait按标题匹配并返回窗口()
     {
         var bridge = new RecordingBridge();
         bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
@@ -709,21 +709,54 @@ public sealed class McpProtocolHandlerTests
 
         var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
         var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait_for_window","arguments":{"titleContains":"notepad","timeoutMs":500}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait","arguments":{"window":{"titleContains":"notepad"},"timeoutMs":500}}}
             """), CancellationToken.None);
 
         Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
         var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
         Assert.Equal(10, payload["window"]!["windowId"]!.GetValue<int>());
+        Assert.Contains("window", payload["matched"]!.AsArray().Select(node => node!.GetValue<string>()));
         Assert.Equal("desktop_list_windows", bridge.LastOperation);
     }
 
     [Fact]
-    public async Task wait_for_window缺少条件时返回工具错误()
+    public async Task wait等待UIA元素()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+        {
+            elements = new[]
+            {
+                new
+                {
+                    elementId = 7,
+                    name = "编辑",
+                    controlType = "Edit"
+                }
+            },
+            count = 1,
+            truncated = false
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait","arguments":{"element":{"windowId":10,"name":"编辑"},"timeoutMs":500}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal(7, payload["element"]!["elementId"]!.GetValue<int>());
+        var findArguments = bridge.ArgumentsByOperation["desktop_uia_find"];
+        Assert.Equal(10, findArguments.GetProperty("windowId").GetInt32());
+        Assert.Equal("编辑", findArguments.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task wait缺少条件时返回工具错误()
     {
         var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
         var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait_for_window","arguments":{}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait","arguments":{}}}
             """), CancellationToken.None);
 
         Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
