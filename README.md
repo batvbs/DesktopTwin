@@ -327,7 +327,7 @@ docs/                架构说明、排查手册、路线图
 — with its own taskbar, focus and input — on the same machine and the same user account.
 
 It is an extraction of the "desktop clone" feature from [BetterGI](https://github.com/babalae/better-genshin-impact),
-with all game automation removed. Requires Windows 10/11 (Pro/Enterprise/Education officially supported; Home usually
+with all game automation removed. Requires Windows 10/11 (Pro/Enterprise/Education/Server officially supported; Home usually
 works but is unsupported by Microsoft), administrator privileges, and an account with a password.
 
 Relative mouse movement is supported through the optional game-mouse mode, which forwards captured relative motion
