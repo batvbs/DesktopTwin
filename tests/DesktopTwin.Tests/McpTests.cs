@@ -65,8 +65,11 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(32, tools.Count);
+        Assert.Equal(36, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
+        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_wait_for_window");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_keyboard_hotkey");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_clipboard_write");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_start");
@@ -582,6 +585,294 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal(2, legacy!.AsArray().Count);
     }
 
+    [Fact]
+    public async Task observe组合会话窗口UIA和截图()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10,
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 },
+            cursor = new { x = 1, y = 2 },
+            dpi = 96
+        });
+        bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 42,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 100, height = 100 }
+                }
+            },
+            count = 1
+        });
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            windowId = 10,
+            nodes = new[] { new { elementId = 1, name = "Edit", controlType = "Edit" } },
+            count = 1
+        });
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 100,
+            height = 50,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"] is not null, response!.ToJsonString());
+        Assert.False(response["result"]!["isError"]!.GetValue<bool>(), response.ToJsonString());
+        Assert.Equal("image", response["result"]!["content"]![0]!["type"]!.GetValue<string>());
+        var payload = JsonNode.Parse(response["result"]!["content"]![1]!["text"]!.GetValue<string>())!;
+        Assert.NotNull(payload["snapshotId"]);
+        Assert.Equal(10, payload["session"]!["foregroundWindowId"]!.GetValue<int>());
+        Assert.Equal(1, payload["windows"]!["count"]!.GetValue<int>());
+        Assert.Equal(1, payload["uia"]!["count"]!.GetValue<int>());
+        Assert.Equal(100, payload["screenshot"]!["width"]!.GetValue<int>());
+        Assert.Equal(
+            new[] { "desktop_get_info", "desktop_list_windows", "desktop_uia_tree", "desktop_screenshot" },
+            bridge.Operations.ToArray());
+    }
+
+    [Fact]
+    public async Task act按顺序执行聚焦点击和输入()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_focus_window"] = JsonSerializer.SerializeToElement(new
+        {
+            windowId = 10,
+            title = "Notepad"
+        });
+        bridge.Results["desktop_mouse_click"] = JsonSerializer.SerializeToElement(new
+        {
+            x = 1,
+            y = 2,
+            button = "left",
+            clicks = 1
+        });
+        bridge.Results["desktop_keyboard_text"] = JsonSerializer.SerializeToElement(new { length = 2 });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"click","x":1,"y":2},{"action":"type","text":"hi"}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal(2, payload["steps"]!.AsArray().Count);
+        Assert.Equal(
+            new[] { "desktop_focus_window", "desktop_mouse_click", "desktop_keyboard_text" },
+            bridge.Operations.ToArray());
+    }
+
+    [Fact]
+    public async Task wait_for_window按标题匹配并返回窗口()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 42,
+                    title = "Untitled - Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 100, height = 100 }
+                }
+            },
+            count = 1
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait_for_window","arguments":{"titleContains":"notepad","timeoutMs":500}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal(10, payload["window"]!["windowId"]!.GetValue<int>());
+        Assert.Equal("desktop_list_windows", bridge.LastOperation);
+    }
+
+    [Fact]
+    public async Task wait_for_window缺少条件时返回工具错误()
+    {
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait_for_window","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("至少提供一个", response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task observe按windowId裁剪截图并传递图片参数()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10,
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 42,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 40, top = 50, width = 300, height = 200 }
+                }
+            },
+            count = 1
+        });
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            windowId = 10,
+            nodes = Array.Empty<object>(),
+            count = 0
+        });
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 150,
+            height = 100,
+            left = 40,
+            top = 50,
+            scaleX = 2,
+            scaleY = 2,
+            screenWidth = 300,
+            screenHeight = 200,
+            downscaled = true,
+            format = "jpeg",
+            mimeType = "image/jpeg",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"windowId":10,"format":"jpeg","quality":70,"maxWidth":150}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var shotArguments = bridge.ArgumentsByOperation["desktop_screenshot"];
+        Assert.Equal(40, shotArguments.GetProperty("left").GetInt32());
+        Assert.Equal(50, shotArguments.GetProperty("top").GetInt32());
+        Assert.Equal(300, shotArguments.GetProperty("width").GetInt32());
+        Assert.Equal(200, shotArguments.GetProperty("height").GetInt32());
+        Assert.Equal("jpeg", shotArguments.GetProperty("format").GetString());
+        Assert.Equal(70, shotArguments.GetProperty("quality").GetInt32());
+        Assert.Equal(150, shotArguments.GetProperty("maxWidth").GetInt32());
+
+        var payload = JsonNode.Parse(response["result"]!["content"]![1]!["text"]!.GetValue<string>())!;
+        Assert.Equal("image/jpeg", payload["screenshot"]!["mimeType"]!.GetValue<string>());
+        Assert.Equal(10, payload["coordinateSpace"]!["window"]!["windowId"]!.GetValue<int>());
+        Assert.Equal(2.0, payload["coordinateSpace"]!["imageToScreenX"]!.GetValue<double>());
+        Assert.Equal(1280, payload["coordinateSpace"]!["screen"]!["width"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task act的type步骤转发模式和元素()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_keyboard_text"] = JsonSerializer.SerializeToElement(new
+        {
+            length = 2,
+            mode = "uia"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"type","text":"你好","mode":"uia","elementId":5}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_keyboard_text"];
+        Assert.Equal("你好", arguments.GetProperty("text").GetString());
+        Assert.Equal("uia", arguments.GetProperty("mode").GetString());
+        Assert.Equal(5, arguments.GetProperty("elementId").GetInt32());
+    }
+
+    [Fact]
+    public async Task act的set_value读回文本后标记验证结果()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_set_value"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            ok = true
+        });
+        bridge.Results["desktop_uia_get_text"] = JsonSerializer.SerializeToElement(new
+        {
+            text = "你好",
+            source = "valuePattern"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"set_value","elementId":5,"text":"你好"}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal("verified", payload["steps"]![0]!["effect"]!.GetValue<string>());
+        Assert.Equal(
+            new[] { "desktop_uia_set_value", "desktop_uia_get_text" },
+            bridge.Operations.ToArray());
+    }
+
+    [Fact]
+    public async Task status合并会话状态与代理信息()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10,
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Success(new JsonObject
+            {
+                ["connected"] = true,
+                ["sessionId"] = 3
+            })
+        };
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_status","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.True(payload["session"]!["connected"]!.GetValue<bool>());
+        Assert.True(payload["agentAvailable"]!.GetValue<bool>());
+        Assert.Equal(3, payload["agent"]!["sessionId"]!.GetValue<int>());
+        Assert.Equal("desktop_session_status", host.LastToolName);
+    }
+
     private static McpProtocolHandler CreateHandler()
     {
         return new McpProtocolHandler(new RecordingBridge(), () => null);
@@ -623,6 +914,12 @@ public sealed class McpProtocolHandlerTests
 
         public JsonElement LastArguments { get; private set; }
 
+        public List<string> Operations { get; } = new();
+
+        public Dictionary<string, JsonElement> Results { get; } = new(StringComparer.Ordinal);
+
+        public Dictionary<string, JsonElement> ArgumentsByOperation { get; } = new(StringComparer.Ordinal);
+
         public string? FailureCode { get; set; }
 
         public JsonElement? ResultOverride { get; set; }
@@ -636,6 +933,13 @@ public sealed class McpProtocolHandlerTests
             LastPipeName = pipeName;
             LastOperation = operation;
             LastArguments = arguments.Clone();
+            Operations.Add(operation);
+            ArgumentsByOperation[operation] = arguments.Clone();
+            if (Results.TryGetValue(operation, out var configured))
+            {
+                return Task.FromResult(McpAgentResult.Success(configured));
+            }
+
             if (ResultOverride is { } result)
             {
                 return Task.FromResult(McpAgentResult.Success(result));

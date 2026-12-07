@@ -33,6 +33,30 @@ internal static class McpToolCatalog
         return new List<McpToolDefinition>
         {
             Tool(
+                "desktop_observe",
+                "Capture one coherent snapshot of the child desktop: session geometry, top-level windows, an optional UI Automation tree and an optional screenshot. Returns a snapshotId that identifies this observation. Use this before acting so coordinates, window ids and element ids come from the same observation.",
+                """
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"includeScreenshot":{"type":"boolean","default":true},"includeUia":{"type":"boolean","default":true},"includeWindows":{"type":"boolean","default":true},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_act",
+                "Execute one or more actions against the child desktop in order. Actions may use coordinates or UI Automation element ids from the latest desktop_observe snapshot. Optionally returns a screenshot after the sequence. This high-level tool reduces round trips; use the lower-level desktop_mouse_*, desktop_keyboard_* and desktop_uia_* tools when a single explicit action is needed.",
+                """
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"focusFirst":{"type":"boolean","default":true},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_wait_for_window",
+                "Wait until a top-level child-desktop window matching a title fragment, class name and/or process id appears. Returns the matching window and elapsed time, or a window_not_found error after the timeout.",
+                """
+                {"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1},"includeHidden":{"type":"boolean","default":false},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000},"intervalMs":{"type":"integer","minimum":50,"maximum":5000,"default":250}},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_status",
+                "Return one consolidated status object: child-session state, whether the in-session agent is reachable, desktop geometry/cursor/DPI from the agent, plus warnings. Use this when a call fails and you need to decide whether to start, reconnect or retry.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_session_status",
                 "Get the hosting state of the child desktop: whether it is connected, the Windows session id, whether the session exists, desktop visibility, watch/control mode, audio mute and resolution.",
                 """
@@ -96,49 +120,49 @@ internal static class McpToolCatalog
                 "desktop_screenshot",
                 "Capture the child desktop as PNG. Optional coordinates capture a region. Coordinates are child-desktop screen coordinates. transport=rdp captures the RDP client window through Windows.Graphics.Capture, which can bypass in-session screen-capture blocking; scale=native temporarily resizes the window to the child resolution for a 1:1 image.",
                 """
-                {"type":"object","properties":{"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"},"scale":{"type":"string","enum":["viewport","native"],"default":"viewport"}},"additionalProperties":false}
+                {"type":"object","properties":{"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"},"scale":{"type":"string","enum":["viewport","native"],"default":"viewport"}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_move",
-                "Move the mouse pointer on the child desktop. x and y are absolute child-desktop screen coordinates.",
+                "Move the mouse pointer on the child desktop. Without windowId, x and y are absolute child-desktop screen coordinates. With windowId, x and y are client-area coordinates of that window; the window is restored and optionally activated first.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_click",
-                "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3.",
+                "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3. With windowId, x and y are client-area coordinates and the window is activated first.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_drag",
-                "Drag from one child-desktop coordinate to another with a mouse button held down.",
+                "Drag from one coordinate to another with a mouse button held down. With windowId, all four coordinates are client-area coordinates of that window.",
                 """
-                {"type":"object","properties":{"fromX":{"type":"integer"},"fromY":{"type":"integer"},"toX":{"type":"integer"},"toY":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"durationMs":{"type":"integer","minimum":0,"maximum":10000,"default":400}},"required":["fromX","fromY","toX","toY"],"additionalProperties":false}
+                {"type":"object","properties":{"fromX":{"type":"integer"},"fromY":{"type":"integer"},"toX":{"type":"integer"},"toY":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"durationMs":{"type":"integer","minimum":0,"maximum":10000,"default":400},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["fromX","fromY","toX","toY"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_scroll",
-                "Scroll at x,y on the child desktop. Positive delta scrolls up; horizontal scrolling uses the horizontal flag.",
+                "Scroll at x,y on the child desktop. Positive delta scrolls up; horizontal scrolling uses the horizontal flag. With windowId, x and y are client-area coordinates and the window is activated first.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"delta":{"type":"integer"},"horizontal":{"type":"boolean","default":false}},"required":["x","y","delta"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"delta":{"type":"integer"},"horizontal":{"type":"boolean","default":false},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y","delta"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_text",
-                "Type text into the focused child-desktop window.",
+                "Type text into the focused child-desktop window or a UI Automation element. mode=auto uses UI Automation when elementId is given, otherwise Unicode SendInput. mode=clipboard uses the child-session clipboard and Ctrl+V, which is more reliable for Chinese/IME and some Electron or browser inputs; the previous clipboard text is restored when possible. With windowId, that window is restored and activated before keyboard input.",
                 """
-                {"type":"object","properties":{"text":{"type":"string","maxLength":100000}},"required":["text"],"additionalProperties":false}
+                {"type":"object","properties":{"text":{"type":"string","maxLength":100000},"mode":{"type":"string","enum":["auto","uia","clipboard","unicode"],"default":"auto"},"elementId":{"type":"integer","minimum":1},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["text"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_key",
-                "Press, release or hold a keyboard key in the child desktop. Common key names such as Enter, Tab, Escape, F5, Left and letters are accepted.",
+                "Press, release or hold a keyboard key in the child desktop. Common key names such as Enter, Tab, Escape, F5, Left and letters are accepted. With windowId, that window is restored and activated first.",
                 """
-                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1}},"required":["key"],"additionalProperties":false}
+                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["key"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_hotkey",
-                "Press a key combination in the child desktop, for example [\"ctrl\",\"shift\",\"esc\"] or [\"alt\",\"f4\"]. The last key is the primary key.",
+                "Press a key combination in the child desktop, for example [\"ctrl\",\"shift\",\"esc\"] or [\"alt\",\"f4\"]. The last key is the primary key. With windowId, that window is restored and activated first.",
                 """
-                {"type":"object","properties":{"keys":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}}},"required":["keys"],"additionalProperties":false}
+                {"type":"object","properties":{"keys":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["keys"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_list_windows",

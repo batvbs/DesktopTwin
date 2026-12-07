@@ -365,23 +365,209 @@ internal sealed class McpHostController : IMcpHostController
                 result.Error ?? "RDP 画面捕获失败。");
         }
 
-        return McpHostResult.Success(new JsonObject
+        var transformed = TransformScreenshot(
+            result.PngBytes,
+            arguments,
+            result.Width,
+            result.Height);
+        if (transformed.Error is { } transformError)
         {
-            ["data"] = Convert.ToBase64String(result.PngBytes),
-            ["mimeType"] = "image/png",
-            ["width"] = result.Width,
-            ["height"] = result.Height,
+            return McpHostResult.Failure("invalid_arguments", transformError);
+        }
+
+        var warning = result.TemporarilyShown
+            ? string.IsNullOrWhiteSpace(result.Warning)
+                ? "窗口已临时显示后恢复。"
+                : result.Warning + " 窗口已临时显示后恢复。"
+            : result.Warning;
+        var cursorRequested = TryReadBool(arguments, "includeCursor", out var includeCursor)
+                              && includeCursor;
+        if (cursorRequested)
+        {
+            warning = string.IsNullOrWhiteSpace(warning)
+                ? "RDP 画面捕获不包含光标标记；需要光标叠加时请使用 transport=agent。"
+                : warning + " RDP 画面捕获不包含光标标记；需要光标叠加时请使用 transport=agent。";
+        }
+
+        var payload = new JsonObject
+        {
+            ["data"] = Convert.ToBase64String(transformed.Bytes),
+            ["mimeType"] = transformed.MimeType,
+            ["width"] = transformed.Width,
+            ["height"] = transformed.Height,
+            ["format"] = transformed.Format,
             ["transport"] = "rdp",
             ["scale"] = native ? "native" : "viewport",
             ["temporarilyShown"] = result.TemporarilyShown,
             ["nativeApplied"] = result.NativeApplied,
             ["usedCachedFrame"] = result.UsedCachedFrame,
-            ["warning"] = result.TemporarilyShown
-                ? string.IsNullOrWhiteSpace(result.Warning)
-                    ? "窗口已临时显示后恢复。"
-                    : result.Warning + " 窗口已临时显示后恢复。"
-                : result.Warning
-        });
+            ["warning"] = warning
+        };
+
+        if (transformed.Quality is { } quality)
+        {
+            payload["quality"] = quality;
+        }
+
+        if (transformed.Width != transformed.ScreenWidth
+            || transformed.Height != transformed.ScreenHeight)
+        {
+            payload["downscaled"] = true;
+            payload["screenWidth"] = transformed.ScreenWidth;
+            payload["screenHeight"] = transformed.ScreenHeight;
+            payload["scaleX"] = Math.Round(
+                (double)transformed.ScreenWidth / transformed.Width,
+                4);
+            payload["scaleY"] = Math.Round(
+                (double)transformed.ScreenHeight / transformed.Height,
+                4);
+        }
+
+        return McpHostResult.Success(payload);
+    }
+
+    private static (
+        byte[] Bytes,
+        string MimeType,
+        int Width,
+        int Height,
+        int ScreenWidth,
+        int ScreenHeight,
+        string Format,
+        int? Quality,
+        string? Error) TransformScreenshot(
+        byte[] pngBytes,
+        JsonObject arguments,
+        int sourceWidth,
+        int sourceHeight)
+    {
+        var format = ReadString(arguments, "format")?.ToLowerInvariant() ?? "png";
+        if (string.Equals(format, "jpg", StringComparison.Ordinal))
+        {
+            format = "jpeg";
+        }
+
+        if (!string.Equals(format, "png", StringComparison.Ordinal)
+            && !string.Equals(format, "jpeg", StringComparison.Ordinal))
+        {
+            return (Array.Empty<byte>(), "image/png", 0, 0, 0, 0, "png", null,
+                "参数 format 必须是 png 或 jpeg。");
+        }
+
+        var quality = ReadOptionalInt(arguments, "quality") ?? 80;
+        if (quality is < 1 or > 100)
+        {
+            return (Array.Empty<byte>(), "image/png", 0, 0, 0, 0, "png", null,
+                "参数 quality 必须在 1–100 之间。");
+        }
+
+        var maxWidth = ReadOptionalInt(arguments, "maxWidth");
+        var maxHeight = ReadOptionalInt(arguments, "maxHeight");
+        if (maxWidth is < 1 or > 16384 || maxHeight is < 1 or > 16384)
+        {
+            return (Array.Empty<byte>(), "image/png", 0, 0, 0, 0, "png", null,
+                "参数 maxWidth/maxHeight 必须在 1–16384 之间。");
+        }
+
+        var resample = maxWidth is > 0 || maxHeight is > 0;
+        if (!resample && string.Equals(format, "png", StringComparison.Ordinal))
+        {
+            return (pngBytes, "image/png", sourceWidth, sourceHeight,
+                sourceWidth, sourceHeight, "png", null, null);
+        }
+
+        try
+        {
+            using var source = new System.Drawing.Bitmap(new MemoryStream(pngBytes));
+            var screenWidth = source.Width;
+            var screenHeight = source.Height;
+            System.Drawing.Bitmap? scaled = null;
+            try
+            {
+                var scale = 1.0;
+                if (maxWidth is > 0)
+                {
+                    scale = Math.Min(scale, (double)maxWidth.Value / source.Width);
+                }
+
+                if (maxHeight is > 0)
+                {
+                    scale = Math.Min(scale, (double)maxHeight.Value / source.Height);
+                }
+
+                var output = source;
+                if (scale < 1.0)
+                {
+                    var width = Math.Max(1, (int)Math.Round(source.Width * scale));
+                    var height = Math.Max(1, (int)Math.Round(source.Height * scale));
+                    scaled = new System.Drawing.Bitmap(
+                        width,
+                        height,
+                        System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    using (var graphics = System.Drawing.Graphics.FromImage(scaled))
+                    {
+                        graphics.InterpolationMode =
+                            System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        graphics.PixelOffsetMode =
+                            System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                        graphics.DrawImage(
+                            source,
+                            new System.Drawing.Rectangle(0, 0, width, height));
+                    }
+
+                    output = scaled;
+                }
+
+                using var memory = new MemoryStream();
+                if (string.Equals(format, "jpeg", StringComparison.Ordinal))
+                {
+                    SaveJpeg(output, memory, quality);
+                    return (memory.ToArray(), "image/jpeg", output.Width, output.Height,
+                        screenWidth, screenHeight, "jpeg", quality, null);
+                }
+
+                output.Save(memory, System.Drawing.Imaging.ImageFormat.Png);
+                return (memory.ToArray(), "image/png", output.Width, output.Height,
+                    screenWidth, screenHeight, "png", null, null);
+            }
+            finally
+            {
+                scaled?.Dispose();
+            }
+        }
+        catch (Exception exception)
+        {
+            return (Array.Empty<byte>(), "image/png", 0, 0, 0, 0, "png", null,
+                "截图转码失败: " + exception.Message);
+        }
+    }
+
+    private static void SaveJpeg(
+        System.Drawing.Bitmap bitmap,
+        Stream stream,
+        int quality)
+    {
+        System.Drawing.Imaging.ImageCodecInfo? codec = null;
+        foreach (var candidate in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders())
+        {
+            if (candidate.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid)
+            {
+                codec = candidate;
+                break;
+            }
+        }
+
+        if (codec is null)
+        {
+            bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Jpeg);
+            return;
+        }
+
+        using var parameters = new System.Drawing.Imaging.EncoderParameters(1);
+        parameters.Param[0] = new System.Drawing.Imaging.EncoderParameter(
+            System.Drawing.Imaging.Encoder.Quality,
+            (long)quality);
+        bitmap.Save(stream, codec, parameters);
     }
 
     private async Task<McpHostResult> ElevatedLaunchAsync(

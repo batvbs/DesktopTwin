@@ -129,6 +129,15 @@ namespace DesktopTwinSessionAgent
         public static extern bool GetWindowRect(IntPtr window, out Rect rect);
 
         [DllImport("user32.dll")]
+        public static extern bool GetClientRect(IntPtr window, out Rect rect);
+
+        [DllImport("user32.dll")]
+        public static extern bool ClientToScreen(IntPtr window, ref Point point);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr window);
+
+        [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
 
         public delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);

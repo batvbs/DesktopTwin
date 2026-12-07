@@ -60,7 +60,39 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 32 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 36 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+
+### 高层闭环
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_observe` | 一次返回会话信息、窗口列表、UIA 树和截图，并返回 `snapshotId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeUia`、`includeWindows`、`maxDepth`、`maxNodes`，以及截图参数 |
+| `desktop_act` | 在分身桌面按顺序执行多个动作 | `steps`；可选 `windowId`、`focusFirst`、`screenshotAfter` 和截图参数 |
+| `desktop_wait_for_window` | 等待匹配的顶层窗口出现 | `titleContains`、`className`、`processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
+| `desktop_status` | 汇总会话状态、代理是否可用、桌面几何和警告 | 无 |
+
+`desktop_observe` 是推荐的入口：一次调用同时拿到会话尺寸、窗口、UIA 元素和截图，减少客户端连续调用多个工具。指定 `windowId` 且没有给 `left/top/width/height` 时，截图会裁剪到该窗口，`coordinateSpace.window` 给出窗口左上角；截图被 `maxWidth/maxHeight` 缩小后，用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
+
+`desktop_act` 的 `steps` 每项是带 `action` 的对象：
+
+| 动作 | 参数 |
+| --- | --- |
+| `click` | `x`、`y`；可选 `button`、`clicks` |
+| `type` | `text`；可选 `mode`、`elementId` |
+| `key` | `key`；可选 `action`、`repeat` |
+| `hotkey` | `keys` |
+| `scroll` | `x`、`y`、`delta`；可选 `horizontal` |
+| `drag` | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs` |
+| `invoke` | `elementId`；可选 `action` |
+| `set_value` | `elementId`、`text` |
+| `focus` | `windowId`，或使用顶层的 `windowId` |
+| `wait` | `milliseconds`（0–10000） |
+
+失败时返回已经完成的步骤和 `failedStep`，不会继续执行后续动作。每个成功步骤带 `effect`：`set_value` 会立即用 UIA 读回文本，匹配为 `verified`，不匹配或读不到为 `unverified`；点击、按键、输入等无法通用读回的步骤标记为 `dispatched`，不要把它当成“已经确认生效”。`screenshotAfter=true` 会在动作序列结束后附带截图，并支持与 `desktop_screenshot` 相同的 `format/quality/maxWidth/maxHeight/includeCursor` 参数。
+
+`desktop_wait_for_window` 每 `intervalMs` 读取一次窗口列表，命中后返回 `window` 和 `elapsedMs`；超时返回 `window_not_found`。它用来替代客户端自己 `sleep` 后反复轮询。
+
+`desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理。调用返回 `agent_unavailable`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
 
 ### 会话管理
 
@@ -82,9 +114,16 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_get_info` | 获取分身桌面尺寸、虚拟屏幕边界、光标位置、DPI 和会话 ID | 无 |
-| `desktop_screenshot` | 截取整个分身桌面或指定区域，返回 PNG | `left`、`top`、`width`、`height`；可选 `transport`、`scale` |
+| `desktop_screenshot` | 截取整个分身桌面或指定区域，返回 PNG 或 JPEG | `left`、`top`、`width`、`height`；可选 `format`、`quality`、`maxWidth`、`maxHeight`、`includeCursor`、`transport`、`scale` |
 
-`desktop_screenshot` 的 MCP 结果是 `image` 内容（`image/png`），同时附带宽高文字说明。区域必须完整落在分身虚拟屏幕内。
+`desktop_screenshot` 的 MCP 结果是 `image` 内容，同时附带宽高和截图元数据的文字说明。区域必须完整落在分身虚拟屏幕内。
+
+截图格式和尺寸：
+
+- `format`：`png`（默认，适合精确文字）或 `jpeg`；
+- `quality`：JPEG 质量 1–100，默认 80；`1280×720` 的 JPEG 通常只有几十 KB；
+- `maxWidth`/`maxHeight`：只缩小不放大，保持比例；缩小后返回 `screenWidth`、`screenHeight`、`scaleX`、`scaleY` 和 `downscaled=true`；
+- `includeCursor`：在截图上叠加光标十字标记，并返回 `cursor` 坐标；`transport=rdp` 无法读取子会话光标，会附带 `warning`。
 
 `transport`：
 
@@ -118,22 +157,40 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_mouse_move` | 移动分身桌面的鼠标指针 | `x`、`y` |
-| `desktop_mouse_click` | 移动到坐标并点击 | `x`、`y`；可选 `button`、`clicks` |
-| `desktop_mouse_drag` | 按住按钮从一点拖到另一点 | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs` |
-| `desktop_mouse_scroll` | 在指定位置滚动 | `x`、`y`、`delta`；可选 `horizontal` |
+| `desktop_mouse_move` | 移动分身桌面的鼠标指针 | `x`、`y`；可选 `windowId`、`activate` |
+| `desktop_mouse_click` | 移动到坐标并点击 | `x`、`y`；可选 `button`、`clicks`、`windowId`、`activate` |
+| `desktop_mouse_drag` | 按住按钮从一点拖到另一点 | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`windowId`、`activate` |
+| `desktop_mouse_scroll` | 在指定位置滚动 | `x`、`y`、`delta`；可选 `horizontal`、`windowId`、`activate` |
 
 鼠标按钮为 `left`、`right` 或 `middle`。点击次数为 1–3 次，拖拽时长为 0–10000 毫秒。
+
+所有鼠标工具支持可选的 `windowId` 和 `activate`：
+
+- 带 `windowId` 时，`x`/`y`（拖拽是 `fromX/fromY/toX/toY`）按该窗口**客户区坐标**解释，必须落在客户区内；
+- 最小化窗口会先恢复；`activate=true`（默认）会先切换到前台，`activate=false` 只换算坐标、不改变焦点；
+- 返回结果包含换算后的 `screenX`/`screenY`（拖拽为 `fromScreenX/fromScreenY/toScreenX/toScreenY`）和 `windowId`；
+- 不带 `windowId` 时仍是分身桌面的绝对屏幕坐标。
 
 ### 键盘
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_keyboard_text` | 向分身桌面当前焦点窗口输入 Unicode 文本 | `text` |
-| `desktop_keyboard_key` | 按下、松开或持续按住一个键 | `key`；可选 `action`、`repeat` |
-| `desktop_keyboard_hotkey` | 发送组合键 | `keys` |
+| `desktop_keyboard_text` | 向分身桌面当前焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`windowId`、`activate` |
+| `desktop_keyboard_key` | 按下、松开或持续按住一个键 | `key`；可选 `action`、`repeat`、`windowId`、`activate` |
+| `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `windowId`、`activate` |
 
 `desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_text` 单次最多 100,000 个字符。
+
+`desktop_keyboard_text` 的输入方式：
+
+| `mode` | 行为 |
+| --- | --- |
+| `auto`（默认） | 给了 `elementId` 时先尝试 UIA `ValuePattern`；元素不支持时回退到 Unicode SendInput。只读、失效等错误不会回退 |
+| `uia` | 必须给 `elementId`，用 `ValuePattern` 写入 |
+| `clipboard` | 写入子会话剪贴板后发送 `Ctrl+V`，适合中文/IME、Electron 和部分浏览器输入；会尽量恢复原剪贴板文本 |
+| `unicode` | 逐字符 Unicode SendInput，与旧行为一致 |
+
+键盘工具也支持可选 `windowId` 和 `activate`：带 `windowId` 时先恢复并（默认）激活该窗口，再发送文本或按键；`mode=uia` 直接写元素，不需要前台焦点。`desktop_act` 的坐标仍然是绝对屏幕坐标；如果先用 `windowId` 聚焦，再传屏幕坐标即可，或直接用低层鼠标工具传窗口客户区坐标。
 
 鼠标和键盘工具只走子会话内的 `SessionAgent`，不支持 RDP 传输：
 

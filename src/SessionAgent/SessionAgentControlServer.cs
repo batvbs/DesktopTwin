@@ -521,7 +521,7 @@ namespace DesktopTwinSessionAgent
             }
         }
 
-        private static object RunUiaWithTimeout(Func<object> action)
+        internal static object RunUiaWithTimeout(Func<object> action)
         {
             // UIA 提供程序可能在 Invoke() 里打开模态窗口并无限等待。
             // 把调用隔离到独立线程，管道线程只做有界等待，超时后仍能
@@ -732,6 +732,12 @@ namespace DesktopTwinSessionAgent
                 throw new AgentOperationException("invalid_region", "截图区域过大。");
             }
 
+            var format = NormalizeScreenshotFormat(GetString(args, "format", false));
+            var quality = HasValue(args, "quality") ? GetInt(args, "quality", 1, 100) : 80;
+            var maxWidth = HasValue(args, "maxWidth") ? GetInt(args, "maxWidth", 1, 16384) : 0;
+            var maxHeight = HasValue(args, "maxHeight") ? GetInt(args, "maxHeight", 1, 16384) : 0;
+            var includeCursor = GetBool(args, "includeCursor", false);
+
             try
             {
                 using (var bitmap = new Bitmap(region.Width, region.Height, PixelFormat.Format32bppArgb))
@@ -745,18 +751,70 @@ namespace DesktopTwinSessionAgent
                             CopyPixelOperation.SourceCopy);
                     }
 
-                    using (var memory = new MemoryStream())
+                    DesktopNative.Point cursor;
+                    var hasCursor = DesktopNative.GetCursorPos(out cursor);
+                    var cursorInRegion = hasCursor
+                        && cursor.X >= region.Left && cursor.X < region.Right
+                        && cursor.Y >= region.Top && cursor.Y < region.Bottom;
+
+                    Bitmap scaled = null;
+                    try
                     {
-                        bitmap.Save(memory, ImageFormat.Png);
-                        return new Dictionary<string, object>
+                        scaled = ScaleForOutput(bitmap, maxWidth, maxHeight);
+                        var output = scaled ?? bitmap;
+                        if (includeCursor && cursorInRegion)
                         {
-                            { "width", region.Width },
-                            { "height", region.Height },
-                            { "left", region.Left },
-                            { "top", region.Top },
-                            { "mimeType", "image/png" },
-                            { "data", Convert.ToBase64String(memory.ToArray()) }
-                        };
+                            DrawCursorMarker(output, region, cursor);
+                        }
+
+                        using (var memory = new MemoryStream())
+                        {
+                            SaveScreenshot(output, memory, format, quality);
+                            var jpeg = string.Equals(format, "jpeg", StringComparison.Ordinal);
+                            var payload = new Dictionary<string, object>
+                            {
+                                { "width", output.Width },
+                                { "height", output.Height },
+                                { "left", region.Left },
+                                { "top", region.Top },
+                                { "format", format },
+                                { "mimeType", jpeg ? "image/jpeg" : "image/png" },
+                                { "data", Convert.ToBase64String(memory.ToArray()) }
+                            };
+                            if (jpeg)
+                            {
+                                payload["quality"] = quality;
+                            }
+
+                            if (output.Width != region.Width || output.Height != region.Height)
+                            {
+                                // 图像被缩放时同时给出原始屏幕尺寸，调用方据此换算坐标。
+                                payload["downscaled"] = true;
+                                payload["screenWidth"] = region.Width;
+                                payload["screenHeight"] = region.Height;
+                                payload["scaleX"] = Math.Round((double)region.Width / output.Width, 4);
+                                payload["scaleY"] = Math.Round((double)region.Height / output.Height, 4);
+                            }
+
+                            if (hasCursor)
+                            {
+                                payload["cursor"] = new Dictionary<string, object>
+                                {
+                                    { "x", cursor.X },
+                                    { "y", cursor.Y },
+                                    { "visible", cursorInRegion }
+                                };
+                            }
+
+                            return payload;
+                        }
+                    }
+                    finally
+                    {
+                        if (scaled != null)
+                        {
+                            scaled.Dispose();
+                        }
                     }
                 }
             }
@@ -770,12 +828,131 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        private static string NormalizeScreenshotFormat(string value)
+        {
+            if (String.IsNullOrWhiteSpace(value)
+                || String.Equals(value, "png", StringComparison.OrdinalIgnoreCase))
+            {
+                return "png";
+            }
+
+            if (String.Equals(value, "jpeg", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(value, "jpg", StringComparison.OrdinalIgnoreCase))
+            {
+                return "jpeg";
+            }
+
+            throw new AgentOperationException("invalid_arguments", "参数 format 必须是 png 或 jpeg。");
+        }
+
+        private static Bitmap ScaleForOutput(Bitmap source, int maxWidth, int maxHeight)
+        {
+            if (maxWidth <= 0 && maxHeight <= 0)
+            {
+                return null;
+            }
+
+            var scale = 1.0;
+            if (maxWidth > 0)
+            {
+                scale = Math.Min(scale, (double)maxWidth / source.Width);
+            }
+
+            if (maxHeight > 0)
+            {
+                scale = Math.Min(scale, (double)maxHeight / source.Height);
+            }
+
+            if (scale >= 1.0)
+            {
+                return null;
+            }
+
+            var width = Math.Max(1, (int)Math.Round(source.Width * scale));
+            var height = Math.Max(1, (int)Math.Round(source.Height * scale));
+            var target = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            try
+            {
+                using (var graphics = Graphics.FromImage(target))
+                {
+                    graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                    graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                    graphics.DrawImage(source, new Rectangle(0, 0, width, height));
+                }
+
+                return target;
+            }
+            catch
+            {
+                target.Dispose();
+                throw;
+            }
+        }
+
+        private static void DrawCursorMarker(
+            Bitmap bitmap,
+            Rectangle region,
+            DesktopNative.Point cursor)
+        {
+            var x = (float)(cursor.X - region.Left) * bitmap.Width / region.Width;
+            var y = (float)(cursor.Y - region.Top) * bitmap.Height / region.Height;
+            using (var graphics = Graphics.FromImage(bitmap))
+            using (var halo = new Pen(Color.White, 4f))
+            using (var marker = new Pen(Color.Red, 2f))
+            {
+                graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                graphics.DrawLine(halo, x - 10f, y, x + 10f, y);
+                graphics.DrawLine(halo, x, y - 10f, x, y + 10f);
+                graphics.DrawEllipse(halo, x - 6f, y - 6f, 12f, 12f);
+                graphics.DrawLine(marker, x - 10f, y, x + 10f, y);
+                graphics.DrawLine(marker, x, y - 10f, x, y + 10f);
+                graphics.DrawEllipse(marker, x - 6f, y - 6f, 12f, 12f);
+            }
+        }
+
+        private static void SaveScreenshot(Bitmap bitmap, Stream stream, string format, int quality)
+        {
+            if (!String.Equals(format, "jpeg", StringComparison.Ordinal))
+            {
+                bitmap.Save(stream, ImageFormat.Png);
+                return;
+            }
+
+            ImageCodecInfo codec = null;
+            var encoders = ImageCodecInfo.GetImageEncoders();
+            for (var i = 0; i < encoders.Length; i++)
+            {
+                if (encoders[i].FormatID == ImageFormat.Jpeg.Guid)
+                {
+                    codec = encoders[i];
+                    break;
+                }
+            }
+
+            if (codec == null)
+            {
+                bitmap.Save(stream, ImageFormat.Jpeg);
+                return;
+            }
+
+            using (var parameters = new EncoderParameters(1))
+            {
+                parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+                bitmap.Save(stream, codec, parameters);
+            }
+        }
+
         public static object MouseMove(Dictionary<string, object> args)
         {
             var x = GetInt(args, "x", -100000, 100000);
             var y = GetInt(args, "y", -100000, 100000);
-            MoveMouse(x, y);
-            return new Dictionary<string, object> { { "x", x }, { "y", y } };
+            long windowId;
+            var point = ResolveWindowPoint(args, x, y, out windowId);
+            MoveMouse(point.X, point.Y);
+            var result = new Dictionary<string, object> { { "x", x }, { "y", y } };
+            AddPointDetails(result, windowId, point);
+            return result;
         }
 
         public static object MouseClick(
@@ -787,7 +964,9 @@ namespace DesktopTwinSessionAgent
             var button = GetString(args, "button", false) ?? "left";
             var clicks = HasValue(args, "clicks") ? GetInt(args, "clicks", 1, 3) : 1;
             var flags = GetButtonFlags(button);
-            MoveMouse(x, y);
+            long windowId;
+            var point = ResolveWindowPoint(args, x, y, out windowId);
+            MoveMouse(point.X, point.Y);
             Thread.Sleep(15);
             if (validateBeforeMouseDown != null)
             {
@@ -800,7 +979,7 @@ namespace DesktopTwinSessionAgent
 
                 // 校验通过后把指针重新钉到同一坐标，再立即按下，避免校验
                 // 与按下之间光标被移走。
-                MoveMouse(x, y);
+                MoveMouse(point.X, point.Y);
             }
 
             for (var i = 0; i < clicks; i++)
@@ -812,13 +991,15 @@ namespace DesktopTwinSessionAgent
                 }
             }
 
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 { "x", x },
                 { "y", y },
                 { "button", button.ToLowerInvariant() },
                 { "clicks", clicks }
             };
+            AddPointDetails(result, windowId, point);
+            return result;
         }
 
         public static object MouseDrag(Dictionary<string, object> args)
@@ -830,14 +1011,17 @@ namespace DesktopTwinSessionAgent
             var button = GetString(args, "button", false) ?? "left";
             var duration = HasValue(args, "durationMs") ? GetInt(args, "durationMs", 0, 10000) : 400;
             var flags = GetButtonFlags(button);
+            long windowId;
+            var fromPoint = ResolveWindowPoint(args, fromX, fromY, out windowId);
+            var toPoint = ResolveWindowPoint(args, toX, toY, out windowId);
 
             // 先验证两个端点再按下鼠标：终点越界时不能留下已经发生的点击/拖动。
             // 逐步 MoveMouse 仍会再检查，以应对拖动期间虚拟屏幕变化。
             var desktop = GetVirtualScreen();
-            EnsurePointInsideVirtualScreen(desktop, fromX, fromY);
-            EnsurePointInsideVirtualScreen(desktop, toX, toY);
+            EnsurePointInsideVirtualScreen(desktop, fromPoint.X, fromPoint.Y);
+            EnsurePointInsideVirtualScreen(desktop, toPoint.X, toPoint.Y);
 
-            MoveMouse(fromX, fromY);
+            MoveMouse(fromPoint.X, fromPoint.Y);
             Thread.Sleep(15);
             SendMouse(flags.Down);
             try
@@ -853,8 +1037,8 @@ namespace DesktopTwinSessionAgent
                         Thread.Sleep((int)remaining);
                     }
 
-                    var x = fromX + ((toX - fromX) * i / steps);
-                    var y = fromY + ((toY - fromY) * i / steps);
+                    var x = fromPoint.X + ((toPoint.X - fromPoint.X) * i / steps);
+                    var y = fromPoint.Y + ((toPoint.Y - fromPoint.Y) * i / steps);
                     MoveMouse(x, y);
                 }
             }
@@ -863,15 +1047,25 @@ namespace DesktopTwinSessionAgent
                 SendMouse(flags.Up);
             }
 
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 { "fromX", fromX },
                 { "fromY", fromY },
                 { "toX", toX },
                 { "toY", toY },
                 { "button", button.ToLowerInvariant() },
-                { "durationMs", duration }
+                { "durationMs", duration },
+                { "fromScreenX", fromPoint.X },
+                { "fromScreenY", fromPoint.Y },
+                { "toScreenX", toPoint.X },
+                { "toScreenY", toPoint.Y }
             };
+            if (windowId != 0)
+            {
+                result["windowId"] = windowId;
+            }
+
+            return result;
         }
 
         public static object MouseScroll(Dictionary<string, object> args)
@@ -880,18 +1074,22 @@ namespace DesktopTwinSessionAgent
             var y = GetInt(args, "y", null, null);
             var delta = GetInt(args, "delta", -10000, 10000);
             var horizontal = GetBool(args, "horizontal", false);
-            MoveMouse(x, y);
+            long windowId;
+            var point = ResolveWindowPoint(args, x, y, out windowId);
+            MoveMouse(point.X, point.Y);
             Thread.Sleep(15);
             SendMouseInput(0, 0, delta, horizontal
                 ? DesktopNative.MouseEventHWheel
                 : DesktopNative.MouseEventWheel);
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 { "x", x },
                 { "y", y },
                 { "delta", delta },
                 { "horizontal", horizontal }
             };
+            AddPointDetails(result, windowId, point);
+            return result;
         }
 
         public static object KeyboardText(Dictionary<string, object> args)
@@ -901,6 +1099,60 @@ namespace DesktopTwinSessionAgent
             if (characterCount > 100000)
             {
                 throw new AgentOperationException("invalid_arguments", "文本超过 100000 字符上限。");
+            }
+
+            var mode = GetString(args, "mode", false) ?? "auto";
+            var elementId = HasValue(args, "elementId")
+                ? GetInt(args, "elementId", 1, Int32.MaxValue)
+                : -1;
+
+            if (String.Equals(mode, "uia", StringComparison.OrdinalIgnoreCase))
+            {
+                if (elementId <= 0)
+                {
+                    throw new AgentOperationException("invalid_arguments", "mode=uia 需要 elementId。");
+                }
+
+                return WriteTextWithUia(elementId, text);
+            }
+
+            if (String.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase)
+                && elementId > 0)
+            {
+                try
+                {
+                    return WriteTextWithUia(elementId, text);
+                }
+                catch (AgentOperationException exception)
+                {
+                    // 元素不支持 ValuePattern 时才回退到键盘；只读、失效等错误
+                    // 必须原样返回，不能把文本敲到别处。
+                    if (!String.Equals(exception.Code, "pattern_not_supported", StringComparison.Ordinal))
+                    {
+                        throw;
+                    }
+                }
+            }
+
+            if (!String.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase)
+                && !String.Equals(mode, "unicode", StringComparison.OrdinalIgnoreCase)
+                && !String.Equals(mode, "clipboard", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "mode 必须是 auto、uia、clipboard 或 unicode。");
+            }
+
+            PrepareKeyboardTarget(args);
+
+            if (String.Equals(mode, "clipboard", StringComparison.OrdinalIgnoreCase))
+            {
+                PasteTextViaClipboard(text);
+                return new Dictionary<string, object>
+                {
+                    { "length", characterCount },
+                    { "mode", "clipboard" }
+                };
             }
 
             for (var i = 0; i < text.Length; i++)
@@ -943,8 +1195,85 @@ namespace DesktopTwinSessionAgent
 
             return new Dictionary<string, object>
             {
-                { "length", characterCount }
+                { "length", characterCount },
+                { "mode", "unicode" }
             };
+        }
+
+        private static object WriteTextWithUia(int elementId, string text)
+        {
+            var arguments = new Dictionary<string, object>
+            {
+                { "elementId", elementId },
+                { "text", text }
+            };
+            return SessionAgentControlServer.RunUiaWithTimeout(
+                delegate { return UiaOperations.SetValue(arguments); });
+        }
+
+        private static void PasteTextViaClipboard(string text)
+        {
+            string previous = null;
+            var hadPrevious = false;
+            try
+            {
+                RetryClipboard(delegate
+                {
+                    if (Clipboard.ContainsText())
+                    {
+                        previous = Clipboard.GetText();
+                        hadPrevious = true;
+                    }
+
+                    return null;
+                });
+            }
+            catch (AgentOperationException)
+            {
+                // 读不到原文本时仍然继续写入并粘贴。
+            }
+
+            RetryClipboard(delegate
+            {
+                Clipboard.SetText(text);
+                return null;
+            });
+
+            var ctrlDown = false;
+            try
+            {
+                SendVirtualKey(0x11, false, true);
+                ctrlDown = true;
+                Thread.Sleep(20);
+                SendKeyPress(0x56, false);
+            }
+            finally
+            {
+                if (ctrlDown)
+                {
+                    SendVirtualKey(0x11, false, false);
+                }
+            }
+
+            // 给目标程序读取剪贴板的时间，然后尽量恢复原文本。
+            Thread.Sleep(120);
+            if (!hadPrevious)
+            {
+                return;
+            }
+
+            try
+            {
+                RetryClipboard(delegate
+                {
+                    Clipboard.SetText(previous);
+                    return null;
+                });
+            }
+            catch (AgentOperationException)
+            {
+                // 恢复失败不影响已经粘贴的文本。
+            }
         }
 
         public static object KeyboardKey(Dictionary<string, object> args)
@@ -954,6 +1283,7 @@ namespace DesktopTwinSessionAgent
             var repeat = HasValue(args, "repeat") ? GetInt(args, "repeat", 1, 100) : 1;
             var virtualKey = ResolveKey(key, true);
             var extended = ExtendedKeys.Contains(virtualKey);
+            PrepareKeyboardTarget(args);
 
             if (String.Equals(action, "down", StringComparison.OrdinalIgnoreCase))
             {
@@ -1027,6 +1357,8 @@ namespace DesktopTwinSessionAgent
             {
                 throw new AgentOperationException("invalid_arguments", "热键最后一项不能是修饰键。");
             }
+
+            PrepareKeyboardTarget(args);
 
             var pressed = new List<int>();
             var primaryPressed = false;
@@ -1154,6 +1486,16 @@ namespace DesktopTwinSessionAgent
         {
             var window = GetWindow(args);
             DesktopNative.ShowWindow(window, DesktopNative.SwRestore);
+            ActivateWindow(window);
+            return new Dictionary<string, object>
+            {
+                { "windowId", window.ToInt64() },
+                { "title", GetWindowTitle(window) }
+            };
+        }
+
+        private static void ActivateWindow(IntPtr window)
+        {
             var foreground = DesktopNative.GetForegroundWindow();
             int foregroundProcessId;
             var foregroundThread = foreground == IntPtr.Zero
@@ -1184,12 +1526,6 @@ namespace DesktopTwinSessionAgent
             {
                 throw new AgentOperationException("focus_failed", "Windows 拒绝切换前台窗口。");
             }
-
-            return new Dictionary<string, object>
-            {
-                { "windowId", window.ToInt64() },
-                { "title", GetWindowTitle(window) }
-            };
         }
 
         public static object CloseWindow(Dictionary<string, object> args)
@@ -1822,6 +2158,90 @@ namespace DesktopTwinSessionAgent
             }
 
             throw new AgentOperationException("invalid_arguments", "button 必须是 left、right 或 middle。");
+        }
+
+        /// <summary>
+        /// 工具带 windowId 时，x/y 按窗口客户区坐标解释，并换算成分身桌面屏幕坐标。
+        /// 需要时先恢复最小化窗口并按 activate 拉前台，避免把输入送到错误的窗口。
+        /// </summary>
+        private static Point ResolveWindowPoint(
+            Dictionary<string, object> args,
+            int x,
+            int y,
+            out long windowId)
+        {
+            windowId = 0;
+            if (!HasValue(args, "windowId"))
+            {
+                return new Point(x, y);
+            }
+
+            var window = GetWindow(args);
+            windowId = window.ToInt64();
+            EnsureTargetWindowReady(args, window);
+
+            DesktopNative.Rect client;
+            if (!DesktopNative.GetClientRect(window, out client))
+            {
+                throw new AgentOperationException("invalid_window", "无法读取窗口客户区。");
+            }
+
+            var clientWidth = client.Right - client.Left;
+            var clientHeight = client.Bottom - client.Top;
+            if (x < 0 || y < 0 || x >= clientWidth || y >= clientHeight)
+            {
+                throw new AgentOperationException(
+                    "invalid_coordinates",
+                    "窗口坐标超出客户区 (" + clientWidth + " x " + clientHeight + ")。");
+            }
+
+            var origin = new DesktopNative.Point { X = 0, Y = 0 };
+            if (!DesktopNative.ClientToScreen(window, ref origin))
+            {
+                throw new AgentOperationException("invalid_window", "无法换算窗口客户区坐标。");
+            }
+
+            return new Point(origin.X + x, origin.Y + y);
+        }
+
+        private static void AddPointDetails(
+            Dictionary<string, object> result,
+            long windowId,
+            Point screenPoint)
+        {
+            result["screenX"] = screenPoint.X;
+            result["screenY"] = screenPoint.Y;
+            if (windowId != 0)
+            {
+                result["windowId"] = windowId;
+            }
+        }
+
+        private static void EnsureTargetWindowReady(
+            Dictionary<string, object> args,
+            IntPtr window)
+        {
+            if (DesktopNative.IsIconic(window))
+            {
+                DesktopNative.ShowWindow(window, DesktopNative.SwRestore);
+                Thread.Sleep(80);
+            }
+
+            if (GetBool(args, "activate", true))
+            {
+                ActivateWindow(window);
+            }
+        }
+
+        private static void PrepareKeyboardTarget(Dictionary<string, object> args)
+        {
+            if (!HasValue(args, "windowId"))
+            {
+                return;
+            }
+
+            var window = GetWindow(args);
+            EnsureTargetWindowReady(args, window);
         }
 
         private static IntPtr GetWindow(Dictionary<string, object> args)
