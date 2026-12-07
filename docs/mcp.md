@@ -68,7 +68,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | --- | --- | --- |
 | `desktop_observe` | 一次返回会话信息、窗口列表、UIA 树和截图，并返回 `snapshotId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeUia`、`includeWindows`、`maxDepth`、`maxNodes`，以及截图参数 |
 | `desktop_act` | 在分身桌面按顺序执行多个动作 | `steps`；可选 `windowId`、`focusFirst`、`screenshotAfter` 和截图参数 |
-| `desktop_wait` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`windowId`/`name`/`automationId`/`className`/`controlType`）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
+| `desktop_wait` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId` 限定窗口）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话状态、代理是否可用、桌面几何和警告 | 无 |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录和最近警告 | 无 |
 

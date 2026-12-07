@@ -921,11 +921,15 @@ internal sealed class McpProtocolHandler
                 CopyIfPresent(elementCondition, elementArguments, key);
             }
 
-            if (elementArguments.Count == 0)
+            var hasElementCondition = elementCondition["name"] is not null
+                                      || elementCondition["automationId"] is not null
+                                      || elementCondition["className"] is not null
+                                      || elementCondition["controlType"] is not null;
+            if (!hasElementCondition)
             {
                 return Result(id, ToolError(
                     "invalid_arguments",
-                    "element 需要 windowId、name、automationId、className 或 controlType。"));
+                    "element 需要 name、automationId、className 或 controlType。"));
             }
 
             elementArguments["maxResults"] = 1;
