@@ -1607,10 +1607,23 @@ public sealed class ChildSessionService : IDisposable
         CancellationToken cancellationToken = default)
     {
         await _audioMuteGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        var previousMuted = AudioMuted;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             return await SetAudioMutedCoreAsync(muted, cancellationToken).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消发生在设置已保存、但静音尚未应用完的等待期时，
+            // 把保存值恢复成调用前的状态，避免“设置说静音、实际仍有声”。
+            if (AudioMuted != previousMuted)
+            {
+                _settings.Current.Session.AudioMuted = previousMuted;
+                _settings.SaveSoon();
+            }
+
+            throw;
         }
         finally
         {
@@ -1636,7 +1649,7 @@ public sealed class ChildSessionService : IDisposable
         var existingWindow = _desktopWindow;
         var connectedState = existingWindow?.RdpHost.ConnectedState ?? 0;
         existingWindow?.RdpHost.SetAudioMuted(muted);
-        if (connectedState != 1)
+        if (connectedState == 0)
         {
             RefreshState(Locale.Format(
                 "Svc.Status.SettingAppliedNextConnect",
