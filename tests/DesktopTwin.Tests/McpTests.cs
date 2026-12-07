@@ -796,7 +796,8 @@ public sealed class McpProtocolHandlerTests
                     title = "Notepad",
                     className = "Notepad",
                     visible = true,
-                    bounds = new { left = 40, top = 50, width = 300, height = 200 }
+                    bounds = new { left = 40, top = 50, width = 300, height = 200 },
+                    clientBounds = new { left = 44, top = 58, width = 292, height = 184 }
                 }
             },
             count = 1
@@ -811,12 +812,12 @@ public sealed class McpProtocolHandlerTests
         {
             width = 150,
             height = 100,
-            left = 40,
-            top = 50,
+            left = 44,
+            top = 58,
             scaleX = 2,
             scaleY = 2,
-            screenWidth = 300,
-            screenHeight = 200,
+            screenWidth = 292,
+            screenHeight = 184,
             downscaled = true,
             format = "jpeg",
             mimeType = "image/jpeg",
@@ -830,10 +831,10 @@ public sealed class McpProtocolHandlerTests
 
         Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
         var shotArguments = bridge.ArgumentsByOperation["desktop_screenshot"];
-        Assert.Equal(40, shotArguments.GetProperty("left").GetInt32());
-        Assert.Equal(50, shotArguments.GetProperty("top").GetInt32());
-        Assert.Equal(300, shotArguments.GetProperty("width").GetInt32());
-        Assert.Equal(200, shotArguments.GetProperty("height").GetInt32());
+        Assert.Equal(44, shotArguments.GetProperty("left").GetInt32());
+        Assert.Equal(58, shotArguments.GetProperty("top").GetInt32());
+        Assert.Equal(292, shotArguments.GetProperty("width").GetInt32());
+        Assert.Equal(184, shotArguments.GetProperty("height").GetInt32());
         Assert.Equal("jpeg", shotArguments.GetProperty("format").GetString());
         Assert.Equal(70, shotArguments.GetProperty("quality").GetInt32());
         Assert.Equal(150, shotArguments.GetProperty("maxWidth").GetInt32());
@@ -841,8 +842,66 @@ public sealed class McpProtocolHandlerTests
         var payload = JsonNode.Parse(response["result"]!["content"]![1]!["text"]!.GetValue<string>())!;
         Assert.Equal("image/jpeg", payload["screenshot"]!["mimeType"]!.GetValue<string>());
         Assert.Equal(10, payload["coordinateSpace"]!["window"]!["windowId"]!.GetValue<int>());
+        Assert.True(payload["coordinateSpace"]!["window"]!["client"]!.GetValue<bool>());
+        Assert.Equal(44, payload["coordinateSpace"]!["window"]!["imageLeft"]!.GetValue<int>());
         Assert.Equal(2.0, payload["coordinateSpace"]!["imageToScreenX"]!.GetValue<double>());
         Assert.Equal(1280, payload["coordinateSpace"]!["screen"]!["width"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task observe裁剪窗口超出屏幕时钳制到可见区域()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10,
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 42,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = -14, top = 700, width = 1308, height = 60 },
+                    clientBounds = new { left = 0, top = 711, width = 1280, height = 102 }
+                }
+            },
+            count = 1
+        });
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 1280,
+            height = 9,
+            left = 0,
+            top = 711,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"windowId":10,"includeUia":false,"includeWindows":false}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var shotArguments = bridge.ArgumentsByOperation["desktop_screenshot"];
+        Assert.Equal(0, shotArguments.GetProperty("left").GetInt32());
+        Assert.Equal(711, shotArguments.GetProperty("top").GetInt32());
+        Assert.Equal(1280, shotArguments.GetProperty("width").GetInt32());
+        Assert.Equal(9, shotArguments.GetProperty("height").GetInt32());
+
+        var payload = JsonNode.Parse(response["result"]!["content"]![1]!["text"]!.GetValue<string>())!;
+        Assert.True(payload["coordinateSpace"]!["window"]!["clipped"]!.GetValue<bool>());
+        Assert.Equal(1280, payload["coordinateSpace"]!["window"]!["imageWidth"]!.GetValue<int>());
+        Assert.Equal(9, payload["coordinateSpace"]!["window"]!["imageHeight"]!.GetValue<int>());
+        Assert.Null(payload["windows"]);
     }
 
     [Fact]

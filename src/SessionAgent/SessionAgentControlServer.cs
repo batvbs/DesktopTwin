@@ -1471,6 +1471,24 @@ namespace DesktopTwinSessionAgent
                     };
                 }
 
+                DesktopNative.Rect clientRect;
+                if (DesktopNative.GetClientRect(window, out clientRect))
+                {
+                    var clientOrigin = new DesktopNative.Point { X = 0, Y = 0 };
+                    if (DesktopNative.ClientToScreen(window, ref clientOrigin))
+                    {
+                        // 客户区坐标和输入工具的 windowId 坐标系一致；窗口边框、
+                        // 标题栏和最大化时超出屏幕的边都不算。
+                        item["clientBounds"] = new Dictionary<string, object>
+                        {
+                            { "left", clientOrigin.X },
+                            { "top", clientOrigin.Y },
+                            { "width", Math.Max(0, clientRect.Right - clientRect.Left) },
+                            { "height", Math.Max(0, clientRect.Bottom - clientRect.Top) }
+                        };
+                    }
+                }
+
                 windows.Add(item);
                 return true;
             }, IntPtr.Zero);
@@ -1485,7 +1503,13 @@ namespace DesktopTwinSessionAgent
         public static object FocusWindow(Dictionary<string, object> args)
         {
             var window = GetWindow(args);
-            DesktopNative.ShowWindow(window, DesktopNative.SwRestore);
+            // 只有最小化才需要还原；SW_RESTORE 会把最大化窗口退回普通尺寸，
+            // 甚至退回到之前的屏幕外位置。
+            if (DesktopNative.IsIconic(window))
+            {
+                DesktopNative.ShowWindow(window, DesktopNative.SwRestore);
+            }
+
             ActivateWindow(window);
             return new Dictionary<string, object>
             {

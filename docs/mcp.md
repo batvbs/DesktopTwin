@@ -72,7 +72,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_status` | 汇总会话状态、代理是否可用、桌面几何和警告 | 无 |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录和最近警告 | 无 |
 
-`desktop_observe` 是推荐的入口：一次调用同时拿到会话尺寸、窗口、UIA 元素和截图，减少客户端连续调用多个工具。指定 `windowId` 且没有给 `left/top/width/height` 时，截图会裁剪到该窗口，`coordinateSpace.window` 给出窗口左上角；截图被 `maxWidth/maxHeight` 缩小后，用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
+`desktop_observe` 是推荐的入口：一次调用同时拿到会话尺寸、窗口、UIA 元素和截图，减少客户端连续调用多个工具。指定 `windowId` 且没有给 `left/top/width/height` 时，截图会裁剪到该窗口的**客户区**（与 `windowId` 输入坐标一致），`coordinateSpace.window` 给出客户区 `left/top/width/height`、实际截图区域 `imageLeft/imageTop/imageWidth/imageHeight`、`client=true` 和是否被屏幕边界裁剪的 `clipped`；窗口超出虚拟屏幕时只截可见部分。截图被 `maxWidth/maxHeight` 缩小后，用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
 
 `desktop_act` 的 `steps` 每项是带 `action` 的对象：
 
@@ -193,7 +193,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `clipboard` | 写入子会话剪贴板后发送 `Ctrl+V`，适合中文/IME、Electron 和部分浏览器输入；会尽量恢复原剪贴板文本 |
 | `unicode` | 逐字符 Unicode SendInput，与旧行为一致 |
 
-键盘工具也支持可选 `windowId` 和 `activate`：带 `windowId` 时先恢复并（默认）激活该窗口，再发送文本或按键；`mode=uia` 直接写元素，不需要前台焦点。`desktop_act` 的坐标仍然是绝对屏幕坐标；如果先用 `windowId` 聚焦，再传屏幕坐标即可，或直接用低层鼠标工具传窗口客户区坐标。
+键盘工具也支持可选 `windowId` 和 `activate`：带 `windowId` 时先恢复并（默认）激活该窗口，再发送文本或按键；`mode=uia` 直接写元素，不需要前台焦点。`desktop_act` 的 `click` 支持 `x`/`y`（绝对屏幕坐标）或 `elementId`；`type` 可直接给 `elementId`。带顶层 `windowId` 且 `focusFirst=true`（默认）时只激活窗口，不会把最大化窗口退回普通尺寸。
 
 鼠标和键盘工具只走子会话内的 `SessionAgent`，不支持 RDP 传输：
 
@@ -227,8 +227,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_list_windows` | 列出分身会话的顶层窗口 | 可选 `includeHidden`、`includeUntitled` |
-| `desktop_focus_window` | 还原并聚焦窗口 | `windowId` |
+| `desktop_list_windows` | 列出分身会话的顶层窗口，返回 `bounds`（窗口矩形）和 `clientBounds`（客户区） | 可选 `includeHidden`、`includeUntitled` |
+| `desktop_focus_window` | 聚焦窗口；只有最小化时才还原，不会把最大化窗口退回普通尺寸 | `windowId` |
 | `desktop_close_window` | 向窗口发送 `WM_CLOSE` | `windowId` |
 | `desktop_list_processes` | 列出分身会话内的进程 | 可选 `includePath` |
 | `desktop_launch_process` | 在分身会话内直接启动可执行程序 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated` |

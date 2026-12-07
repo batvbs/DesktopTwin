@@ -745,9 +745,30 @@ namespace DesktopTwinSessionAgent
             }
             catch (Exception)
             {
-                throw new AgentOperationException(
-                    "element_not_clickable",
-                    "元素没有可点击的屏幕区域。");
+                // 文档/编辑类控件（例如记事本正文）经常不实现
+                // GetClickablePoint，但边界矩形是有效的，退回边界中心。
+                System.Windows.Rect bounds;
+                try
+                {
+                    bounds = element.Current.BoundingRectangle;
+                }
+                catch (Exception)
+                {
+                    throw new AgentOperationException(
+                        "element_not_clickable",
+                        "元素没有可点击的屏幕区域。");
+                }
+
+                if (bounds.IsEmpty || bounds.Width < 1 || bounds.Height < 1)
+                {
+                    throw new AgentOperationException(
+                        "element_not_clickable",
+                        "元素没有可点击的屏幕区域。");
+                }
+
+                point = new System.Windows.Point(
+                    bounds.Left + bounds.Width / 2,
+                    bounds.Top + bounds.Height / 2);
             }
 
             // GetClickablePoint 可能只是边界中心；若该点被其他窗口覆盖，

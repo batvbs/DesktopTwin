@@ -404,7 +404,8 @@ internal sealed class McpProtocolHandler
             targetWindowId = foregroundWindowId;
         }
 
-        if (includeWindows)
+        JsonObject? windowsPayload = null;
+        if (includeWindows || explicitWindowId is > 0)
         {
             var windows = await ExecuteAgentAsync(
                     pipeName,
@@ -418,7 +419,11 @@ internal sealed class McpProtocolHandler
                 .ConfigureAwait(false);
             if (windows.Ok)
             {
-                payload["windows"] = JsonNode.Parse(windows.Result.GetRawText());
+                windowsPayload = JsonNode.Parse(windows.Result.GetRawText()) as JsonObject;
+                if (includeWindows)
+                {
+                    payload["windows"] = windowsPayload?.DeepClone();
+                }
             }
             else
             {
@@ -474,29 +479,73 @@ internal sealed class McpProtocolHandler
             JsonObject? windowSpace = null;
             if (explicitWindowId is > 0
                 && !HasAnyRegion(arguments)
-                && payload["windows"] is JsonObject windowsPayload
-                && TryGetWindowBounds(
+                && windowsPayload is not null
+                && TryGetWindowClientBounds(
                     windowsPayload,
                     explicitWindowId.Value,
                     out var windowLeft,
                     out var windowTop,
                     out var windowWidth,
-                    out var windowHeight))
+                    out var windowHeight)
+                && windowWidth > 0
+                && windowHeight > 0)
             {
-                // 指定 windowId 且没有显式区域时，截图裁剪到窗口，坐标从窗口左上角起算。
-                screenshotArguments["left"] = windowLeft;
-                screenshotArguments["top"] = windowTop;
-                screenshotArguments["width"] = windowWidth;
-                screenshotArguments["height"] = windowHeight;
-                windowSpace = new JsonObject
+                // 指定 windowId 且没有显式区域时，截图裁剪到窗口客户区，
+                // 图像坐标与 windowId 输入使用的客户区坐标一致。
+                var cropLeft = windowLeft;
+                var cropTop = windowTop;
+                var cropRight = windowLeft + windowWidth;
+                var cropBottom = windowTop + windowHeight;
+                var clipped = false;
+                if (TryGetScreenBounds(
+                    infoNode,
+                    out var screenLeft,
+                    out var screenTop,
+                    out var screenWidth,
+                    out var screenHeight))
                 {
-                    ["windowId"] = explicitWindowId.Value,
-                    ["left"] = windowLeft,
-                    ["top"] = windowTop,
-                    ["width"] = windowWidth,
-                    ["height"] = windowHeight,
-                    ["cropped"] = true
-                };
+                    var clampedLeft = Math.Max(cropLeft, screenLeft);
+                    var clampedTop = Math.Max(cropTop, screenTop);
+                    var clampedRight = Math.Min(cropRight, screenLeft + screenWidth);
+                    var clampedBottom = Math.Min(cropBottom, screenTop + screenHeight);
+                    clipped = clampedLeft != cropLeft
+                              || clampedTop != cropTop
+                              || clampedRight != cropRight
+                              || clampedBottom != cropBottom;
+                    cropLeft = clampedLeft;
+                    cropTop = clampedTop;
+                    cropRight = clampedRight;
+                    cropBottom = clampedBottom;
+                }
+
+                if (cropRight > cropLeft && cropBottom > cropTop)
+                {
+                    var cropWidth = cropRight - cropLeft;
+                    var cropHeight = cropBottom - cropTop;
+                    screenshotArguments["left"] = cropLeft;
+                    screenshotArguments["top"] = cropTop;
+                    screenshotArguments["width"] = cropWidth;
+                    screenshotArguments["height"] = cropHeight;
+                    windowSpace = new JsonObject
+                    {
+                        ["windowId"] = explicitWindowId.Value,
+                        ["left"] = windowLeft,
+                        ["top"] = windowTop,
+                        ["width"] = windowWidth,
+                        ["height"] = windowHeight,
+                        ["imageLeft"] = cropLeft,
+                        ["imageTop"] = cropTop,
+                        ["imageWidth"] = cropWidth,
+                        ["imageHeight"] = cropHeight,
+                        ["client"] = true,
+                        ["clipped"] = clipped
+                    };
+                }
+                else
+                {
+                    warnings.Add(
+                        "window_offscreen: 窗口客户区完全位于分身虚拟屏幕之外，未裁剪截图。");
+                }
             }
 
             var screenshot = await ExecuteAgentAsync(
@@ -1360,7 +1409,7 @@ internal sealed class McpProtocolHandler
         || arguments["width"] is not null
         || arguments["height"] is not null;
 
-    private static bool TryGetWindowBounds(
+    private static bool TryGetWindowClientBounds(
         JsonObject windowsPayload,
         long windowId,
         out int left,
@@ -1381,10 +1430,16 @@ internal sealed class McpProtocolHandler
         foreach (var node in windows)
         {
             if (node is not JsonObject window
-                || ReadInteger(window["windowId"]) != windowId
-                || window["bounds"] is not JsonObject bounds)
+                || ReadInteger(window["windowId"]) != windowId)
             {
                 continue;
+            }
+
+            var bounds = window["clientBounds"] as JsonObject
+                         ?? window["bounds"] as JsonObject;
+            if (bounds is null)
+            {
+                return false;
             }
 
             left = (int)(ReadInteger(bounds["left"]) ?? 0);
@@ -1395,6 +1450,30 @@ internal sealed class McpProtocolHandler
         }
 
         return false;
+    }
+
+    private static bool TryGetScreenBounds(
+        JsonNode? infoNode,
+        out int left,
+        out int top,
+        out int width,
+        out int height)
+    {
+        left = 0;
+        top = 0;
+        width = 0;
+        height = 0;
+        if (infoNode is not JsonObject info
+            || info["virtualScreen"] is not JsonObject screen)
+        {
+            return false;
+        }
+
+        left = (int)(ReadInteger(screen["left"]) ?? 0);
+        top = (int)(ReadInteger(screen["top"]) ?? 0);
+        width = (int)(ReadInteger(screen["width"]) ?? 0);
+        height = (int)(ReadInteger(screen["height"]) ?? 0);
+        return width > 0 && height > 0;
     }
 
     private static JsonObject BuildCompositeResult(
