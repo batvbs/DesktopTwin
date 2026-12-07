@@ -251,7 +251,9 @@ internal sealed class McpHostController : IMcpHostController
             {
                 // 状态必须和这次操作在同一个 UI 回调里取，否则另一请求
                 // 可能已改变静音状态，导致 applied 描述 A、muted 描述 B。
-                var audioResult = await _session.SetAudioMutedAsync(muted).ConfigureAwait(true);
+                var audioResult = await _session
+                    .SetAudioMutedAsync(muted, cancellationToken)
+                    .ConfigureAwait(true);
                 var snapshot = BuildStatus();
                 snapshot["applying"] = audioResult.ReconnectStarted;
                 snapshot["applied"] = audioResult.AppliedImmediately;

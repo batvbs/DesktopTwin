@@ -1602,12 +1602,15 @@ public sealed class ChildSessionService : IDisposable
 
     private readonly SemaphoreSlim _audioMuteGate = new(1, 1);
 
-    public async Task<AudioMuteChangeResult> SetAudioMutedAsync(bool muted)
+    public async Task<AudioMuteChangeResult> SetAudioMutedAsync(
+        bool muted,
+        CancellationToken cancellationToken = default)
     {
-        await _audioMuteGate.WaitAsync().ConfigureAwait(true);
+        await _audioMuteGate.WaitAsync(cancellationToken).ConfigureAwait(true);
         try
         {
-            return await SetAudioMutedCoreAsync(muted).ConfigureAwait(true);
+            cancellationToken.ThrowIfCancellationRequested();
+            return await SetAudioMutedCoreAsync(muted, cancellationToken).ConfigureAwait(true);
         }
         finally
         {
@@ -1615,7 +1618,9 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
-    private async Task<AudioMuteChangeResult> SetAudioMutedCoreAsync(bool muted)
+    private async Task<AudioMuteChangeResult> SetAudioMutedCoreAsync(
+        bool muted,
+        CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
         if (AudioMuted == muted)
@@ -1683,7 +1688,10 @@ public sealed class ChildSessionService : IDisposable
                 using var silent = SilentAudioPlayback.Start();
                 if (silent is not null)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(500)).ConfigureAwait(true);
+                    await Task.Delay(
+                            TimeSpan.FromMilliseconds(500),
+                            cancellationToken)
+                        .ConfigureAwait(true);
                     if (_disposed
                         || SessionStartsSuspended
                         || settingsGenerationBeforeWait != _settingsReconnectGeneration
