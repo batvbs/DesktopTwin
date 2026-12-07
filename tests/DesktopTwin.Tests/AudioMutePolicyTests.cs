@@ -46,21 +46,21 @@ public sealed class AudioMutePolicyTests
     }
 
     [Theory]
-    [InlineData(0, 0, false, false, false)]
-    [InlineData(3, 3, false, false, true)]
-    [InlineData(3, 2, false, false, false)]
-    [InlineData(3, 3, true, false, false)]
-    [InlineData(3, 3, false, true, false)]
-    public void WasapiOnlyReportsSuccessWhenAllOwnedSessionsApplied(
+    [InlineData(3, 3, false, false, (int)AudioSessionMuteOutcome.Applied)]
+    [InlineData(0, 0, false, false, (int)AudioSessionMuteOutcome.NoOwnedSessions)]
+    [InlineData(3, 2, false, false, (int)AudioSessionMuteOutcome.Failed)]
+    [InlineData(3, 3, true, false, (int)AudioSessionMuteOutcome.Failed)]
+    [InlineData(3, 3, false, true, (int)AudioSessionMuteOutcome.Failed)]
+    public void WasapiOutcomeDistinguishesNoSessionFromFailure(
         int processSessions,
         int appliedSessions,
         bool processFailed,
         bool discoveryIncomplete,
-        bool expected)
+        int expected)
     {
         Assert.Equal(
-            expected,
-            AudioSessionMute.DidApplyAllOwnedSessions(
+            (AudioSessionMuteOutcome)expected,
+            AudioSessionMute.DecideOutcome(
                 processSessions,
                 appliedSessions,
                 processFailed,

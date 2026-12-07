@@ -1600,7 +1600,7 @@ public sealed class ChildSessionService : IDisposable
         bool ReconnectStarted,
         bool AppliedImmediately);
 
-    public AudioMuteChangeResult SetAudioMuted(bool muted)
+    public async Task<AudioMuteChangeResult> SetAudioMutedAsync(bool muted)
     {
         ThrowIfDisposed();
         if (AudioMuted == muted)
@@ -1610,6 +1610,20 @@ public sealed class ChildSessionService : IDisposable
 
         _settings.Current.Session.AudioMuted = muted;
         _settings.SaveSoon();
+
+        // 未连接或已断联时只更新下次连接使用的 RDP 设置：
+        // 不创建窗口、不扫描 WASAPI、不重连、不启动会话。
+        var existingWindow = _desktopWindow;
+        var connectedState = existingWindow?.RdpHost.ConnectedState ?? 0;
+        existingWindow?.RdpHost.SetAudioMuted(muted);
+        if (connectedState != 1)
+        {
+            RefreshState(Locale.Format(
+                "Svc.Status.SettingAppliedNextConnect",
+                muted ? Locale.Get("Svc.Status.AudioOff") : Locale.Get("Svc.Status.AudioOn")));
+            return new AudioMuteChangeResult(false, false);
+        }
+
         var window = EnsureDesktopWindow();
         window.RdpHost.SetAudioMuted(muted);
 
@@ -1617,8 +1631,7 @@ public sealed class ChildSessionService : IDisposable
         // 建立时是否真的有音频流：
         // - 连接时已静音（服务器根本不发音频）→ 恢复只能重连；
         // - 连接时音频开启 → 用 WASAPI 静音/恢复本机会话，避免重连；
-        // - 找不到本进程音频会话 → 回退重连。
-        var connectedState = window.RdpHost.ConnectedState;
+        // - 找不到本进程音频会话 → 尝试无声播放刷新会话，再回退重连。
         var audioDisabledForCurrentConnection =
             window.RdpHost.AudioRedirectionDisabledForCurrentConnection;
         AppLog.Info(
@@ -1644,7 +1657,21 @@ public sealed class ChildSessionService : IDisposable
 
         if (action == AudioMuteAction.ApplyThroughSession)
         {
-            if (AudioSessionMute.TrySetMuteForCurrentProcess(muted))
+            var outcome = AudioSessionMute.TrySetMuteForCurrentProcess(muted);
+            if (outcome == AudioSessionMuteOutcome.NoOwnedSessions && muted)
+            {
+                // 本进程开机后还没发过声音时 WASAPI 里没有会话。播放一段
+                // 全零 WAV 让会话出现，再重试一次静音；仍然无效才重连。
+                AppLog.Info("WASAPI 没有本进程音频会话，尝试无声播放刷新会话。");
+                using var silent = SilentAudioPlayback.Start();
+                if (silent is not null)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500)).ConfigureAwait(true);
+                    outcome = AudioSessionMute.TrySetMuteForCurrentProcess(muted);
+                }
+            }
+
+            if (outcome == AudioSessionMuteOutcome.Applied)
             {
                 RefreshState(muted
                     ? Locale.Get("Svc.Status.AudioOff")
@@ -1652,7 +1679,20 @@ public sealed class ChildSessionService : IDisposable
                 return new AudioMuteChangeResult(false, true);
             }
 
-            AppLog.Info("WASAPI 未找到可静音的进程音频会话，回退到重连。");
+            if (outcome == AudioSessionMuteOutcome.NoOwnedSessions && !muted)
+            {
+                // 没有会话可以恢复；音频重定向本来就是开启的，
+                // 只保存设置，不为此重连。
+                AppLog.Info("WASAPI 没有本进程音频会话，恢复设置保存到下次连接。");
+                RefreshState(Locale.Format(
+                    "Svc.Status.SettingAppliedNextConnect",
+                    Locale.Get("Svc.Status.AudioOn")));
+                return new AudioMuteChangeResult(false, false);
+            }
+
+            AppLog.Info(outcome == AudioSessionMuteOutcome.NoOwnedSessions
+                ? "无声刷新后仍没有本进程音频会话，回退到重连。"
+                : "WASAPI 应用静音失败，回退到重连。");
         }
         else if (connectedState == 1)
         {

@@ -9,6 +9,18 @@ namespace DesktopTwin.Interop;
 /// 通过 WASAPI 静音/恢复当前进程（DesktopTwin）的音频会话。
 /// 用于已连接状态下切换静音时避免重连。
 /// </summary>
+internal enum AudioSessionMuteOutcome
+{
+    /// <summary>本进程的音频会话已全部达到目标状态。</summary>
+    Applied,
+
+    /// <summary>当前没有本进程的音频会话，暂时没有可静音/恢复的对象。</summary>
+    NoOwnedSessions,
+
+    /// <summary>找到了本进程会话但应用失败，或端点/归属无法确认。</summary>
+    Failed
+}
+
 internal static class AudioSessionMute
 {
     private const int Render = 0;
@@ -17,7 +29,7 @@ internal static class AudioSessionMute
     private const int DeviceStateActive = 1;
     private const int ClsCtxAll = 23;
 
-    internal static bool TrySetMuteForCurrentProcess(bool muted)
+    internal static AudioSessionMuteOutcome TrySetMuteForCurrentProcess(bool muted)
     {
         var processId = (uint)Environment.ProcessId;
         var seenSessions = 0;
@@ -142,7 +154,7 @@ internal static class AudioSessionMute
                                           or UnauthorizedAccessException)
         {
             AppLog.Warn("WASAPI 静音音频会话失败。", error);
-            return false;
+            return AudioSessionMuteOutcome.Failed;
         }
         finally
         {
@@ -160,27 +172,32 @@ internal static class AudioSessionMute
             + $"默认端点发现失败={defaultDiscoveryFailed}，"
             + $"进程会话失败={processFailed}，"
             + $"会话进程 [{string.Join(", ", sessionProcessIds)}]。");
-        return DidApplyAllOwnedSessions(
+        return DecideOutcome(
             processSessions,
             appliedSessions,
             processFailed,
             unresolvedSessions || auxiliaryScanIncomplete || defaultDiscoveryFailed);
     }
 
-    /// <summary>
-    /// 只有当前进程的会话全部达到目标状态、且没有归属未知或端点检查
-    /// 失败时才算成功。某个端点无法检查时，不能排除那里仍有本进程会话。
-    /// </summary>
-    internal static bool DidApplyAllOwnedSessions(
+    internal static AudioSessionMuteOutcome DecideOutcome(
         int processSessions,
         int appliedSessions,
         bool processFailed,
         bool discoveryIncomplete)
     {
-        return !processFailed
-               && !discoveryIncomplete
-               && processSessions > 0
-               && appliedSessions == processSessions;
+        if (processFailed || discoveryIncomplete)
+        {
+            return AudioSessionMuteOutcome.Failed;
+        }
+
+        if (processSessions == 0)
+        {
+            return AudioSessionMuteOutcome.NoOwnedSessions;
+        }
+
+        return appliedSessions == processSessions
+            ? AudioSessionMuteOutcome.Applied
+            : AudioSessionMuteOutcome.Failed;
     }
 
     private static MuteResult MuteDevice(IMMDevice device, uint processId, bool muted)

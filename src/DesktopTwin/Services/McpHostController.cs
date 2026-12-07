@@ -247,11 +247,11 @@ internal sealed class McpHostController : IMcpHostController
         }
 
         var status = await OnUiAsync(
-            () =>
+            async () =>
             {
                 // 状态必须和这次操作在同一个 UI 回调里取，否则另一请求
                 // 可能已改变静音状态，导致 applied 描述 A、muted 描述 B。
-                var audioResult = _session.SetAudioMuted(muted);
+                var audioResult = await _session.SetAudioMutedAsync(muted).ConfigureAwait(true);
                 var snapshot = BuildStatus();
                 snapshot["applying"] = audioResult.ReconnectStarted;
                 snapshot["applied"] = audioResult.AppliedImmediately;
@@ -756,6 +756,22 @@ internal sealed class McpHostController : IMcpHostController
         }
 
         return await _dispatcher
+            .InvokeAsync(action, DispatcherPriority.Normal, cancellationToken)
+            .Task
+            .ConfigureAwait(false);
+    }
+
+    private async Task<T> OnUiAsync<T>(
+        Func<Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        if (_dispatcher is null || _dispatcher.CheckAccess())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await action().ConfigureAwait(false);
+        }
+
+        return await await _dispatcher
             .InvokeAsync(action, DispatcherPriority.Normal, cancellationToken)
             .Task
             .ConfigureAwait(false);

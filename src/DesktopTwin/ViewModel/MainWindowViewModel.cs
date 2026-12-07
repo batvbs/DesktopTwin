@@ -2669,12 +2669,20 @@ public partial class MainWindowViewModel : ObservableObject
             IsRelativeMouseModeEnabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
     }
 
+    private bool _audioMuteInProgress;
+
     [RelayCommand(CanExecute = nameof(CanToggleAudioMuted))]
-    private void ToggleAudioMuted()
+    private async Task ToggleAudioMutedAsync()
     {
+        if (_audioMuteInProgress)
+        {
+            return;
+        }
+
+        _audioMuteInProgress = true;
         try
         {
-            var audioResult = _childSessionService.SetAudioMuted(!IsAudioMuted);
+            var audioResult = await _childSessionService.SetAudioMutedAsync(!IsAudioMuted);
             IsAudioMuted = _childSessionService.AudioMuted;
             IsAudioReconnectPending = audioResult.ReconnectStarted;
             UpdateConnectionStatus();
@@ -2707,11 +2715,15 @@ public partial class MainWindowViewModel : ObservableObject
                 TimeSpan.FromSeconds(8));
             UpdateConnectionStatus();
         }
+        finally
+        {
+            _audioMuteInProgress = false;
+        }
     }
 
     private bool CanToggleAudioMuted()
     {
-        return !IsAudioReconnectPending;
+        return !IsAudioReconnectPending && !_audioMuteInProgress;
     }
 
     [RelayCommand(CanExecute = nameof(CanUseSessionNavigation))]
