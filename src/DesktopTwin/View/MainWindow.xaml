@@ -9,6 +9,7 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:loc="clr-namespace:DesktopTwin.Localization"
                  xmlns:viewModel="clr-namespace:DesktopTwin.ViewModel"
+                 xmlns:view="clr-namespace:DesktopTwin.View"
                  xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
                  Title="{loc:Loc Main.Title}"
                  Icon="pack://application:,,,/Assets/DesktopTwin.ico"
@@ -50,11 +51,24 @@
                     <b:Interaction.Behaviors>
                         <behaviors:WindowDragBehavior />
                     </b:Interaction.Behaviors>
-                    <Ellipse Width="9"
-                             Height="9"
-                             Margin="0,0,8,0"
-                             Fill="{Binding ConnectionStatusBrush}"
-                             ToolTip="{Binding ConnectionStatusToolTip}" />
+                    <Grid Width="20"
+                          Height="20"
+                          Margin="0,0,6,0"
+                          VerticalAlignment="Center"
+                          ToolTip="{Binding ConnectionStatusToolTip}">
+                        <Ellipse Width="9"
+                                 Height="9"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"
+                                 Fill="{Binding ConnectionStatusBrush}"
+                                 Visibility="{Binding McpEnabled, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                        <ui:SymbolIcon FontSize="16"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding ConnectionStatusBrush}"
+                                       Symbol="Bot24"
+                                       Visibility="{Binding McpEnabled, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    </Grid>
                     <TextBlock MaxWidth="160"
                                VerticalAlignment="Center"
                                Text="{loc:Loc Main.Title}"
@@ -69,47 +83,50 @@
                         <behaviors:ResponsiveTitleBarBehavior />
                     </b:Interaction.Behaviors>
 
-                    <ui:Button x:Name="StartButton"
+                    <ui:Button x:Name="StartHideButton"
                                Width="80"
                                Height="32"
                                Background="Transparent"
                                BorderBrush="Transparent"
                                behaviors:ResponsiveTitleBarBehavior.CollapseOrder="1"
-                               Command="{Binding StartCommand}"
-                               Content="{loc:Loc Main.Start}"
+                               Command="{Binding StartOrHideCommand}"
+                               Content="{Binding StartOrHideButtonText}"
                                CornerRadius="0"
-                               Icon="{ui:SymbolIcon Play24}"
-                               ToolTip="{loc:Loc Main.Start.ToolTip}" />
-                    <ui:Button x:Name="HideButton"
-                               Width="80"
+                               ToolTip="{Binding StartOrHideButtonToolTip}">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon>
+                                <ui:SymbolIcon.Style>
+                                    <Style TargetType="{x:Type ui:SymbolIcon}">
+                                        <Setter Property="Symbol" Value="Play24" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsLoginComplete}" Value="True">
+                                                <Setter Property="Symbol" Value="EyeOff24" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ui:SymbolIcon.Style>
+                            </ui:SymbolIcon>
+                        </ui:Button.Icon>
+                    </ui:Button>
+                    <ui:Button x:Name="SwitchWindowButton"
+                               Width="92"
                                Height="32"
                                Background="Transparent"
                                BorderBrush="Transparent"
                                behaviors:ResponsiveTitleBarBehavior.CollapseOrder="2"
-                               Command="{Binding HideCommand}"
-                               Content="{loc:Loc Main.Hide}"
-                               CornerRadius="0"
-                               Icon="{ui:SymbolIcon EyeOff24}"
-                               ToolTip="{loc:Loc Main.Hide.ToolTip}" />
-                    <ui:Button x:Name="SwitchWindowButton"
-                               Width="110"
-                               Height="32"
-                               Background="Transparent"
-                               BorderBrush="Transparent"
-                               behaviors:ResponsiveTitleBarBehavior.CollapseOrder="3"
                                Command="{Binding SwitchWindowCommand}"
                                Content="{loc:Loc Main.SwitchWindow}"
                                CornerRadius="0"
                                Icon="{ui:SymbolIcon ArrowSwap24}"
                                ToolTip="{loc:Loc Main.SwitchWindow.ToolTip}" />
                     <ui:Button x:Name="WatchModeButton"
-                               Width="110"
+                               Width="92"
                                Height="32"
                                Background="Transparent"
                                BorderBrush="Transparent"
-                               behaviors:ResponsiveTitleBarBehavior.CollapseOrder="4"
+                               behaviors:ResponsiveTitleBarBehavior.CollapseOrder="3"
                                Command="{Binding ToggleWatchModeCommand}"
-                               Content="{Binding WatchModeButtonText}"
+                               Content="{Binding WatchModeButtonShortText}"
                                CornerRadius="0"
                                ToolTip="{Binding WatchModeButtonToolTip}">
                         <ui:Button.Icon>
@@ -138,34 +155,58 @@
                                        Background="Transparent"
                                        BorderBrush="Transparent"
                                        CornerRadius="0"
-                                       Visibility="{Binding ElementName=StartButton, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
+                                       Visibility="{Binding ElementName=StartHideButton, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                         <ui:DropDownButton.Icon>
                             <ui:SymbolIcon FontSize="16" Symbol="MoreHorizontal24" />
                         </ui:DropDownButton.Icon>
                         <ui:DropDownButton.Flyout>
                             <ContextMenu>
-                                <ui:MenuItem Command="{Binding StartCommand}"
-                                             Header="{loc:Loc Menu.Start}"
-                                             Icon="{ui:SymbolIcon Play24}"
-                                             Visibility="{Binding Source={x:Reference StartButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
-                                <ui:MenuItem Command="{Binding HideCommand}"
-                                             Header="{loc:Loc Menu.Hide}"
-                                             Icon="{ui:SymbolIcon EyeOff24}"
-                                             Visibility="{Binding Source={x:Reference HideButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                                <ui:MenuItem Command="{Binding StartOrHideCommand}"
+                                             Header="{Binding StartOrHideButtonText}"
+                                             Visibility="{Binding Source={x:Reference StartHideButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
+                                    <ui:MenuItem.Icon>
+                                        <ui:SymbolIcon>
+                                            <ui:SymbolIcon.Style>
+                                                <Style TargetType="{x:Type ui:SymbolIcon}">
+                                                    <Setter Property="Symbol" Value="Play24" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsLoginComplete}" Value="True">
+                                                            <Setter Property="Symbol" Value="EyeOff24" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ui:SymbolIcon.Style>
+                                        </ui:SymbolIcon>
+                                    </ui:MenuItem.Icon>
+                                </ui:MenuItem>
                                 <ui:MenuItem Command="{Binding SwitchWindowCommand}"
                                              Header="{loc:Loc Menu.SwitchWindow}"
                                              Icon="{ui:SymbolIcon ArrowSwap24}"
                                              Visibility="{Binding Source={x:Reference SwitchWindowButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
                                 <ui:MenuItem Command="{Binding ToggleWatchModeCommand}"
-                                             Header="{Binding WatchModeButtonText}"
-                                             Icon="{ui:SymbolIcon Eye24}"
+                                             Header="{Binding WatchModeButtonShortText}"
                                              ToolTip="{Binding WatchModeButtonToolTip}"
-                                             Visibility="{Binding Source={x:Reference WatchModeButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                                             Visibility="{Binding Source={x:Reference WatchModeButton}, Path=IsVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
+                                    <ui:MenuItem.Icon>
+                                        <ui:SymbolIcon>
+                                            <ui:SymbolIcon.Style>
+                                                <Style TargetType="{x:Type ui:SymbolIcon}">
+                                                    <Setter Property="Symbol" Value="Cursor24" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsWatchModeEnabled}" Value="True">
+                                                            <Setter Property="Symbol" Value="Eye24" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ui:SymbolIcon.Style>
+                                        </ui:SymbolIcon>
+                                    </ui:MenuItem.Icon>
+                                </ui:MenuItem>
                             </ContextMenu>
                         </ui:DropDownButton.Flyout>
                     </ui:DropDownButton>
 
-                    <ui:DropDownButton Width="120"
+                    <ui:DropDownButton Width="108"
                                        Height="32"
                                        Background="Transparent"
                                        BorderBrush="Transparent"
@@ -191,6 +232,17 @@
                                              ToolTip="{Binding WindowSizeModeMenuToolTip}" />
                                 <Separator />
                                 <ui:MenuItem Header="{loc:Loc Menu.Resolution}">
+                                    <ui:MenuItem Command="{Binding UseAutomaticResolutionCommand}"
+                                                 Header="{loc:Loc Menu.Resolution.Automatic}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsAutomaticWindowResolution, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.Resolution.Automatic.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding UseAutomaticFullscreenResolutionCommand}"
+                                                 Header="{loc:Loc Menu.Resolution.AutomaticFullscreen}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsAutomaticFullscreenResolution, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.Resolution.AutomaticFullscreen.ToolTip}" />
+                                    <Separator />
                                     <ui:MenuItem Command="{Binding SelectResolutionCommand}"
                                                  CommandParameter="1920x1080"
                                                  Header="1920 × 1080"
@@ -227,8 +279,20 @@
                                                  Header="{loc:Loc Menu.KeepAspectRatio}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding KeepAspectRatio, Mode=OneWay}" />
+                                    <Separator />
+                                    <ui:MenuItem Command="{Binding ToggleLocalGraphicsAccelerationCommand}"
+                                                 Header="{loc:Loc Menu.LocalGraphicsAcceleration}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsLocalGraphicsAccelerationEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.LocalGraphicsAcceleration.ToolTip}" />
                                 </ui:MenuItem>
                                 <ui:MenuItem Header="{loc:Loc Menu.Shortcuts}">
+                                    <ui:MenuItem Command="{Binding ToggleRelativeMouseModeCommand}"
+                                                 Header="{loc:Loc Menu.RelativeMouseMode}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsRelativeMouseModeEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.RelativeMouseMode.ToolTip}" />
+                                    <Separator />
                                     <ui:MenuItem Command="{Binding ToggleSendSystemShortcutsToRemoteCommand}"
                                                  Header="{loc:Loc Menu.SendSystemShortcuts}"
                                                  IsCheckable="True"
@@ -272,6 +336,12 @@
                                                  IsCheckable="True"
                                                  IsChecked="{Binding AutoLoginEnabled, Mode=OneWay}"
                                                  ToolTip="{loc:Loc Menu.AutoLogin.Enable.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding ToggleAutoFillCredentialDialogCommand}"
+                                                 Header="{loc:Loc Menu.AutoLogin.AutoFillDialog}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding AutoFillCredentialDialogEnabled, Mode=OneWay}"
+                                                 Visibility="{Binding CanShowAutoFillCredentialDialog, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                 ToolTip="{loc:Loc Menu.AutoLogin.AutoFillDialog.ToolTip}" />
                                     <ui:MenuItem Command="{Binding SetAutoLoginPasswordCommand}"
                                                  Header="{loc:Loc Menu.AutoLogin.SetPassword}" />
                                     <ui:MenuItem Command="{Binding ClearAutoLoginPasswordCommand}"
@@ -288,6 +358,10 @@
                                                  IsCheckable="True"
                                                  IsChecked="{Binding McpEnabled, Mode=OneWay}"
                                                  ToolTip="{loc:Loc Menu.Mcp.Enable.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding ToggleMcpElevatedCommand}"
+                                                 Header="{loc:Loc Menu.Mcp.AllowElevated}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding AllowMcpElevated, Mode=OneWay}" />
                                     <ui:MenuItem Header="{Binding McpStatusText}"
                                                  IsEnabled="False" />
                                     <Separator />
@@ -315,6 +389,11 @@
                                     <ui:MenuItem Command="{Binding DisableChildSessionsCommand}"
                                                  Header="{loc:Loc Menu.Diagnostics.DisableChildSessions}"
                                                  Icon="{ui:SymbolIcon ArrowReset24}" />
+                                     <ui:MenuItem Command="{Binding ExitAndResetDataCommand}"
+                                                  Header="{loc:Loc Menu.Diagnostics.ExitAndResetData}" />
+                                     <Separator />
+                                     <ui:MenuItem Command="{Binding ExitPreserveSessionCommand}"
+                                                  Header="{loc:Loc Menu.Diagnostics.ExitPreserveSession}" />
                                 </ui:MenuItem>
                             </ContextMenu>
                         </ui:DropDownButton.Flyout>
@@ -347,21 +426,23 @@
                                Background="Transparent"
                                BorderBrush="Transparent"
                                Command="{Binding ToggleTopmostCommand}"
-                               behaviors:ResponsiveTitleBarBehavior.MutuallyExclusiveGroup="Topmost"
                                CornerRadius="0"
-                               Icon="{ui:SymbolIcon PinOff24}"
-                               ToolTip="{Binding TopmostButtonToolTip}"
-                               Visibility="{Binding IsTopmost, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
-                    <ui:Button Width="40"
-                               Height="32"
-                               Background="Transparent"
-                               BorderBrush="Transparent"
-                               Command="{Binding ToggleTopmostCommand}"
-                               behaviors:ResponsiveTitleBarBehavior.MutuallyExclusiveGroup="Topmost"
-                               CornerRadius="0"
-                               Icon="{ui:SymbolIcon Pin24}"
-                               ToolTip="{Binding TopmostButtonToolTip}"
-                               Visibility="{Binding IsTopmost, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                               ToolTip="{Binding TopmostButtonToolTip}">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon>
+                                <ui:SymbolIcon.Style>
+                                    <Style TargetType="{x:Type ui:SymbolIcon}">
+                                        <Setter Property="Symbol" Value="PinOff24" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsTopmost}" Value="True">
+                                                <Setter Property="Symbol" Value="Pin24" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ui:SymbolIcon.Style>
+                            </ui:SymbolIcon>
+                        </ui:Button.Icon>
+                    </ui:Button>
                 </StackPanel>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
@@ -396,10 +477,11 @@
         </Popup>
 
         <!-- ===== 内容区：RDP 画面与连接引导 ===== -->
-        <Grid Grid.Row="1"
+        <Grid x:Name="DesktopArea"
+              Grid.Row="1"
               Background="Black">
             <b:Interaction.Behaviors>
-                <behaviors:WindowResizeBehavior AspectRatio="1.7777777777777777"
+                <behaviors:WindowResizeBehavior AspectRatio="{Binding DesktopAspectRatio}"
                                                PauseSaving="{Binding IsFullscreen, ElementName=RootWindow}"
                                                IsSmallWindowMode="{Binding IsSmallWindowMode}"
                                                NormalWindowPosition="{Binding NormalWindowPosition, Mode=TwoWay}"
@@ -408,16 +490,12 @@
                                                TargetWidth="{Binding WindowResizeTargetWidth}" />
             </b:Interaction.Behaviors>
 
-            <wfi:WindowsFormsHost x:Name="RdpFormsHost"
-                                  HorizontalAlignment="Stretch"
-                                  VerticalAlignment="Stretch"
+            <view:DesktopViewport x:Name="RdpViewport"
+                                  AspectRatio="{Binding DesktopAspectRatio}"
+                                  KeepAspectRatio="{Binding EffectiveKeepAspectRatio}"
                                   Visibility="{Binding IsConnectionPromptVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
-                <b:Interaction.Behaviors>
-                    <behaviors:WindowAspectRatioBehavior AspectRatio="{Binding DesktopAspectRatio}"
-                                                        IsEnabled="{Binding KeepAspectRatio}" />
-                </b:Interaction.Behaviors>
-                <wfi:WindowsFormsHost.Style>
-                    <Style TargetType="{x:Type wfi:WindowsFormsHost}">
+                <view:DesktopViewport.Style>
+                    <Style TargetType="{x:Type view:DesktopViewport}">
                         <!-- 为父窗口保留命中测试区域，避免 RDP 的子 HWND 截获窗口边缘的鼠标消息 -->
                         <Setter Property="Margin" Value="3,0,3,3" />
                         <Style.Triggers>
@@ -427,8 +505,12 @@
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </wfi:WindowsFormsHost.Style>
-            </wfi:WindowsFormsHost>
+                </view:DesktopViewport.Style>
+                <wfi:WindowsFormsHost x:Name="RdpFormsHost"
+                                      Background="Black"
+                                      HorizontalAlignment="Stretch"
+                                      VerticalAlignment="Stretch" />
+            </view:DesktopViewport>
 
             <Grid Margin="24"
                   Visibility="{Binding IsConnectionPromptVisible, Converter={StaticResource BooleanToVisibilityConverter}}">

@@ -921,6 +921,37 @@ public sealed class McpLoopbackServerTests
         Assert.Equal("DesktopTwin", body!["result"]!["serverInfo"]!["name"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task HttpFullFlowListsToolsAndCallsSessionStatus()
+    {
+        var host = new LoopbackRecordingHost();
+        using var server = new McpLoopbackServer(
+            McpSecretStore.CreateBase64Url(32),
+            0,
+            () => "DesktopTwin.AgentControl.test",
+            new StubBridge(),
+            hostController: host);
+        server.Start();
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+
+        var initialize = await PostJsonAsync(client, server,
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        Assert.Equal("DesktopTwin",
+            initialize["result"]!["serverInfo"]!["name"]!.GetValue<string>());
+
+        var list = await PostJsonAsync(client, server,
+            """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+        Assert.Contains(list["result"]!["tools"]!.AsArray(),
+            node => node!["name"]!.GetValue<string>() == "desktop_session_status");
+
+        var call = await PostJsonAsync(client, server,
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_session_status","arguments":{}}}""");
+        Assert.Equal("desktop_session_status", host.LastToolName);
+        Assert.False(call["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("connected",
+            call["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("application/json", HttpStatusCode.OK)]
     [InlineData("application/json; charset=utf-8", HttpStatusCode.OK)]
@@ -1469,6 +1500,36 @@ public sealed class McpLoopbackServerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
         return await reader.ReadLineAsync(timeout.Token) ?? string.Empty;
+    }
+
+    private static async Task<JsonNode> PostJsonAsync(
+        HttpClient client,
+        McpLoopbackServer server,
+        string json)
+    {
+        using var response = await client.PostAsync(server.Endpoint, JsonContent(json));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+    }
+
+    private sealed class LoopbackRecordingHost : IMcpHostController
+    {
+        internal string? LastToolName { get; private set; }
+
+        public bool Handles(string toolName) =>
+            toolName == "desktop_session_status";
+
+        public Task<McpHostResult> ExecuteAsync(
+            string toolName,
+            JsonObject arguments,
+            CancellationToken cancellationToken)
+        {
+            LastToolName = toolName;
+            return Task.FromResult(McpHostResult.Success(new JsonObject
+            {
+                ["connected"] = false
+            }));
+        }
     }
 
     private static McpLoopbackServer CreateServer(IMcpAgentBridge? bridge = null)

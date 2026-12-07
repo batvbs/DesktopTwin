@@ -1138,6 +1138,20 @@ public sealed class StartupSnoozeService
     /// 所有会修改启动项或恢复日志的路径都必须经过这里。隔离与恢复共用同一把
     /// 跨进程互斥体，独立恢复助手才不会和主进程的同时写操作交错。
     /// </summary>
+    /// <summary>
+    /// 保留分身退出时使用：不检查子会话是否存在，直接按日志恢复启动项。
+    /// 调用方必须已经明确提示用户“启动项可能进入仍在运行的分身”。
+    /// </summary>
+    internal StartupSnoozeResult RestoreKeepingChildSession()
+    {
+        lock (_gate)
+        {
+            return WithRestoreMutexAndScheduledTaskComClient(
+                RestoreCore,
+                message => StartupSnoozeResult.Fail(message));
+        }
+    }
+
     private static StartupSnoozeResult WithRestoreMutex(Func<StartupSnoozeResult> action) =>
         WithRestoreMutex(action, message => StartupSnoozeResult.Fail(message));
 

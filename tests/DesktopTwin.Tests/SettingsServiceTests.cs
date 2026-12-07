@@ -30,6 +30,7 @@ public sealed class SettingsServiceTests : IDisposable
         // 显示比例默认 1:1（文字最清晰的一档）；自适应缩放需要用户主动选
         Assert.False(settings.Session.SmartSizing);
         Assert.True(settings.Session.KeepAspectRatio);
+        Assert.False(settings.Session.LocalGraphicsAcceleration);
         Assert.Empty(settings.Launch.Targets);
 
         // 首次运行提示默认未确认
@@ -39,6 +40,8 @@ public sealed class SettingsServiceTests : IDisposable
         // RDP 记住的上一次凭据、失败退回手动输入，本身不保存密码，无需用户先做选择）
         Assert.False(settings.Automation.UuViewSwitchEnabled);
         Assert.True(settings.Automation.AutoLoginEnabled);
+        // 自动填系统凭据框是兜底能力，默认关闭，避免未明确要求时操作系统弹窗
+        Assert.False(settings.Automation.AutoFillCredentialDialogEnabled);
         Assert.Equal("Ctrl+Alt+U", settings.Automation.UuViewSwitchHotkey);
 
         // MCP 默认关闭；令牌由首次启用时生成，不在默认设置里写死。
@@ -53,6 +56,34 @@ public sealed class SettingsServiceTests : IDisposable
         // 开机自启动项隔离默认不启用：允许启动项照常在分身里运行，避免升级后行为悄然变化
         Assert.True(settings.Session.StartupAppsEnabled);
         Assert.False(settings.Session.Topmost);
+    }
+
+    [Fact]
+    public void 旧设置自动分辨率默认跟随窗口()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            "{\"SettingsVersion\":" + AppSettings.CurrentVersion
+            + ",\"Session\":{\"AutomaticDesktopSize\":true}}");
+
+        using var service = new SettingsService(_directory);
+
+        Assert.True(service.Current.Session.AutomaticDesktopSize);
+        Assert.Equal(
+            AutomaticDesktopSizeTarget.Window,
+            service.Current.Session.AutomaticDesktopTarget);
+    }
+
+    [Fact]
+    public void 旧设置缺少硬件加速字段时默认关闭()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            "{\"SettingsVersion\":" + AppSettings.CurrentVersion + ",\"Session\":{\"DesktopWidth\":1920}}");
+
+        using var service = new SettingsService(_directory);
+
+        Assert.False(service.Current.Session.LocalGraphicsAcceleration);
     }
 
     [Fact]

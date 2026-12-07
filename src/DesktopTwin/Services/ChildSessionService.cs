@@ -128,6 +128,8 @@ public sealed class ChildSessionService : IDisposable
     /// 最近一次连接失败像是「凭据被拒」。成功登录或开始新一轮尝试时清掉。
     /// </summary>
     private bool _credentialFailureSuspected;
+    private volatile bool _loginInProgress;
+    private volatile bool _loginComplete;
 
     /// <summary>
     /// 本轮尝试是否不自动填凭据弹窗。
@@ -146,11 +148,18 @@ public sealed class ChildSessionService : IDisposable
     /// 待应用的设置要留给下一次成功登录去收尾。
     /// </summary>
     private int _settingsReconnectGeneration;
+    private int _intentionalDisconnectGeneration = -1;
+    private int _sessionStartsSuspended;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
+    private DrawingSize? _resolutionConfirmationPendingFor;
+    private DrawingSize? _inFlightFixedSizeTarget;
+    private int _inFlightFixedSizeGeneration;
+    private int _fixedDesktopSizeGeneration;
     private bool _watchModeVerified;
     private bool _statusTickInProgress;
     private bool _disposed;
+    private bool _preserveSessionOnExit;
     private string? _lastOperationMessage;
 
     private readonly StartupSnoozeService _startupSnooze;
@@ -214,7 +223,7 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>
     /// 音频静音切换后的自动重连已完成。
     /// </summary>
-    public event EventHandler? AudioReconnectCompleted;
+    public event EventHandler<bool>? AudioReconnectCompleted;
 
     /// <summary>
     /// 因为目标程序要求管理员权限，自动启动被跳过，需要用户手动确认。
@@ -342,6 +351,57 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     public bool WatchModeEnabled => _settings.Current.Session.WatchMode;
 
+    /// <summary>游戏鼠标/相对输入是否启用。</summary>
+    public bool RelativeMouseModeEnabled => _settings.Current.Session.RelativeMouseMode;
+
+    /// <summary>本机画面加速是否启用；切换需重连 RDP。</summary>
+    public bool LocalGraphicsAccelerationEnabled => _settings.Current.Session.LocalGraphicsAcceleration;
+
+    /// <summary>切换本机画面加速。返回是否已发起重连。</summary>
+    public bool SetLocalGraphicsAcceleration(bool enabled)
+    {
+        ThrowIfDisposed();
+        if (LocalGraphicsAccelerationEnabled == enabled)
+        {
+            return false;
+        }
+
+        _settings.Current.Session.LocalGraphicsAcceleration = enabled;
+        _settings.SaveSoon();
+        var window = EnsureDesktopWindow();
+        window.RdpHost.SetLocalGraphicsEnabled(enabled);
+        if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
+        {
+            RefreshState(Locale.Get(enabled
+                ? "Svc.Status.LocalGraphicsNextConnect"
+                : "Svc.Status.LocalGraphicsOffNextConnect"));
+            return false;
+        }
+
+        return ReconnectForRdpSettingChange(
+            window,
+            RdpSettingChange.LocalGraphics,
+            Locale.Get(enabled
+                ? "Svc.Status.LocalGraphicsOn"
+                : "Svc.Status.LocalGraphicsOff"));
+    }
+
+    /// <summary>切换游戏鼠标；控制器会立即响应，不需要重连。</summary>
+    public void SetRelativeMouseMode(bool enabled)
+    {
+        ThrowIfDisposed();
+        if (RelativeMouseModeEnabled == enabled)
+        {
+            return;
+        }
+
+        _settings.Current.Session.RelativeMouseMode = enabled;
+        _settings.SaveSoon();
+        RefreshState(enabled
+            ? Locale.Get("Svc.Status.RelativeMouseOn")
+            : Locale.Get("Svc.Status.RelativeMouseOff"));
+    }
+
     /// <summary>
     /// 观看模式是否已经对当前连接实际生效。设置里的布尔值不等于已验证的
     /// 输入阻断状态，状态查询应使用这个值。
@@ -440,9 +500,99 @@ public sealed class ChildSessionService : IDisposable
     /// <summary>
     /// 分身桌面的逻辑分辨率。
     /// </summary>
-    public DrawingSize DesktopSize => new(
-        _settings.Current.Session.DesktopWidth,
-        _settings.Current.Session.DesktopHeight);
+    public DrawingSize DesktopSize => _settings.Current.Session.AutomaticDesktopSize
+        ? GetAutomaticDesktopSize()
+        : new DrawingSize(
+            _settings.Current.Session.DesktopWidth,
+            _settings.Current.Session.DesktopHeight);
+
+    private DrawingSize GetAutomaticDesktopSize()
+    {
+        var session = _settings.Current.Session;
+        if (!session.UsesMainDesktopAutomaticSize)
+        {
+            return _desktopWindow?.AvailableDesktopSize
+                ?? new DrawingSize(session.DesktopWidth, session.DesktopHeight);
+        }
+
+        if (_desktopWindow?.MainDesktopSize is { Width: > 0, Height: > 0 } main
+            && SessionSettings.IsValidDesktopSize(main.Width, main.Height))
+        {
+            return main;
+        }
+
+        // 取不到当前显示器分辨率时退回上次的分辨率；仍然无效就用默认值。
+        if (SessionSettings.IsValidDesktopSize(session.DesktopWidth, session.DesktopHeight))
+        {
+            return new DrawingSize(session.DesktopWidth, session.DesktopHeight);
+        }
+
+        return new DrawingSize(1920, 1080);
+    }
+
+    /// <summary>RDP 实际确认的远端桌面尺寸；自动分辨率下作为截图/坐标换算的依据。</summary>
+    public DrawingSize RenderedDesktopSize =>
+        _desktopWindow?.RdpHost.ReportedDesktopSize ?? DesktopSize;
+
+    /// <summary>是否启用自动分辨率。</summary>
+    public bool AutomaticDesktopSizeEnabled => _settings.Current.Session.AutomaticDesktopSize;
+
+    /// <summary>切换到自动分辨率：远端桌面跟随窗口视口，不再使用固定分辨率。</summary>
+    public void UseAutomaticDesktopSize()
+    {
+        ThrowIfDisposed();
+        _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
+        _settings.Current.Session.AutomaticDesktopSize = true;
+        _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.Window;
+        _settings.SaveSoon();
+        _desktopWindow?.RdpHost.UpdatePendingReconnectDesktopSize(DesktopSize);
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+        _desktopWindow?.RequestAutomaticDesktopSize();
+        RefreshState(Locale.Get("Svc.Status.AutomaticResolution"));
+    }
+
+    /// <summary>
+    /// 切换到自动（全屏）：远端桌面跟随当前主桌面/显示器分辨率。
+    /// 取不到显示器分辨率时使用上次分辨率，仍无效则 1920×1080。
+    /// </summary>
+    public void UseAutomaticFullscreenDesktopSize()
+    {
+        ThrowIfDisposed();
+        _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
+        _settings.Current.Session.AutomaticDesktopSize = true;
+        _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.MainDesktop;
+        _settings.SaveSoon();
+        _desktopWindow?.RdpHost.UpdatePendingReconnectDesktopSize(DesktopSize);
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
+        _desktopWindow?.RequestAutomaticDesktopSize();
+        RefreshState(Locale.Get("Svc.Status.AutomaticFullscreenResolution"));
+    }
+
+    /// <summary>
+    /// 自动分辨率兜底：按当前窗口视口/显示器分辨率重连 RDP，
+    /// 强制远端接受新的桌面尺寸。
+    /// </summary>
+    public bool ReconnectForAutomaticResolution()
+    {
+        ThrowIfDisposed();
+        if (!_settings.Current.Session.AutomaticDesktopSize)
+        {
+            return false;
+        }
+
+        var window = EnsureDesktopWindow();
+        if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
+        {
+            return false;
+        }
+
+        return ReconnectForRdpSettingChange(
+            window,
+            RdpSettingChange.Resolution,
+            Locale.Get("Svc.Status.AutomaticResolutionReconnecting"));
+    }
 
     /// <summary>
     /// 普通窗口模式的记忆位置。
@@ -494,6 +644,24 @@ public sealed class ChildSessionService : IDisposable
     /// 作废「凭据被拒」的推断。用户重设密码后调用，避免面板上那条提示赖着不走。
     /// </summary>
     public void ClearCredentialFailureSuspected() => _credentialFailureSuspected = false;
+
+    /// <summary>
+    /// 当前是否还没完成登录（初次连接、重连、登录界面等待都算）。
+    /// 由 UI 线程的状态刷新维护，凭据框前台轮询只读这个快照，避免在
+    /// 线程池里访问 RDP ActiveX 的 COM 状态。
+    /// </summary>
+    internal bool IsLoginInProgress => _loginInProgress;
+
+    /// <summary>当前连接是否已经完成登录；用于标题栏在启动/隐藏之间切换。</summary>
+    internal bool IsLoginComplete => _loginComplete;
+
+    private bool ComputeLoginInProgress(int connectedState, bool loginComplete) =>
+        connectedState == 2
+        || (connectedState == 1 && !loginComplete)
+        || _connectionRetryInProgress
+        || _connectionAttemptCompletionSource is { Task.IsCompleted: false }
+        // 未应用完的设置可能只是保留着等下次连接，并不代表现在正在登录。
+        || _rdpSettingsReconnectRetryInProgress;
 
     /// <summary>
     /// 创建服务。构造时立即刷新一次状态，界面随后可以安全读取。
@@ -563,6 +731,39 @@ public sealed class ChildSessionService : IDisposable
     public Task<bool> StartAsync(CancellationToken cancellationToken) =>
         StartAsync(cancellationToken, background: true);
 
+    /// <summary>
+    /// 暂停所有新建/恢复会话的入口。清空数据确认后调用，直到流程失败/取消
+    /// 或进程退出；避免 MCP、UU 热键或自动重连把刚注销的分身又连回来。
+    /// </summary>
+    internal void SuspendSessionStarts()
+    {
+        Interlocked.Exchange(ref _sessionStartsSuspended, 1);
+
+        // 只拦新入口不够：已经排队的设置重试、控件延迟重连和分辨率确认
+        // 仍可能在注销等待期间被唤醒并恢复会话。这里立即作废这些在途任务。
+        _settingsReconnectGeneration++;
+        _intentionalDisconnectGeneration = _settingsReconnectGeneration;
+        _pendingRdpSettingChanges = RdpSettingChange.None;
+        _rdpSettingsReconnectRetriesRemaining = 0;
+        _rdpSettingsReconnectRetryInProgress = false;
+        _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
+        _desktopWindow?.RdpHost.CancelPendingReconnect();
+        _autoLogin?.StopWatching();
+
+        AppLog.Info("已暂停会话启动与自动恢复，并作废排队中的重连。");
+    }
+
+    /// <summary>恢复新建/恢复会话的入口（清空数据流程被取消或失败时）。</summary>
+    internal void ResumeSessionStarts()
+    {
+        Interlocked.Exchange(ref _sessionStartsSuspended, 0);
+        AppLog.Info("已恢复会话启动与自动恢复。");
+    }
+
+    internal bool SessionStartsSuspended =>
+        Volatile.Read(ref _sessionStartsSuspended) != 0;
+
     internal CancellationTokenSource BeginSessionOperation(CancellationToken cancellationToken = default) =>
         _operations.Begin(cancellationToken);
 
@@ -574,6 +775,12 @@ public sealed class ChildSessionService : IDisposable
         bool background)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            AppLog.Info("会话启动已暂停，忽略本次启动请求。");
+            return false;
+        }
+
         using var operation = BeginSessionOperation(cancellationToken);
         var token = operation.Token;
         if (_dispatcher.CheckAccess())
@@ -624,6 +831,14 @@ public sealed class ChildSessionService : IDisposable
         bool background)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            // 入口检查可能发生在暂停之前（例如排队到 UI 线程的 MCP 请求），
+            // 真正开始连接前必须再确认一次。
+            AppLog.Info("会话启动已暂停，取消排队中的启动操作。");
+            return false;
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         _connectionAttemptGeneration++;
         _controlRecreatedForAttempt = false;
@@ -980,6 +1195,8 @@ public sealed class ChildSessionService : IDisposable
         // 放在状态判断之前：控件已经是 0 时也要取消。
         // 两处都要：控件侧排队的重连，以及服务侧还在 Delay 里的那次重试。
         _settingsReconnectGeneration++;
+        _intentionalDisconnectGeneration = _settingsReconnectGeneration;
+        _rdpSettingsReconnectRetryInProgress = false;
         window?.RdpHost.CancelPendingReconnect();
 
         // 在途的自动重连已经作废，这次连接不会再继续：凭据框监听也一并停掉，
@@ -1012,6 +1229,12 @@ public sealed class ChildSessionService : IDisposable
         bool existingSessionOnly = false)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            AppLog.Info("会话启动已暂停，忽略本次自动连接请求。");
+            return false;
+        }
+
         using var operation = BeginSessionOperation(cancellationToken);
         cancellationToken = operation.Token;
         await WaitForSessionEndAsync(cancellationToken).ConfigureAwait(true);
@@ -1035,6 +1258,10 @@ public sealed class ChildSessionService : IDisposable
         bool existingSessionOnly)
     {
         ThrowIfDisposed();
+        if (SessionStartsSuspended)
+        {
+            return false;
+        }
 
         // 排队等 UI 线程期间可能已经被取消（切换超时、用户又按了一次热键）。
         // 这里必须先看：再往下就会显示窗口、改连接状态，然后才在别处发现「已取消」，
@@ -1067,6 +1294,12 @@ public sealed class ChildSessionService : IDisposable
 
         if (window.RdpHost.ConnectedState != 1 || !sessionUsable)
         {
+            // 排队到 UI 线程期间可能刚好进入清空数据流程。
+            if (SessionStartsSuspended)
+            {
+                return false;
+            }
+
             // 这次要重新建立连接：旧会话的「登录验证完成」标记失效，
             // 必须等本轮登录完成事件处理完才能返回成功。
             Volatile.Write(ref _sessionEstablished, 0);
@@ -1195,6 +1428,13 @@ public sealed class ChildSessionService : IDisposable
                 if (existingSessionOnly && ChildSessionNativeMethods.TryGetChildSessionId() is null)
                 {
                     AppLog.Info("后台重连分身：会话已结束，按既有会话限制放弃（不重建）。");
+                    return false;
+                }
+
+                if (SessionStartsSuspended)
+                {
+                    // 延时期间可能已经进入清空数据流程。
+                    AppLog.Info("会话启动已暂停，放弃后台重连。");
                     return false;
                 }
 
@@ -1354,25 +1594,83 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 切换分身声音。需要重连 RDP 才生效。
+    /// 切换分身声音。已连接时优先用 WASAPI 立即静音/恢复，失败才重连。
     /// </summary>
-    /// <returns>是否触发了自动重连。</returns>
-    public bool SetAudioMuted(bool muted)
+    public readonly record struct AudioMuteChangeResult(
+        bool ReconnectStarted,
+        bool AppliedImmediately);
+
+    public AudioMuteChangeResult SetAudioMuted(bool muted)
     {
         ThrowIfDisposed();
         if (AudioMuted == muted)
         {
-            return false;
+            return new AudioMuteChangeResult(false, false);
         }
 
         _settings.Current.Session.AudioMuted = muted;
         _settings.SaveSoon();
         var window = EnsureDesktopWindow();
         window.RdpHost.SetAudioMuted(muted);
-        return ReconnectForRdpSettingChange(
+
+        // AudioRedirectionMode 只能在连接前设置。已连接时先判断本次连接
+        // 建立时是否真的有音频流：
+        // - 连接时已静音（服务器根本不发音频）→ 恢复只能重连；
+        // - 连接时音频开启 → 用 WASAPI 静音/恢复本机会话，避免重连；
+        // - 找不到本进程音频会话 → 回退重连。
+        var connectedState = window.RdpHost.ConnectedState;
+        var audioDisabledForCurrentConnection =
+            window.RdpHost.AudioRedirectionDisabledForCurrentConnection;
+        AppLog.Info(
+            $"静音切换：muted={muted}，RDP 连接状态={connectedState}，"
+            + $"本次连接音频重定向={audioDisabledForCurrentConnection switch
+            {
+                true => "关闭",
+                false => "开启",
+                null => "未知（读回不一致）"
+            }}。");
+
+        var action = AudioMutePolicy.Decide(
+            connectedState == 1,
+            audioDisabledForCurrentConnection,
+            muted);
+
+        if (action == AudioMuteAction.AlreadySilent)
+        {
+            // 服务器本来就没发声音，不需要再动本机音频会话。
+            RefreshState(Locale.Get("Svc.Status.AudioOff"));
+            return new AudioMuteChangeResult(false, true);
+        }
+
+        if (action == AudioMuteAction.ApplyThroughSession)
+        {
+            if (AudioSessionMute.TrySetMuteForCurrentProcess(muted))
+            {
+                RefreshState(muted
+                    ? Locale.Get("Svc.Status.AudioOff")
+                    : Locale.Get("Svc.Status.AudioOn"));
+                return new AudioMuteChangeResult(false, true);
+            }
+
+            AppLog.Info("WASAPI 未找到可静音的进程音频会话，回退到重连。");
+        }
+        else if (connectedState == 1)
+        {
+            AppLog.Info("当前连接以静音模式建立，服务器没有音频流，恢复声音必须重连。");
+        }
+
+        if (!muted)
+        {
+            // 之前的 WASAPI 静音可能还挂在进程会话上；即使接下来要重连
+            // 恢复音频重定向，也先把本地会话解静音，避免重连后仍然无声。
+            _ = AudioSessionMute.TrySetMuteForCurrentProcess(false);
+        }
+
+        var reconnectStarted = ReconnectForRdpSettingChange(
             window,
             RdpSettingChange.Audio,
             muted ? Locale.Get("Svc.Status.AudioOff") : Locale.Get("Svc.Status.AudioOn"));
+        return new AudioMuteChangeResult(reconnectStarted, false);
     }
 
     /// <summary>
@@ -1493,9 +1791,13 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 切换分身桌面分辨率。需要重连 RDP 才生效。
+    /// 切换分身桌面分辨率。优先直接切换；失败重试一次，仍失败才重连 RDP。
     /// </summary>
-    public bool SetDesktopSize(int width, int height)
+    public readonly record struct DesktopSizeChangeResult(
+        bool ReconnectStarted,
+        bool Applying);
+
+    public DesktopSizeChangeResult SetDesktopSize(int width, int height)
     {
         ThrowIfDisposed();
         if (!SessionSettings.IsValidDesktopSize(width, height))
@@ -1510,26 +1812,462 @@ public sealed class ChildSessionService : IDisposable
                     SessionSettings.MaxDesktopHeight));
         }
 
+        // MS-RDPEDISP 要求显示器宽度为偶数；直接切换和保存使用同一值。
+        if ((width & 1) != 0)
+        {
+            width--;
+        }
+
+        _settings.Current.Session.AutomaticDesktopSize = false;
+        _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.Window;
         _settings.Current.Session.DesktopWidth = width;
         _settings.Current.Session.DesktopHeight = height;
         _settings.SaveSoon();
+
+        // 新的固定分辨率请求作废上一轮还在等待确认的请求。
+        _resolutionConfirmationPendingFor = null;
+        var generation = ++_fixedDesktopSizeGeneration;
+        var settingsGeneration = _settingsReconnectGeneration;
 
         // 分辨率变了，全屏下「1:1 还是自适应」的判定前提也变了，通知界面重新算。
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
 
         var window = EnsureDesktopWindow();
+        window.RdpHost.UpdatePendingReconnectDesktopSize(DesktopSize, exactDesktopSize: true);
         if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
         {
             RefreshState(Locale.Format("Svc.Status.ResolutionSetNext", width, height));
-            return false;
+            return new DesktopSizeChangeResult(false, false);
         }
 
-        // 走和音频/快捷键同一套「带重试的设置重连」：单独直连一次失败就直接判死，
-        // 还会把诊断面板弹到用户脸上——而实际只是重连的时机太早，重试一次就好。
-        return ReconnectForRdpSettingChange(
-            window,
-            RdpSettingChange.Resolution,
-            Locale.Format("Svc.Status.ResolutionApplied", width, height));
+        if (window.RdpHost.ConnectedState != 1)
+        {
+            // 已经断开但会话还在：直接切不了，只能重连。
+            var reconnect = ReconnectForRdpSettingChange(
+                window,
+                RdpSettingChange.Resolution,
+                Locale.Format("Svc.Status.ResolutionApplied", width, height));
+            return new DesktopSizeChangeResult(reconnect, true);
+        }
+
+        RefreshState(Locale.Format("Svc.Status.ResolutionApplying", width, height));
+        _ = ApplyFixedDesktopSizeAsync(window, width, height, generation, settingsGeneration);
+        return new DesktopSizeChangeResult(false, true);
+    }
+
+    /// <summary>
+    /// 优先用 UpdateSessionDisplaySettings 直接切固定分辨率：
+    /// 等待确认，失败重试一次，连续两次失败才重连。
+    /// </summary>
+    private async Task ApplyFixedDesktopSizeAsync(
+        MainWindow window,
+        int width,
+        int height,
+        int generation,
+        int settingsGeneration)
+    {
+        bool StillOwned() =>
+            generation == _fixedDesktopSizeGeneration
+            && settingsGeneration == _settingsReconnectGeneration
+            && !_disposed;
+
+        try
+        {
+            var dpi = window.Dispatcher.Invoke(
+                () => VisualTreeHelper.GetDpi(window).DpiScaleX);
+            var requested = RdpDisplaySettings.FromClientPixels(width, height, dpi);
+            var targetSize = requested.DesktopSize;
+            // 让无关的设置重连在接管时能把仍未确认的固定目标一起带走。
+            _inFlightFixedSizeTarget = targetSize;
+            _inFlightFixedSizeGeneration = generation;
+
+            // Windows 登录界面可能锁定分辨率。登录完成前不提交任何
+            // UpdateSessionDisplaySettings，等真正进入桌面后再按最新目标发一次。
+            if (!await WaitForLoginCompleteAsync(window, generation, settingsGeneration)
+                    .ConfigureAwait(true))
+            {
+                if (!StillOwned())
+                {
+                    RecordUnconfirmedFixedSizeIfSuperseded(
+                        window.RdpHost,
+                        targetSize,
+                        generation,
+                        settingsGeneration);
+                    return;
+                }
+
+                window.Dispatcher.Invoke(() =>
+                    ReconnectForRdpSettingChange(
+                        window,
+                        RdpSettingChange.Resolution,
+                        Locale.Format("Svc.Status.ResolutionApplied", width, height)));
+                return;
+            }
+
+            var loginRetries = 0;
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (!StillOwned())
+                {
+                    RecordUnconfirmedFixedSizeIfSuperseded(
+                        window.RdpHost,
+                        targetSize,
+                        generation,
+                        settingsGeneration);
+                    return;
+                }
+
+                var reportVersionBeforeRequest = 0L;
+                var update = await window.Dispatcher.InvokeAsync(() =>
+                {
+                    if (!StillOwned())
+                    {
+                        return RdpActiveXHost.RdpDisplayUpdateResult.NotConnected;
+                    }
+
+                    reportVersionBeforeRequest = window.RdpHost.DesktopSizeReportVersion;
+                    return window.RdpHost.RequestDesktopDisplay(requested);
+                });
+                if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)
+                {
+                    await Task.Delay(200).ConfigureAwait(true);
+                    continue;
+                }
+
+                if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotReady)
+                {
+                    // 登录状态在等待期间丢失：重新等登录，再提交一次，
+                    // 不能用属性读回的缓存尺寸直接确认。
+                    var recovered = loginRetries < 2
+                        && await WaitForLoginCompleteAsync(
+                                window,
+                                generation,
+                                settingsGeneration)
+                            .ConfigureAwait(true)
+                        && StillOwned();
+                    await Task.Delay(200).ConfigureAwait(true);
+                    if (recovered)
+                    {
+                        // 登录恢复后重新提交，不消耗真正提交请求的次数。
+                        loginRetries++;
+                        attempt--;
+                    }
+
+                    continue;
+                }
+
+                // 只有本次真的提交了新请求，才要求一个“请求之后”的新报告。
+                // 相同请求在确认窗口内被合并时，当前报告仍可作为结果。
+                var minimumReportVersion =
+                    update == RdpActiveXHost.RdpDisplayUpdateResult.Sent
+                        ? reportVersionBeforeRequest
+                        : (long?)null;
+                if (await WaitForDesktopSizeAsync(
+                            window,
+                            requested.DesktopSize,
+                            generation,
+                            settingsGeneration,
+                            minimumReportVersion)
+                        .ConfigureAwait(true))
+                {
+                    if (!StillOwned())
+                    {
+                        RecordUnconfirmedFixedSizeIfSuperseded(
+                            window.RdpHost,
+                            targetSize,
+                            generation,
+                            settingsGeneration);
+                        return;
+                    }
+
+                    // 后续一次精确确认成功，也消费掉之前遗留的“未确认”提示。
+                    _resolutionConfirmationPendingFor = null;
+                    RefreshState(Locale.Format(
+                        "Svc.Status.ResolutionApplied", width, height));
+                    return;
+                }
+
+                await Task.Delay(200).ConfigureAwait(true);
+            }
+
+            if (!StillOwned())
+            {
+                RecordUnconfirmedFixedSizeIfSuperseded(
+                    window.RdpHost,
+                    targetSize,
+                    generation,
+                    settingsGeneration);
+                return;
+            }
+
+            window.Dispatcher.Invoke(() =>
+            {
+                if (!StillOwned())
+                {
+                    RecordUnconfirmedFixedSizeIfSuperseded(
+                        window.RdpHost,
+                        targetSize,
+                        generation,
+                        settingsGeneration);
+                    return;
+                }
+
+                RefreshState(Locale.Format(
+                    "Svc.Status.ResolutionReconnecting", width, height));
+                ReconnectForRdpSettingChange(
+                    window,
+                    RdpSettingChange.Resolution,
+                    Locale.Format("Svc.Status.ResolutionApplied", width, height));
+            });
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("直接切换分辨率失败，保留当前桌面。", exception);
+            if (StillOwned())
+            {
+                try
+                {
+                    window.Dispatcher.Invoke(() =>
+                        ReconnectForRdpSettingChange(
+                            window,
+                            RdpSettingChange.Resolution,
+                            Locale.Format("Svc.Status.ResolutionApplied", width, height)));
+                }
+                catch (Exception reconnectError)
+                {
+                    AppLog.Warn("直接切换失败后的重连也失败。", reconnectError);
+                }
+            }
+        }
+        finally
+        {
+            // 本次在途请求结束（成功、失败或被接管）后清掉共享标记；
+            // 若已被新一代固定请求替换则不要动它的标记。
+            if (_inFlightFixedSizeGeneration == generation)
+            {
+                _inFlightFixedSizeTarget = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 固定分辨率请求被无关的设置重连取代时，把仍未确认的目标保留下来，
+    /// 避免重连后的登录流程只看到设置变更而漏掉分辨率。
+    /// </summary>
+    private void RecordUnconfirmedFixedSizeIfSuperseded(
+        RdpActiveXHost host,
+        DrawingSize target,
+        int generation,
+        int settingsGeneration)
+    {
+        // 被新的固定分辨率请求取代时，由新请求自己维护待确认状态；
+        // 用户主动切回主桌面导致的断开也不能再写“未确认”状态。
+        // 若替代重连已经接管并清空了在途目标，旧等待者不要再覆盖。
+        if (generation != _fixedDesktopSizeGeneration
+            || settingsGeneration == _settingsReconnectGeneration
+            || _settingsReconnectGeneration == _intentionalDisconnectGeneration
+            || AutomaticDesktopSizeEnabled
+            || (_inFlightFixedSizeGeneration == generation
+                && _inFlightFixedSizeTarget is null))
+        {
+            return;
+        }
+
+        if (host.ReportedDesktopSizeIsLive
+            && host.ReportedDesktopSize is { } reported
+            && reported.Width == target.Width
+            && reported.Height == target.Height)
+        {
+            _resolutionConfirmationPendingFor = null;
+            return;
+        }
+
+        _resolutionConfirmationPendingFor = target;
+        RefreshState(Locale.Format(
+            "Svc.Status.ResolutionUnconfirmed",
+            target.Width,
+            target.Height));
+    }
+
+    /// <summary>
+    /// 等待 RDP 登录完成。登录界面期间不提交分辨率请求；连接明确断开时
+    /// 返回 false，让调用方走重连流程。
+    /// </summary>
+    private async Task<bool> WaitForLoginCompleteAsync(
+        MainWindow window,
+        int generation,
+        int settingsGeneration)
+    {
+        long? statusReadFailedSince = null;
+        var loginDeadline = Environment.TickCount64 + 60_000;
+        while (true)
+        {
+            if (Environment.TickCount64 >= loginDeadline)
+            {
+                AppLog.Warn("等待登录完成超时，停止等待。");
+                return false;
+            }
+
+            if (generation != _fixedDesktopSizeGeneration
+                || settingsGeneration != _settingsReconnectGeneration
+                || _disposed)
+            {
+                return false;
+            }
+
+            var state = await window.Dispatcher.InvokeAsync(() =>
+            {
+                if (generation != _fixedDesktopSizeGeneration
+                    || settingsGeneration != _settingsReconnectGeneration
+                    || _disposed)
+                {
+                    return -2;
+                }
+
+                try
+                {
+                    var connected = window.RdpHost.ConnectedState;
+                    if (connected == 1 && window.RdpHost.LoginComplete)
+                    {
+                        return 1;
+                    }
+
+                    // 已连上但登录还没完成：不能报告成功，否则调用方会把
+                    // 分辨率请求当成已提交；继续等待登录完成。
+                    return connected == 1 ? 2 : connected;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException
+                                                  and not StackOverflowException)
+                {
+                    AppLog.Warn("等待登录完成时读取连接状态失败，稍后重试。", error);
+                    return -1;
+                }
+            });
+
+            if (state == 1)
+            {
+                return true;
+            }
+
+            if (state == 0)
+            {
+                return false;
+            }
+
+            if (state == -1)
+            {
+                statusReadFailedSince ??= Environment.TickCount64;
+                if (Environment.TickCount64 - statusReadFailedSince.Value >= 10_000)
+                {
+                    AppLog.Warn("等待登录完成时连续读取连接状态失败，已停止等待。");
+                    return false;
+                }
+            }
+            else
+            {
+                statusReadFailedSince = null;
+            }
+
+            await Task.Delay(100).ConfigureAwait(true);
+        }
+    }
+
+    private async Task<bool> WaitForDesktopSizeAsync(
+        MainWindow window,
+        DrawingSize expected,
+        int generation,
+        int settingsGeneration,
+        long? minimumReportVersion = null)
+    {
+        // 登录没完成时请求还没有真正提交，不能把这几秒算进 3 秒确认窗口。
+        // 先等登录（受连接超时约束），登录后再从“实际可确认”的时刻开始计时。
+        var loginDeadline = Environment.TickCount64 + (long)ConnectionTimeout.TotalMilliseconds;
+        var sizeDeadline = long.MaxValue;
+        while (true)
+        {
+            if (generation != _fixedDesktopSizeGeneration
+                || settingsGeneration != _settingsReconnectGeneration
+                || _disposed)
+            {
+                return false;
+            }
+
+            var snapshot = await window.Dispatcher.InvokeAsync(() =>
+            {
+                if (generation != _fixedDesktopSizeGeneration
+                    || settingsGeneration != _settingsReconnectGeneration
+                    || _disposed)
+                {
+                    return (Owned: false, State: 0, Ready: false, Matches: false);
+                }
+
+                int connectedState;
+                try
+                {
+                    connectedState = window.RdpHost.ConnectedState;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException
+                                                  and not StackOverflowException)
+                {
+                    AppLog.Warn("等待分辨率确认时读取连接状态失败，稍后重试。", error);
+                    return (Owned: true, State: -1, Ready: false, Matches: false);
+                }
+
+                if (connectedState != 1 || !window.RdpHost.LoginComplete)
+                {
+                    return (Owned: true, State: connectedState, Ready: false, Matches: false);
+                }
+
+                window.RdpHost.RefreshReportedDesktopSize();
+                // 固定分辨率必须精确匹配；2px 容差会把 1280×720 当成
+                // 1282×720 已生效，从而提前结束重试。
+                // 固定分辨率必须有实时回调佐证；属性读回可能只是我们把
+                // 目标值写进控件后的初始尺寸。
+                var matches = window.RdpHost.ReportedDesktopSizeIsLive
+                              && window.RdpHost.ReportedDesktopSize is { } reported
+                              && reported.Width == expected.Width
+                              && reported.Height == expected.Height;
+                if (matches && minimumReportVersion is { } minimum)
+                {
+                    matches = window.RdpHost.DesktopSizeReportVersion > minimum;
+                }
+
+                return (Owned: true, State: connectedState, Ready: true, Matches: matches);
+            });
+
+            if (!snapshot.Owned || snapshot.State == 0)
+            {
+                // 明确断开时无需再等登录；交给上层重连。
+                return false;
+            }
+
+            var now = Environment.TickCount64;
+            // 尺寸窗口一旦开始计时，即使中间状态读取失败也要持续生效，
+            // 迟到的匹配报告不能绕过已经过期的确认窗口。
+            if (sizeDeadline != long.MaxValue && now >= sizeDeadline)
+            {
+                return false;
+            }
+
+            if (snapshot.Ready)
+            {
+                if (snapshot.Matches)
+                {
+                    return true;
+                }
+
+                if (sizeDeadline == long.MaxValue)
+                {
+                    sizeDeadline = now + 3000;
+                }
+            }
+            else if (now >= loginDeadline)
+            {
+                return false;
+            }
+
+            await Task.Delay(100).ConfigureAwait(true);
+        }
     }
 
     /// <summary>
@@ -1583,6 +2321,11 @@ public sealed class ChildSessionService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 释放 WGC 常驻捕获会话。MCP 关闭时调用；下次启用后首次截图会按需重建。
+    /// </summary>
+    internal void ResetWgcCapture() => RdpWgcCapture.ResetAll();
+
     private async Task<RdpScreenshotOutcome> CaptureRdpScreenshotCoreAsync(
         int? left,
         int? top,
@@ -1604,20 +2347,21 @@ public sealed class ChildSessionService : IDisposable
             return ScreenshotFailure("主窗口句柄不可用。");
         }
 
-        var desktopSize = DesktopSize;
         var regionLeft = left ?? 0;
         var regionTop = top ?? 0;
-        var regionWidth = width ?? desktopSize.Width;
-        var regionHeight = height ?? desktopSize.Height;
+        // 明显的非法区域在改窗口几何之前就拒绝；动态桌面尺寸相关的
+        // 越界检查仍放在等待之后，用最终快照再做一次。
         if (regionLeft < 0
             || regionTop < 0
-            || regionWidth <= 0
-            || regionHeight <= 0
-            || (long)regionLeft + regionWidth > desktopSize.Width
-            || (long)regionTop + regionHeight > desktopSize.Height)
+            || (width is <= 0)
+            || (height is <= 0))
         {
             return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
         }
+
+        // 截图的区域校验必须使用等待后的最终快照；这里不能先用
+        // 还未生效的 DesktopSize 提前拒绝，否则固定分辨率切换确认期间
+        // 仍属于旧桌面的合法区域会被误判。
 
         var savedState = window.WindowState;
         var savedLeft = window.Left;
@@ -1691,7 +2435,7 @@ public sealed class ChildSessionService : IDisposable
                     window,
                     host,
                     hwnd,
-                    desktopSize,
+                    RenderedDesktopSize,
                     cancellationToken).ConfigureAwait(true);
                 if (!nativeApplied)
                 {
@@ -1701,6 +2445,35 @@ public sealed class ChildSessionService : IDisposable
 
             window.UpdateLayout();
             await Dispatcher.Yield(DispatcherPriority.Render);
+
+            // 前面的等待里自动分辨率可能又改了远端桌面。区域校验、坐标映射
+            // 和缓存键必须共用这个最终快照，否则会按旧尺寸裁剪新桌面。
+            var desktopSize = RenderedDesktopSize;
+            var regionWidth = width ?? desktopSize.Width;
+            var regionHeight = height ?? desktopSize.Height;
+            if (regionLeft < 0
+                || regionTop < 0
+                || regionWidth <= 0
+                || regionHeight <= 0
+                || (long)regionLeft + regionWidth > desktopSize.Width
+                || (long)regionTop + regionHeight > desktopSize.Height)
+            {
+                // 需要先让 finally 恢复为 native 截图临时改掉的窗口几何。
+                nativeApplied = false;
+                return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
+            }
+
+            if (nativeApplied
+                && (Math.Abs(host.Width - desktopSize.Width) > 2
+                    || Math.Abs(host.Height - desktopSize.Height) > 2))
+            {
+                // 等待期间自动分辨率又变了，当前视口不再是 1:1 原生截图。
+                // 回退到视口画面，并让 finally 恢复临时调整过的窗口几何。
+                nativeApplied = false;
+                warning = string.IsNullOrWhiteSpace(warning)
+                    ? "截图期间桌面尺寸发生变化，已返回当前视口画面。"
+                    : warning + " 截图期间桌面尺寸发生变化，已返回当前视口画面。";
+            }
 
             DrawingRectangle controlCrop;
             if (canCaptureWhileHidden)
@@ -1774,6 +2547,16 @@ public sealed class ChildSessionService : IDisposable
             if (!capture.Success)
             {
                 return ScreenshotFailure(capture.Error ?? "Windows.Graphics.Capture 没有返回画面。");
+            }
+
+            // 等待/捕获期间自动分辨率可能再次改变远端桌面；此时缓存帧和
+            // 坐标映射都属于旧尺寸，丢弃并要求调用方重试。
+            host.RefreshReportedDesktopSize();
+            if (RenderedDesktopSize != desktopSize)
+            {
+                nativeApplied = false;
+                RdpWgcCapture.Reset(hwnd);
+                return ScreenshotFailure("截图期间桌面尺寸发生变化，请重试截图。");
             }
 
             if (capture.UsedCachedFrame)
@@ -2105,6 +2888,8 @@ public sealed class ChildSessionService : IDisposable
 
                 // 注销也是主动断开：作废还在延时里的控件重建，别让它把刚注销的会话又连回来。
                 _settingsReconnectGeneration++;
+                _intentionalDisconnectGeneration = _settingsReconnectGeneration;
+                _resolutionConfirmationPendingFor = null;
                 _connectionAttemptCompletionSource?.TrySetResult(false);
 
                 TryDisconnectRdpHost();
@@ -2373,6 +3158,62 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 保留分身退出时立即恢复启动项。与正常注销不同，这里允许子会话仍存在；
+    /// 调用方必须在确认框里明确提示启动项可能进入仍在运行的分身。
+    /// </summary>
+    internal async Task<StartupSnoozeResult> RestoreStartupIsolationForPreservedExitAsync()
+    {
+        var result = await Task.Run(RestoreStartupIsolationKeepingSessionCore).ConfigureAwait(true);
+        if (result.Success)
+        {
+            StopStartupGuard();
+        }
+
+        return result;
+    }
+
+    private StartupSnoozeResult RestoreStartupIsolationKeepingSessionCore()
+    {
+        lock (_startupIsolationRestoreGate)
+        {
+            if (!_startupSnooze.IsSnoozed)
+            {
+                _startupIsolationActive = false;
+                Interlocked.Exchange(ref _startupIsolationRestoreNotBeforeTick, 0);
+                return StartupSnoozeResult.Ok("没有需要恢复的启动项。");
+            }
+
+            var result = _startupSnooze.RestoreKeepingChildSession();
+            if (result.Success)
+            {
+                _startupIsolationActive = false;
+                Interlocked.Exchange(ref _startupIsolationRestoreNotBeforeTick, 0);
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// 清空数据前强制确认启动项已恢复；失败时必须中止清理，不能先删日志。
+    /// </summary>
+    internal async Task<StartupSnoozeResult> RestoreStartupIsolationForResetAsync()
+    {
+        var result = await Task.Run(RestoreStartupIsolationCore).ConfigureAwait(true);
+        if (result.Success)
+        {
+            StopStartupGuard();
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 标记下一次 Dispose 不注销子会话，只断开 RDP 并退出。
+    /// </summary>
+    internal void PreserveSessionOnExit() => _preserveSessionOnExit = true;
+
+    /// <summary>
     /// 兜底：会话自己消失了（用户从子桌面注销、会话被系统回收）时把启动项恢复回去。
     ///
     /// 刚关完启动项、会话还没建起来的这段窗口期里 ChildSessionId 也是空的，
@@ -2489,7 +3330,10 @@ public sealed class ChildSessionService : IDisposable
         {
             // 同步刷新代表最新事实：先推进版本，让在途的后台快照作废。
             Interlocked.Increment(ref _statusSnapshotVersion);
-            var connectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
+            var host = _desktopWindow?.RdpHost;
+            var connectedState = host?.ConnectedState ?? 0;
+            _loginInProgress = ComputeLoginInProgress(connectedState, host?.LoginComplete == true);
+            _loginComplete = connectedState == 1 && host?.LoginComplete == true;
             ApplyStatusSnapshot(QueryStatusSnapshot(), connectedState);
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
@@ -2517,7 +3361,10 @@ public sealed class ChildSessionService : IDisposable
         var snapshotVersion = Volatile.Read(ref _statusSnapshotVersion);
         try
         {
-            connectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
+            var host = _desktopWindow?.RdpHost;
+            connectedState = host?.ConnectedState ?? 0;
+            _loginInProgress = ComputeLoginInProgress(connectedState, host?.LoginComplete == true);
+            _loginComplete = connectedState == 1 && host?.LoginComplete == true;
             snapshot = await Task.Run(QueryStatusSnapshot);
         }
         catch (Exception exception) when (IsExpectedChildSessionException(exception))
@@ -2722,6 +3569,8 @@ public sealed class ChildSessionService : IDisposable
             _desktopWindow.IsVisibleChanged -= OnDesktopWindowVisibilityChanged;
             _desktopWindow.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
             _desktopWindow.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
+            _desktopWindow.RdpHost.PendingResolutionSatisfied -= OnPendingResolutionSatisfied;
+            _desktopWindow.RdpHost.DesktopSizeChanged -= OnRdpDesktopSizeChanged;
             TryDisconnectRdpHost();
         }
 
@@ -2729,7 +3578,9 @@ public sealed class ChildSessionService : IDisposable
         // WTS 查询失败时不能伪造一个「没有会话」的结论，否则既不会注销，
         // 也不会启动恢复助手，启动项日志会一直悬着。
         var sessionQuerySucceeded = ChildSessionNativeMethods.TryQueryChildSessionId(out var sessionId);
-        if (sessionQuerySucceeded && sessionId is { } knownSessionId)
+        if (!_preserveSessionOnExit
+            && sessionQuerySucceeded
+            && sessionId is { } knownSessionId)
         {
             try
             {
@@ -2750,7 +3601,10 @@ public sealed class ChildSessionService : IDisposable
         // 因此必须先确认会话真正消失，不能在 WTSLogoffSession 返回后立刻写回。
         // 没有任何隔离日志时无需等待，避免默认配置退出多等最多 10 秒。
         var needsStartupRestore = _startupSnooze.IsSnoozed;
-        var sessionExited = !needsStartupRestore
+        // 用户选择保留分身时不要等会话退出：这个会话本就会继续运行，
+        // 立即恢复启动项即可，最多等 10 秒只会拖慢退出。
+        var sessionExited = _preserveSessionOnExit
+                            || !needsStartupRestore
                             || (sessionQuerySucceeded
                                 && (sessionId is null
                                     || ChildSessionNativeMethods.WaitForSessionExit(
@@ -2768,7 +3622,12 @@ public sealed class ChildSessionService : IDisposable
                 // 退出前必须把启动项写回原样。进程内等待有上限，超时或失败时再启动
                 // 独立助手：它等主进程彻底退出后接管互斥体继续恢复，避免应用退出把
                 // 正在执行的任务直接截断。日志始终保留，下次启动仍可兜底。
-                var restore = Task.Run(RestoreStartupIsolationCore);
+                // 保留分身时子会话仍在运行，必须走允许会话存在的恢复路径；
+                // 正常退出的路径才要求子会话已经消失。
+                Func<StartupSnoozeResult> restoreAction = _preserveSessionOnExit
+                    ? RestoreStartupIsolationKeepingSessionCore
+                    : RestoreStartupIsolationCore;
+                var restore = Task.Run(restoreAction);
                 if (!restore.Wait(TimeSpan.FromSeconds(10)))
                 {
                     needsDetachedRecovery = true;
@@ -2896,6 +3755,7 @@ public sealed class ChildSessionService : IDisposable
     {
         window.RdpHost.SetCredentialProvider(ProvideAutoLoginCredential);
         window.RdpHost.SetSmartSizing(_settings.Current.Session.SmartSizing);
+        window.RdpHost.SetLocalGraphicsEnabled(_settings.Current.Session.LocalGraphicsAcceleration);
         window.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
         window.RdpHost.SetAudioMuted(AudioMuted);
         window.RdpHost.SetInputBlocked(WatchModeEnabled);
@@ -2913,6 +3773,32 @@ public sealed class ChildSessionService : IDisposable
     {
         window.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
         window.RdpHost.LoginCompleted += OnRdpLoginCompleted;
+        window.RdpHost.PendingResolutionSatisfied += OnPendingResolutionSatisfied;
+        window.RdpHost.DesktopSizeChanged += OnRdpDesktopSizeChanged;
+    }
+
+    private void OnRdpDesktopSizeChanged(object? sender, EventArgs e)
+    {
+        // 待确认项必须绑定到当初失败的那个目标；用户改选其他分辨率后，
+        // 新目标的尺寸回调不能消费旧目标的待确认标记。
+        if (_resolutionConfirmationPendingFor is { } pendingTarget
+            && !AutomaticDesktopSizeEnabled
+            && sender is RdpActiveXHost host
+            && host.ReportedDesktopSizeIsLive
+            && host.ReportedDesktopSize is { } reported
+            && pendingTarget.Width == DesktopSize.Width
+            && pendingTarget.Height == DesktopSize.Height
+            && reported.Width == pendingTarget.Width
+            && reported.Height == pendingTarget.Height)
+        {
+            _resolutionConfirmationPendingFor = null;
+            RefreshState(Locale.Format(
+                "Svc.Status.ResolutionApplied",
+                DesktopSize.Width,
+                DesktopSize.Height));
+        }
+
+        DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -2984,8 +3870,13 @@ public sealed class ChildSessionService : IDisposable
             // 重试这一轮例外：它的意义就是让用户重新输一次，自动填会把同一份（很可能
             // 已经失效的）密码再提交一遍，白白多一次失败登录。
             // 必须读控件的实时状态：上面丢弃过期快照后，缓存字段可能还停在 2。
-            if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
-                && _autoLogin is { IsEnabled: true }
+            if (!SessionStartsSuspended
+                && (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
+                && _autoLogin is
+                {
+                    IsEnabled: true,
+                    IsAutoFillCredentialDialogEnabled: true
+                }
                 && !_suppressCredentialDialogFill)
             {
                 _autoLogin.StartWatching();
@@ -3359,6 +4250,8 @@ public sealed class ChildSessionService : IDisposable
             // 等确认所有权后，再紧挨着替换控件解绑。
             window.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
             window.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
+            window.RdpHost.PendingResolutionSatisfied -= OnPendingResolutionSatisfied;
+            window.RdpHost.DesktopSizeChanged -= OnRdpDesktopSizeChanged;
             eventsDetached = true;
 
             await window.Dispatcher.InvokeAsync(window.RecreateRdpHost);
@@ -3456,6 +4349,23 @@ public sealed class ChildSessionService : IDisposable
         {
             return false;
         }
+    }
+
+    private void OnPendingResolutionSatisfied(object? sender, EventArgs e)
+    {
+        if ((_pendingRdpSettingChanges & RdpSettingChange.Resolution) == 0)
+        {
+            return;
+        }
+
+        _pendingRdpSettingChanges &= ~RdpSettingChange.Resolution;
+        if (_pendingRdpSettingChanges == RdpSettingChange.None)
+        {
+            _rdpSettingsReconnectRetriesRemaining = 0;
+            _rdpSettingsReconnectRetryInProgress = false;
+        }
+
+        RefreshState(Locale.Get("Svc.Status.RdpSettingsApplied"));
     }
 
     // RDP 报告连接成功后稍作等待，让新分身会话的桌面初始化完成。
@@ -3571,9 +4481,9 @@ public sealed class ChildSessionService : IDisposable
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
 
-        // 可见时预热 WGC，后续窗口被遮挡、最小化或隐藏时可以直接复用
-        // 常驻会话取帧，不必为了截图把窗口拉到前台。
-        if (_desktopWindow is { } captureWindow)
+        // WGC 只服务于 MCP 截图。MCP 关闭时不要预热，避免无谓地启动常驻捕获。
+        // 启用后第一次截图会按需建立会话，不需要在这里提前付出成本。
+        if (_settings.Current.Mcp.Enabled && _desktopWindow is { } captureWindow)
         {
             var captureHandle = new WindowInteropHelper(captureWindow).Handle;
             if (captureHandle != IntPtr.Zero)
@@ -3587,26 +4497,73 @@ public sealed class ChildSessionService : IDisposable
         }
 
         var completedSettingChanges = _pendingRdpSettingChanges;
-        if (completedSettingChanges != RdpSettingChange.None)
+        var settingsReconnectDeferred = rdpHost.NeedsDeferredReconnect;
+        // 只有实时回调才能证明目标尺寸已经生效；连接初始的桌面属性读回
+        // 可能正是我们写进去的配置值，不能拿来当确认。
+        var resolutionUnconfirmed = (completedSettingChanges & RdpSettingChange.Resolution) != 0
+                                    && !AutomaticDesktopSizeEnabled
+                                    && !(rdpHost.ReportedDesktopSizeIsLive
+                                         && rdpHost.ReportedDesktopSize is { } reportedSize
+                                         && reportedSize.Width == DesktopSize.Width
+                                         && reportedSize.Height == DesktopSize.Height);
+        if (completedSettingChanges != RdpSettingChange.None && !settingsReconnectDeferred)
         {
+            var appliedChanges = resolutionUnconfirmed
+                ? completedSettingChanges & ~RdpSettingChange.Resolution
+                : completedSettingChanges;
+            // 只有分辨率重连才能改写“分辨率待确认”状态；音频等无关重连
+            // 完成时不能把仍然有效的固定分辨率待确认标记清掉。
+            if ((completedSettingChanges & RdpSettingChange.Resolution) != 0)
+            {
+                _resolutionConfirmationPendingFor = resolutionUnconfirmed
+                    ? new DrawingSize(DesktopSize.Width, DesktopSize.Height)
+                    : null;
+            }
+
             _pendingRdpSettingChanges = RdpSettingChange.None;
             _rdpSettingsReconnectRetriesRemaining = 0;
             _rdpSettingsReconnectRetryInProgress = false;
-            RefreshState(Locale.Get("Svc.Status.RdpSettingsApplied"));
+            // 音频等无关重连完成时，不能把仍未确认的分辨率状态换成
+            // “设置已生效”；等匹配的实时报告到达或用户换目标再撤掉。
+            var unresolvedPending = resolutionUnconfirmed
+                ? new DrawingSize(DesktopSize.Width, DesktopSize.Height)
+                : _resolutionConfirmationPendingFor;
+            RefreshState(unresolvedPending is { } pending
+                ? Locale.Format(
+                    "Svc.Status.ResolutionUnconfirmed",
+                    pending.Width,
+                    pending.Height)
+                : Locale.Get("Svc.Status.RdpSettingsApplied"));
 
-            if (completedSettingChanges.HasFlag(RdpSettingChange.SystemShortcuts))
+            if (appliedChanges.HasFlag(RdpSettingChange.SystemShortcuts))
             {
                 SystemShortcutsReconnectCompleted?.Invoke(this, EventArgs.Empty);
             }
 
-            if (completedSettingChanges.HasFlag(RdpSettingChange.Audio))
+            if (appliedChanges.HasFlag(RdpSettingChange.Audio))
             {
-                AudioReconnectCompleted?.Invoke(this, EventArgs.Empty);
+                // 两份读回一致且与请求一致才算确认；读回未知或不符时
+                // 只报告“已保存”，不要显示成音频已生效。
+                var audioConfirmed =
+                    rdpHost.AudioRedirectionDisabledForCurrentConnection == AudioMuted;
+                if (!audioConfirmed)
+                {
+                    RefreshState(Locale.Get("Svc.Status.AudioUnconfirmed"));
+                }
+
+                AudioReconnectCompleted?.Invoke(this, audioConfirmed);
             }
         }
         else
         {
-            RefreshState(Locale.Get("Svc.Status.LoginInitialized"));
+            // 设置重连还在宿主里排队：等它真正登录后才会清除/上报完成。
+            // 若有遗留的未确认固定分辨率，登录成功也不能把提示覆盖掉。
+            RefreshState(_resolutionConfirmationPendingFor is { } pending
+                ? Locale.Format(
+                    "Svc.Status.ResolutionUnconfirmed",
+                    pending.Width,
+                    pending.Height)
+                : Locale.Get("Svc.Status.LoginInitialized"));
         }
 
         if (!IsCurrentLoginGeneration(
@@ -3759,10 +4716,22 @@ public sealed class ChildSessionService : IDisposable
                 return;
             }
 
+            if (SessionStartsSuspended)
+            {
+                // 暂停可能发生在延时期间，不能绕过暂停直接重建连接。
+                return;
+            }
+
             RefreshState(
                 Locale.Format("Svc.Status.RdpReconnectRetryNow", retryNumber, RdpSettingsReconnectRetryCount));
             _rdpSettingsReconnectRetryInProgress = false;
-            EnsureDesktopWindow().RdpHost.ReconnectToChildSession(DesktopSize);
+            EnsureDesktopWindow().RdpHost.ReconnectToChildSession(
+                DesktopSize,
+                // 仅分辨率在重试时，如果登录后的尺寸已经匹配就不要再断开。
+                requireSettingsReconnect:
+                    (_pendingRdpSettingChanges & ~RdpSettingChange.Resolution) != RdpSettingChange.None,
+                // 固定分辨率重试也必须精确匹配，不能沿用 2px 容差。
+                exactDesktopSize: !AutomaticDesktopSizeEnabled);
         }
         catch (OperationCanceledException)
         {
@@ -3779,7 +4748,10 @@ public sealed class ChildSessionService : IDisposable
         }
         finally
         {
-            _rdpSettingsReconnectRetryInProgress = false;
+            if (generation == _settingsReconnectGeneration)
+            {
+                _rdpSettingsReconnectRetryInProgress = false;
+            }
         }
 
         if (retryFailure is not null)
@@ -4031,6 +5003,12 @@ public sealed class ChildSessionService : IDisposable
         RdpSettingChange settingChange,
         string operationMessage)
     {
+        if (SessionStartsSuspended)
+        {
+            AppLog.Info("会话启动已暂停，忽略本次设置重连请求。");
+            return false;
+        }
+
         RefreshState();
         if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
         {
@@ -4038,16 +5016,51 @@ public sealed class ChildSessionService : IDisposable
             return false;
         }
 
+        // 新一次设置切换作废上一轮还在等待/延时中的重试，避免两次重连叠加；
+        // 新的重连会带上当前所有待应用设置。
+        // 若还有在途的固定分辨率，由这次设置重连接管：把 Resolution 一起
+        // 带上，让重连后的登录流程用实时报告确认它，而不是等旧等待者
+        // 恢复后再补记（那时可能已经错过正确时机）。
+        DrawingSize? transferredFixedTarget = null;
+        if (!settingChange.HasFlag(RdpSettingChange.Resolution)
+            && _inFlightFixedSizeTarget is { } fixedTarget
+            && _inFlightFixedSizeGeneration == _fixedDesktopSizeGeneration)
+        {
+            transferredFixedTarget = fixedTarget;
+            settingChange |= RdpSettingChange.Resolution;
+            _resolutionConfirmationPendingFor = fixedTarget;
+            _inFlightFixedSizeTarget = null;
+        }
+
+        var previousGeneration = _settingsReconnectGeneration;
+        var previousRetryInProgress = _rdpSettingsReconnectRetryInProgress;
+        var previousRetriesRemaining = _rdpSettingsReconnectRetriesRemaining;
+        _settingsReconnectGeneration++;
         var previousSettingChanges = _pendingRdpSettingChanges;
         _pendingRdpSettingChanges |= settingChange;
         _rdpSettingsReconnectRetriesRemaining = RdpSettingsReconnectRetryCount;
+        _rdpSettingsReconnectRetryInProgress = false;
         try
         {
-            window.RdpHost.ReconnectToChildSession(DesktopSize);
+            window.RdpHost.ReconnectToChildSession(
+                DesktopSize,
+                requireSettingsReconnect: (settingChange & ~RdpSettingChange.Resolution) != RdpSettingChange.None,
+                exactDesktopSize: !AutomaticDesktopSizeEnabled);
         }
         catch
         {
             _pendingRdpSettingChanges = previousSettingChanges;
+            // 替代重连没有启动成功：恢复旧代次、旧的设置重试状态，
+            // 让之前仍在等待的设置重试继续有效。
+            if (transferredFixedTarget is { } transferred)
+            {
+                _resolutionConfirmationPendingFor = null;
+                _inFlightFixedSizeTarget = transferred;
+            }
+
+            _settingsReconnectGeneration = previousGeneration;
+            _rdpSettingsReconnectRetryInProgress = previousRetryInProgress;
+            _rdpSettingsReconnectRetriesRemaining = previousRetriesRemaining;
             if (_pendingRdpSettingChanges == RdpSettingChange.None)
             {
                 _rdpSettingsReconnectRetriesRemaining = 0;
@@ -4066,6 +5079,7 @@ public sealed class ChildSessionService : IDisposable
         None = 0,
         SystemShortcuts = 1,
         Audio = 2,
-        Resolution = 4
+        Resolution = 4,
+        LocalGraphics = 8
     }
 }

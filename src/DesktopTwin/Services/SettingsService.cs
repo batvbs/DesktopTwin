@@ -59,7 +59,7 @@ public sealed class SettingsService : IDisposable
                     var migrated = McpTokenStore.Ensure(
                         SettingsPath,
                         createIfMissing: false);
-                    if (!McpSecretStore.IsSafeToken(migrated))
+                    if (!McpSecretStore.IsSafeToken(migrated.Token))
                     {
                         _legacyTokenMigrationPending = true;
                     }
@@ -547,7 +547,7 @@ public sealed class SettingsService : IDisposable
             }
 
             var migrated = McpTokenStore.Ensure(SettingsPath, createIfMissing: false);
-            if (!McpSecretStore.IsSafeToken(migrated))
+            if (!McpSecretStore.IsSafeToken(migrated.Token))
             {
                 // 目录修复期间没有生成新令牌；旧令牌仍在 settings.json，
                 // 继续阻止写回，等 MCP 启用后再完成迁移。

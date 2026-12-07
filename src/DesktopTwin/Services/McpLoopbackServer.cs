@@ -27,7 +27,9 @@ internal sealed class McpLoopbackServer : IDisposable
     private const int MaxTrailerBytes = 32 * 1024;
     private const int MaxRequestBytes = 8 * 1024 * 1024;
     private const int MaxRequestBodyReadTimeoutSeconds = 30;
-    private const int RequestLifetimeSeconds = 60;
+    // 一次性上限覆盖“提权授权等待 + 工具执行”：授权弹窗最多 60 秒，
+    // desktop_terminal_exec 的命令超时最多 120 秒，再留 60 秒余量。
+    private const int RequestLifetimeSeconds = 240;
     private const int ShutdownWaitSeconds = 2;
     private const int ErrorResponseDrainSeconds = 5;
     private const int ErrorResponseDrainIdleMilliseconds = 500;

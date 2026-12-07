@@ -61,6 +61,18 @@ public sealed class AppSettings
 }
 
 /// <summary>
+/// 自动分辨率跟随的目标。
+/// </summary>
+public enum AutomaticDesktopSizeTarget
+{
+    /// <summary>跟随窗口视口。</summary>
+    Window = 0,
+
+    /// <summary>跟随主桌面/当前显示器分辨率。</summary>
+    MainDesktop = 1
+}
+
+/// <summary>
 /// 桌面分身会话设置。
 /// </summary>
 public sealed class SessionSettings
@@ -111,7 +123,22 @@ public sealed class SessionSettings
     public bool SmartSizing { get; set; }
 
     /// <summary>
-    /// 拖动窗口边缘时是否保持 16:9 宽高比。
+    /// 自动分辨率：远程桌面跟随窗口视口或主桌面大小变化。
+    /// 默认关闭，保持用户显式选择的固定分辨率。
+    /// </summary>
+    public bool AutomaticDesktopSize { get; set; }
+
+    /// <summary>
+    /// 自动分辨率跟随的目标。旧设置没有该字段时按「跟随窗口」处理。
+    /// </summary>
+    public AutomaticDesktopSizeTarget AutomaticDesktopTarget { get; set; }
+
+    /// <summary>当前自动分辨率是否跟随主桌面/当前显示器。</summary>
+    public bool UsesMainDesktopAutomaticSize =>
+        AutomaticDesktopSize && AutomaticDesktopTarget == AutomaticDesktopSizeTarget.MainDesktop;
+
+    /// <summary>
+    /// 拖动窗口边缘时是否保持 16:9 宽高比。仅在开启自适应缩放时生效。
     /// </summary>
     public bool KeepAspectRatio { get; set; } = true;
 
@@ -121,7 +148,8 @@ public sealed class SessionSettings
     public bool SendSystemShortcutsToRemote { get; set; } = true;
 
     /// <summary>
-    /// 是否关闭分身声音。切换需重连 RDP。
+    /// 是否关闭分身声音。已连接且音频重定向开启时优先用本机音频会话
+    /// 立即静音/恢复；静音模式建立的连接恢复声音需要重连 RDP。
     /// </summary>
     public bool AudioMuted { get; set; }
 
@@ -129,6 +157,18 @@ public sealed class SessionSettings
     /// 观看模式：仅显示画面，本机键鼠不会进入分身。
     /// </summary>
     public bool WatchMode { get; set; }
+
+    /// <summary>
+    /// 游戏鼠标/相对输入：捕获原始鼠标位移并注入子会话。
+    /// 默认关闭；开关即时生效，不需要重连。
+    /// </summary>
+    public bool RelativeMouseMode { get; set; }
+
+    /// <summary>
+    /// 硬件加速：连接时请求 RDP 共享帧缓冲与硬件解码。
+    /// 默认关闭；切换需要重连。属性不被服务端接受时会自动回退。
+    /// </summary>
+    public bool LocalGraphicsAcceleration { get; set; }
 
     /// <summary>
     /// 窗口是否置顶。
@@ -141,7 +181,7 @@ public sealed class SessionSettings
     /// 默认开启：分身在同一个账户下登录，Windows 会把用户和公共启动项在子会话里再跑一遍；
     /// 单实例程序还会通过协议 / IPC 把窗口拉回主桌面，用户看到的就是「主桌面又冒出来一堆」。
     /// 需要隔离时把这一项关掉：连接前临时禁用、断开时按原样恢复（见 <c>StartupSnoozeService</c>）。
-    /// 启动项隔离属于新功能，默认不启用，避免升级后行为悄然变化。
+    /// 启动项隔离默认关闭（即本项保持 true），避免升级后行为悄然变化。
     /// </summary>
     public bool StartupAppsEnabled { get; set; } = true;
 }
@@ -256,6 +296,12 @@ public sealed class AutomationSettings
     /// 失败或没有就退回手动输入，不会静默改变任何东西。
     /// </summary>
     public bool AutoLoginEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 是否在连接/重连时用 UI Automation 自动填写 Windows 凭据框。
+    /// 默认关闭：只有用户明确需要兜底时才打开；主路径仍由 RDP 直接提交凭据。
+    /// </summary>
+    public bool AutoFillCredentialDialogEnabled { get; set; }
 
     /// <summary>
     /// 自动登录使用的用户名。留空表示使用当前 Windows 账户。

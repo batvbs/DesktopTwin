@@ -1,0 +1,16 @@
+{
+  "DesktopTwin.Input.CaptureReleaseGesture": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Input.InputLease": { "line": 0.90, "branch": 0.85 },
+  "DesktopTwin.Input.InputPacketQueue": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Input.InputWakeSignal": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Input.RelativeInputStatus": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Input.RawMouseDeltas": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Input.RelativeInputActivity": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Interop.RdpDisplayRequestController": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Interop.RdpLocalGraphicsOptions": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Services.AsyncSnapshotRefresh`1": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Services.InputExchangeDeadline": { "line": 0.95, "branch": 0.85 },
+  "DesktopTwin.Services.InputPipeStream": { "line": 0.90, "branch": 0.85 },
+  "DesktopTwin.Services.RelativeInputPump": { "line": 0.95, "branch": 0.90 },
+  "DesktopTwin.Services.RelativeInputTransport": { "line": 0.95, "branch": 0.90 }
+}

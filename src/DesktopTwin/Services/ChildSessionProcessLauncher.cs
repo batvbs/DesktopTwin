@@ -429,6 +429,46 @@ public static class ChildSessionProcessLauncher
     }
 
     /// <summary>
+    /// 排队启动当前分身会话中的输入接收端。
+    /// 启动时校验请求发出时的登录身份，防止会话被注销后同一会话号换了用户。
+    /// </summary>
+    internal static Task LaunchInputReceiverAsync(
+        uint sessionId,
+        string path,
+        string arguments,
+        CancellationToken token,
+        DateTime? expectedLogonTimeUtc = null)
+    {
+        // 调用方若已经固定登录时间就复用它；否则在排队等待 PID 闸门前
+        // 先固定，避免闸门打开时会话号已换了新的登录。
+        var expectedLogon = expectedLogonTimeUtc
+            ?? ChildSessionNativeMethods.TryGetSessionLogonTime(sessionId)
+            ?? throw new InvalidOperationException("无法确认目标分身会话的登录身份。");
+        var fullPath = ValidateExecutablePath(path);
+        return Task.Run(async () =>
+        {
+            await PidLaunchGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                LaunchWithTemporaryTask(
+                    sessionId,
+                    fullPath,
+                    arguments,
+                    Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory,
+                    runAsAdministrator: false,
+                    expectedLogonTimeUtc: expectedLogon,
+                    requireReceiptException: true,
+                    cancellationToken: token);
+            }
+            finally
+            {
+                PidLaunchGate.Release();
+            }
+        }, token);
+    }
+
+    /// <summary>
     /// 清扫上一次异常退出遗留的临时计划任务。
     ///
     /// 正常流程会在启动后立刻删除任务；如果进程在注册与删除之间被结束，任务就会留在系统里。
@@ -1306,17 +1346,21 @@ public static class ChildSessionProcessLauncher
         string workingDirectory,
         bool runAsAdministrator,
         string? taskNamePrefix = null,
-        DateTime? expectedLogonTimeUtc = null)
+        DateTime? expectedLogonTimeUtc = null,
+        bool requireReceiptException = false,
+        CancellationToken cancellationToken = default)
     {
         // 会话可能在用户点击后被重建，启动前必须确认目标会话号仍然有效，
         // 否则会把程序启动到一个已经注销的会话里（表现为「点了没反应」）。
         var actualChildSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
         if (actualChildSessionId != childSessionId)
         {
-            throw new InvalidOperationException(
-                $"目标分身会话已发生变化。请求会话为 {childSessionId}，当前会话为 "
-                + (actualChildSessionId?.ToString(CultureInfo.InvariantCulture) ?? "无")
-                + "。");
+            var message = $"目标分身会话已发生变化。请求会话为 {childSessionId}，当前会话为 "
+                          + (actualChildSessionId?.ToString(CultureInfo.InvariantCulture) ?? "无")
+                          + "。";
+            throw requireReceiptException
+                ? new SessionLaunchReceiptMismatchException(message)
+                : new InvalidOperationException(message);
         }
 
         if (expectedLogonTimeUtc is { } expectedLogonTime)
@@ -1326,11 +1370,13 @@ public static class ChildSessionProcessLauncher
                 || expectedLogonTime == default
                 || actual.Ticks != expectedLogonTime.Ticks)
             {
-                throw new InvalidOperationException(
-                    $"目标分身会话的登录身份已发生变化。请求登录时间 "
-                    + $"{expectedLogonTime:O}，当前登录时间 "
-                    + (actualLogonTime?.ToString("O", CultureInfo.InvariantCulture) ?? "未知")
-                    + "。");
+                var message = $"目标分身会话的登录身份已发生变化。请求登录时间 "
+                              + $"{expectedLogonTime:O}，当前登录时间 "
+                              + (actualLogonTime?.ToString("O", CultureInfo.InvariantCulture) ?? "未知")
+                              + "。";
+                throw requireReceiptException
+                    ? new SessionLaunchReceiptMismatchException(message)
+                    : new InvalidOperationException(message);
             }
         }
 
@@ -1405,6 +1451,10 @@ public static class ChildSessionProcessLauncher
                 TaskLogonInteractiveToken,
                 null);
             taskRegistered = true;
+
+            // 注册期间可能已被取消；此时任务定义仍由 finally 清理，
+            // 但不能再 RunEx 启动接收端。
+            cancellationToken.ThrowIfCancellationRequested();
 
             dynamic registeredTask = registeredTaskObject;
             runningTaskObject = registeredTask.RunEx(

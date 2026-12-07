@@ -224,6 +224,7 @@ internal static class RdpWgcCapture
         CaptureSession? session = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             session = AcquireSession(topLevelWindow);
             var wait = await WaitForFrameAsync(session, cancellationToken)
                 .ConfigureAwait(false);
@@ -237,6 +238,7 @@ internal static class RdpWgcCapture
                 session.Release();
                 session = null;
                 Reset(topLevelWindow);
+                cancellationToken.ThrowIfCancellationRequested();
                 session = AcquireSession(topLevelWindow);
                 wait = await WaitForFrameAsync(session, cancellationToken)
                     .ConfigureAwait(false);

@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -30,6 +31,7 @@ public partial class MainWindowViewModel : ObservableObject
     private const double DefaultWindowWidth = 1280d;
     private const double SmallWindowWidth = 500d;
     private const long SessionAgentStartupReconcileIntervalMs = 10_000;
+    private static readonly TimeSpan McpElevationConsentTimeout = TimeSpan.FromSeconds(60);
 
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
@@ -50,10 +52,14 @@ public partial class MainWindowViewModel : ObservableObject
     private GlobalHotkeyService? _globalHotkey;
     private McpLoopbackServer? _mcpServer;
     private string _mcpAccessToken = string.Empty;
+    private readonly SemaphoreSlim _mcpElevationConsentGate = new(1, 1);
     private bool _mcpTokenRotationNoticeShown;
     private Window? _hotkeyWindow;
     private DiagnosticsWindow? _diagnosticsWindow;
     private bool _startRequested;
+    private bool _resetInProgress;
+    private bool _mcpStoppedForReset;
+    private bool _mcpWasListeningBeforeReset;
     private bool _uuSwitchInProgress;
 
     [ObservableProperty]
@@ -79,6 +85,12 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _isRdpConnected;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StartOrHideCommand))]
+    [NotifyPropertyChangedFor(nameof(StartOrHideButtonText))]
+    [NotifyPropertyChangedFor(nameof(StartOrHideButtonToolTip))]
+    private bool _isLoginComplete;
+
+    [ObservableProperty]
     private bool _isConnectionPromptVisible = true;
 
     [ObservableProperty]
@@ -94,10 +106,15 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _startupAppsEnabled;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
     private bool _isAdaptive = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
     private bool _keepAspectRatio = true;
+
+    [ObservableProperty]
+    private bool _isLocalGraphicsAccelerationEnabled;
 
     [ObservableProperty]
     private WindowPosition? _normalWindowPosition;
@@ -119,11 +136,15 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(WatchModeButtonText))]
+    [NotifyPropertyChangedFor(nameof(WatchModeButtonShortText))]
     [NotifyPropertyChangedFor(nameof(WatchModeButtonToolTip))]
     [NotifyCanExecuteChangedFor(nameof(SwitchWindowCommand))]
     [NotifyCanExecuteChangedFor(nameof(ShowDesktopCommand))]
     [NotifyCanExecuteChangedFor(nameof(ShowTaskViewCommand))]
     private bool _isWatchModeEnabled;
+
+    [ObservableProperty]
+    private bool _isRelativeMouseModeEnabled;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AudioButtonToolTip))]
@@ -158,15 +179,30 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AutoLoginMenuHeader))]
+    [NotifyPropertyChangedFor(nameof(CanShowAutoFillCredentialDialog))]
     private bool _autoLoginEnabled;
 
     [ObservableProperty]
+    private bool _autoFillCredentialDialogEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanShowAutoFillCredentialDialog))]
     private bool _hasAutoLoginPassword;
+
+    /// <summary>
+    /// 自动填凭证框只在自动登录真正可用（已启用且已保存密码）时显示，
+    /// 避免默认状态下菜单里多出一个无效开关。
+    /// </summary>
+    public bool CanShowAutoFillCredentialDialog =>
+        AutoLoginEnabled && HasAutoLoginPassword;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(McpMenuHeader))]
     [NotifyPropertyChangedFor(nameof(WatchModeButtonToolTip))]
     private bool _mcpEnabled;
+
+    [ObservableProperty]
+    private bool _allowMcpElevated;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyMcpClientConfigCommand))]
@@ -187,11 +223,13 @@ public partial class MainWindowViewModel : ObservableObject
         _startupAppsEnabled = settings.Current.Session.StartupAppsEnabled;
         _isAdaptive = childSessionService.SmartSizingEnabled;
         _keepAspectRatio = childSessionService.KeepAspectRatio;
+        _isLocalGraphicsAccelerationEnabled = childSessionService.LocalGraphicsAccelerationEnabled;
         _normalWindowPosition = childSessionService.NormalWindowPosition;
         _smallWindowPosition = childSessionService.SmallWindowPosition;
         _sendSystemShortcutsToRemote = childSessionService.SendSystemShortcutsToRemote;
         _isAudioMuted = childSessionService.AudioMuted;
         _isWatchModeEnabled = childSessionService.WatchModeEnabled;
+        _isRelativeMouseModeEnabled = childSessionService.RelativeMouseModeEnabled;
         _isSmallWindowMode = settings.Current.Window.SmallWindowMode;
 
         foreach (var target in settings.Current.Launch.Targets)
@@ -205,8 +243,11 @@ public partial class MainWindowViewModel : ObservableObject
         _uuViewSwitchEnabled = settings.Current.Automation.UuViewSwitchEnabled;
         _uuViewLockEnabled = settings.Current.Automation.UuViewLockEnabled;
         _autoLoginEnabled = settings.Current.Automation.AutoLoginEnabled;
+        _autoFillCredentialDialogEnabled =
+            settings.Current.Automation.AutoFillCredentialDialogEnabled;
         _hasAutoLoginPassword = childSessionService.AutoLogin?.HasStoredPassword == true;
         _mcpEnabled = settings.Current.Mcp.Enabled;
+        AllowMcpElevated = McpTokenStore.TryReadState().AllowElevated;
 
         // 管道名/端口仍保存在设置里；访问令牌改放管理员 ACL 保护的独立文件。
         if (McpSecretStore.Ensure(settings.Current.Mcp))
@@ -218,9 +259,11 @@ public partial class MainWindowViewModel : ObservableObject
         {
             try
             {
-                _mcpAccessToken = McpTokenStore.Ensure(
+                var state = McpTokenStore.Ensure(
                     settings.SettingsPath,
                     createIfMissing: true);
+                _mcpAccessToken = state.Token;
+                AllowMcpElevated = state.AllowElevated;
             }
             catch (Exception exception)
             {
@@ -346,9 +389,27 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 标题栏上观看/控制切换按钮显示的文字：显示**当前**所处的模式。
     /// </summary>
+    /// <summary>
+    /// 标题栏主按钮：登录完成后显示“隐藏”，否则显示“启动”。
+    /// </summary>
+    public ICommand StartOrHideCommand => IsLoginComplete ? HideCommand : StartCommand;
+
+    public string StartOrHideButtonText => IsLoginComplete
+        ? Locale.Get("Main.Hide")
+        : Locale.Get("Main.Start");
+
+    public string StartOrHideButtonToolTip => IsLoginComplete
+        ? Locale.Get("Main.Hide.ToolTip")
+        : Locale.Get("Main.Start.ToolTip");
+
     public string WatchModeButtonText => IsWatchModeEnabled
         ? Locale.Get("Main.WatchMode.Watch")
         : Locale.Get("Main.WatchMode.Control");
+
+    /// <summary>标题栏使用短文案，避免压缩其它按钮；全屏工具条仍使用完整文案。</summary>
+    public string WatchModeButtonShortText => IsWatchModeEnabled
+        ? Locale.Get("Main.WatchMode.WatchShort")
+        : Locale.Get("Main.WatchMode.ControlShort");
 
     /// <summary>
     /// 观看/控制切换按钮的提示：说明当前模式，并告知点击后的去向。
@@ -374,36 +435,51 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 当前分辨率是否为 1920 × 1080。
     /// </summary>
+    public bool IsAutomaticResolution => _settings.Current.Session.AutomaticDesktopSize;
+
+    public bool IsAutomaticFullscreenResolution =>
+        _settings.Current.Session.UsesMainDesktopAutomaticSize;
+
+    public bool IsAutomaticWindowResolution =>
+        IsAutomaticResolution && !IsAutomaticFullscreenResolution;
+
+    public bool IsFixedResolution => !IsAutomaticResolution;
+
     public bool IsDefaultResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1920
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1920
         && _settings.Current.Session.DesktopHeight == 1080;
 
     /// <summary>
     /// 当前分辨率是否为 2560 × 1440。
     /// </summary>
     public bool IsQuadHdResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 2560
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 2560
         && _settings.Current.Session.DesktopHeight == 1440;
 
     /// <summary>
     /// 当前分辨率是否为 1600 × 900。
     /// </summary>
     public bool IsHdPlusResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1600
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1600
         && _settings.Current.Session.DesktopHeight == 900;
 
     /// <summary>
     /// 当前分辨率是否为 1280 × 720。
     /// </summary>
     public bool IsHdResolutionSelected =>
-        _settings.Current.Session.DesktopWidth == 1280
+        IsFixedResolution
+        && _settings.Current.Session.DesktopWidth == 1280
         && _settings.Current.Session.DesktopHeight == 720;
 
     /// <summary>
     /// 当前分辨率不在预设列表里，也就是用户自定义的尺寸。
     /// </summary>
     public bool IsCustomResolutionSelected =>
-        !IsDefaultResolutionSelected
+        IsFixedResolution
+        && !IsDefaultResolutionSelected
         && !IsQuadHdResolutionSelected
         && !IsHdPlusResolutionSelected
         && !IsHdResolutionSelected;
@@ -411,8 +487,11 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// 当前分辨率的显示文本，形如 <c>1920 × 1080</c>。
     /// </summary>
-    public string CurrentResolutionText =>
-        $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
+    public string CurrentResolutionText => IsAutomaticFullscreenResolution
+        ? Locale.Get("Menu.Resolution.AutomaticFullscreen")
+        : IsAutomaticResolution
+            ? Locale.Get("Menu.Resolution.Automatic")
+            : $"{_settings.Current.Session.DesktopWidth} × {_settings.Current.Session.DesktopHeight}";
 
     /// <summary>
     /// 分身桌面的宽高比。窗口锁定与全屏黑边都按它算——DesktopTwin 的分辨率可配，
@@ -423,11 +502,22 @@ public partial class MainWindowViewModel : ObservableObject
         get
         {
             var session = _settings.Current.Session;
-            return session.DesktopHeight > 0
-                ? (double)session.DesktopWidth / session.DesktopHeight
+            var size = session.AutomaticDesktopSize
+                ? _childSessionService.RenderedDesktopSize
+                : new System.Drawing.Size(session.DesktopWidth, session.DesktopHeight);
+            return size.Height > 0
+                ? (double)size.Width / size.Height
                 : 16d / 9d;
         }
     }
+
+    /// <summary>
+    /// 「保持宽高比」只在开启自适应缩放时生效。
+    /// 自动跟随窗口时，视口必须能跟着窗口任意变大/变小，不能被旧桌面比例限制；
+    /// 自动（全屏）和固定分辨率仍保留等比行为。
+    /// </summary>
+    public bool EffectiveKeepAspectRatio =>
+        KeepAspectRatio && IsAdaptive && !IsAutomaticWindowResolution;
 
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
@@ -724,6 +814,14 @@ public partial class MainWindowViewModel : ObservableObject
         bool showErrors,
         bool disclose)
     {
+        // 清空数据流程已经注销分身、即将删除配置；等待启动项恢复期间
+        // MCP 或界面命令都不能再开一个新会话。
+        if (_resetInProgress)
+        {
+            AppLog.Info("正在清空数据，忽略新的启动请求。");
+            return false;
+        }
+
         using var operation = _childSessionService.BeginSessionOperation(cancellationToken);
 
         // 上次异常退出可能留下尚未恢复的启动项。恢复失败只记录日志，
@@ -1058,6 +1156,27 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 切换是否自动允许 MCP 提权操作；值保存在受保护的令牌文件中。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleMcpElevated()
+    {
+        var target = !AllowMcpElevated;
+        try
+        {
+            var state = McpTokenStore.SetAllowElevated(_settings.SettingsPath, target);
+            AdoptMcpTokenState(state);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("保存 MCP 提权开关失败。", exception);
+            // 菜单已经先切换了勾选状态；持久化失败时通知绑定回到真实值。
+            OnPropertyChanged(nameof(AllowMcpElevated));
+            ShowError(exception);
+        }
+    }
+
+    /// <summary>
     /// 复制可直接粘贴到 MCP 客户端配置里的 JSON。
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanCopyMcpClientConfig))]
@@ -1099,6 +1218,159 @@ public partial class MainWindowViewModel : ObservableObject
         {
             ShowError(exception);
         }
+    }
+
+    private void AdoptMcpTokenState(McpTokenStore.McpTokenState state)
+    {
+        AllowMcpElevated = state.AllowElevated;
+        if (string.Equals(state.Token, _mcpAccessToken, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (_mcpServer is not null)
+        {
+            try
+            {
+                _mcpServer.Dispose();
+            }
+            catch (Exception exception)
+            {
+                // 停止未确认成功时保留引用，后续 Stop/重试仍能访问它；
+                // 不要在这个状态下启动第二个监听器。
+                AppLog.Warn("令牌轮换后停止旧 MCP 监听器失败，保留旧实例。", exception);
+                _mcpEnablementCoordinator.RollbackAfterFailure(
+                    Locale.Get("Notify.McpFailed.Title"),
+                    exception.GetBaseException().Message,
+                    notifyUser: false,
+                    failureException: exception);
+                return;
+            }
+
+            _mcpServer = null;
+            IsMcpListening = false;
+        }
+
+        _mcpAccessToken = state.Token;
+        _settings.Current.Mcp.AccessToken = state.Token;
+
+        if (McpEnabled)
+        {
+            try
+            {
+                ApplyMcpService(
+                    notifyUser: false,
+                    notifySuccess: false,
+                    rollbackOnFailure: false);
+            }
+            catch (Exception exception)
+            {
+                // 旧监听器已经停止，替换启动失败时必须走统一回滚，
+                // 不能把 MCP 留在“已启用但没有监听器”的状态。
+                AppLog.Error("令牌轮换后重启 MCP 失败，将回滚。", exception);
+                _mcpEnablementCoordinator.RollbackAfterFailure(
+                    Locale.Get("Notify.McpFailed.Title"),
+                    exception.GetBaseException().Message,
+                    notifyUser: false,
+                    failureException: exception);
+            }
+        }
+        else
+        {
+            UpdateMcpStatus();
+            if (!_mcpTokenRotationNoticeShown)
+            {
+                _mcpTokenRotationNoticeShown = NotifyIfMcpTokenRotated();
+            }
+        }
+    }
+
+    /// <summary>
+    /// MCP 提权请求的显式授权入口。同一时间只显示一个授权窗口。
+    /// </summary>
+    private async Task<bool> RequestMcpElevationAsync(
+        McpElevationRequest request,
+        CancellationToken cancellationToken)
+    {
+        await _mcpElevationConsentGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (AllowMcpElevated)
+            {
+                return true;
+            }
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is null)
+            {
+                return false;
+            }
+
+            if (dispatcher.CheckAccess())
+            {
+                return await ShowMcpElevationDialogAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+
+            var operation = dispatcher.InvokeAsync(
+                () => ShowMcpElevationDialogAsync(request, cancellationToken),
+                DispatcherPriority.Normal,
+                cancellationToken);
+            return await (await operation.Task.ConfigureAwait(false)).ConfigureAwait(false);
+        }
+        finally
+        {
+            _mcpElevationConsentGate.Release();
+        }
+    }
+
+    private async Task<bool> ShowMcpElevationDialogAsync(
+        McpElevationRequest request,
+        CancellationToken cancellationToken)
+    {
+        using var consentTimeout =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        consentTimeout.CancelAfter(McpElevationConsentTimeout);
+
+        var result = await Dialogs.ConfirmWithCheckboxAsync(
+            Locale.Get("Mcp.Elevation.Message"),
+            request.Details,
+            Locale.Get("Mcp.Elevation.Title"),
+            Locale.Get("Mcp.Elevation.Allow"),
+            Locale.Get("Mcp.Elevation.DontAsk"),
+            Locale.Get("Common.Cancel"),
+            consentTimeout.Token).ConfigureAwait(true);
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        if (consentTimeout.IsCancellationRequested)
+        {
+            AppLog.Info("MCP 提权授权等待超过 60 秒，已按拒绝处理。");
+            return false;
+        }
+
+        if (result.Confirmed && result.Checked)
+        {
+            try
+            {
+                var state = McpTokenStore.SetAllowElevated(_settings.SettingsPath, true);
+                AdoptMcpTokenState(state);
+            }
+            catch (Exception exception)
+            {
+                // 允许本次操作，但自动允许写入失败；下次仍会询问。
+                AppLog.Warn("保存 MCP 提权开关失败，本次授权仍然有效。", exception);
+                ShowNotification(
+                    Locale.Get("Notify.McpElevationSaveFailed.Title"),
+                    Locale.Get("Notify.McpElevationSaveFailed.Message"),
+                    InfoBarSeverity.Warning,
+                    TimeSpan.FromSeconds(8));
+            }
+        }
+
+        return result.Confirmed;
     }
 
     /// <summary>
@@ -1586,6 +1858,19 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 启用/关闭“自动填充凭证框”。默认关闭；关闭时仍保留自动登录的
+    /// 主路径（RDP 直接提交凭据），只是不再用 UI Automation 填系统弹窗。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleAutoFillCredentialDialog()
+    {
+        AutoFillCredentialDialogEnabled = !AutoFillCredentialDialogEnabled;
+        _settings.Current.Automation.AutoFillCredentialDialogEnabled =
+            AutoFillCredentialDialogEnabled;
+        _settings.SaveSoon();
+    }
+
+    /// <summary>
     /// 设置（或更新）自动登录密码，并立即校验一次。
     /// </summary>
     [RelayCommand]
@@ -1891,9 +2176,11 @@ public partial class MainWindowViewModel : ObservableObject
             }
 
             var previousAccessToken = _mcpAccessToken;
-            _mcpAccessToken = McpTokenStore.Ensure(
+            var tokenState = McpTokenStore.Ensure(
                 _settings.SettingsPath,
                 createIfMissing: true);
+            _mcpAccessToken = tokenState.Token;
+            AllowMcpElevated = tokenState.AllowElevated;
             settings.AccessToken = _mcpAccessToken;
             _mcpTokenRotationNoticeShown = NotifyIfMcpTokenRotated();
 
@@ -1929,7 +2216,9 @@ public partial class MainWindowViewModel : ObservableObject
                     _childSessionService,
                     StartFromMcpAsync,
                     LogoffFromMcpAsync,
-                    Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+                    Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher,
+                    () => AllowMcpElevated,
+                    RequestMcpElevationAsync);
                 _mcpServer = new McpLoopbackServer(
                     _mcpAccessToken,
                     settings.Port,
@@ -2057,6 +2346,7 @@ public partial class MainWindowViewModel : ObservableObject
         if (server is null)
         {
             IsMcpListening = false;
+            _childSessionService.ResetWgcCapture();
             return;
         }
 
@@ -2077,6 +2367,12 @@ public partial class MainWindowViewModel : ObservableObject
         {
             IsMcpListening = server.IsListening;
             throw;
+        }
+        finally
+        {
+            // 先停监听器再清理 WGC；若在停止过程中有截图恢复执行，
+            // 这里仍能把新登记的捕获会话释放掉。
+            _childSessionService.ResetWgcCapture();
         }
     }
 
@@ -2161,6 +2457,30 @@ public partial class MainWindowViewModel : ObservableObject
 
 
     /// <summary>
+    /// 切换为自动分辨率：远端桌面跟随窗口视口大小。
+    /// </summary>
+    [RelayCommand]
+    private void UseAutomaticResolution()
+    {
+        if (Execute(_childSessionService.UseAutomaticDesktopSize))
+        {
+            NotifyResolutionChanged();
+        }
+    }
+
+    /// <summary>
+    /// 切换为自动（全屏）：跟随当前显示器/主桌面分辨率。
+    /// </summary>
+    [RelayCommand]
+    private void UseAutomaticFullscreenResolution()
+    {
+        if (Execute(_childSessionService.UseAutomaticFullscreenDesktopSize))
+        {
+            NotifyResolutionChanged();
+        }
+    }
+
+    /// <summary>
     /// 切换分辨率。参数形如 <c>1920x1080</c>。
     /// </summary>
     [RelayCommand]
@@ -2209,6 +2529,10 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void NotifyResolutionChanged()
     {
+        OnPropertyChanged(nameof(IsAutomaticResolution));
+        OnPropertyChanged(nameof(IsAutomaticFullscreenResolution));
+        OnPropertyChanged(nameof(IsAutomaticWindowResolution));
+        OnPropertyChanged(nameof(IsFixedResolution));
         OnPropertyChanged(nameof(IsDefaultResolutionSelected));
         OnPropertyChanged(nameof(IsQuadHdResolutionSelected));
         OnPropertyChanged(nameof(IsHdPlusResolutionSelected));
@@ -2216,6 +2540,7 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsCustomResolutionSelected));
         OnPropertyChanged(nameof(CurrentResolutionText));
         OnPropertyChanged(nameof(DesktopAspectRatio));
+        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
     }
 
     [RelayCommand]
@@ -2249,6 +2574,19 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         KeepAspectRatio = _childSessionService.KeepAspectRatio;
+        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
+    }
+
+    [RelayCommand]
+    private void ToggleLocalGraphicsAcceleration()
+    {
+        if (!Execute(() => _childSessionService.SetLocalGraphicsAcceleration(
+                !IsLocalGraphicsAccelerationEnabled)))
+        {
+            return;
+        }
+
+        IsLocalGraphicsAccelerationEnabled = _childSessionService.LocalGraphicsAccelerationEnabled;
     }
 
     [RelayCommand(CanExecute = nameof(CanToggleSendSystemShortcutsToRemote))]
@@ -2312,23 +2650,50 @@ public partial class MainWindowViewModel : ObservableObject
             enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
     }
 
+    [RelayCommand]
+    private void ToggleRelativeMouseMode()
+    {
+        var enabled = !IsRelativeMouseModeEnabled;
+        if (!Execute(() => _childSessionService.SetRelativeMouseMode(enabled)))
+        {
+            IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
+            return;
+        }
+
+        IsRelativeMouseModeEnabled = _childSessionService.RelativeMouseModeEnabled;
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Get(IsRelativeMouseModeEnabled
+                ? "Notify.RelativeMouse.Requested"
+                : "Notify.RelativeMouse.Disabled"),
+            IsRelativeMouseModeEnabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
+    }
+
     [RelayCommand(CanExecute = nameof(CanToggleAudioMuted))]
     private void ToggleAudioMuted()
     {
         try
         {
-            var reconnectStarted = _childSessionService.SetAudioMuted(!IsAudioMuted);
+            var audioResult = _childSessionService.SetAudioMuted(!IsAudioMuted);
             IsAudioMuted = _childSessionService.AudioMuted;
-            IsAudioReconnectPending = reconnectStarted;
+            IsAudioReconnectPending = audioResult.ReconnectStarted;
             UpdateConnectionStatus();
 
             ShowNotification(
-            reconnectStarted ? Locale.Get("Notify.AudioApplying") : Locale.Get("Notify.AudioSaved"),
-                reconnectStarted
-                ? Locale.Get("Notify.Audio.Applying")
-                : IsAudioMuted
-                    ? Locale.Get("Notify.Audio.NextConnect.Muted")
-                    : Locale.Get("Notify.Audio.NextConnect.On"),
+                audioResult.ReconnectStarted
+                    ? Locale.Get("Notify.AudioApplying")
+                    : audioResult.AppliedImmediately
+                        ? Locale.Get("Notify.AudioApplied")
+                        : Locale.Get("Notify.AudioSaved"),
+                audioResult.ReconnectStarted
+                    ? Locale.Get("Notify.Audio.Applying")
+                    : audioResult.AppliedImmediately
+                        ? IsAudioMuted
+                            ? Locale.Get("Notify.AudioApplied.Muted")
+                            : Locale.Get("Notify.AudioApplied.On")
+                        : IsAudioMuted
+                            ? Locale.Get("Notify.Audio.NextConnect.Muted")
+                            : Locale.Get("Notify.Audio.NextConnect.On"),
                 InfoBarSeverity.Informational);
         }
         catch (Exception exception)
@@ -2482,6 +2847,199 @@ public partial class MainWindowViewModel : ObservableObject
         {
             ShowError(exception);
         }
+    }
+
+    [RelayCommand]
+    private async Task ExitPreserveSessionAsync()
+    {
+        var confirmed = await Dialogs.ConfirmAsync(
+            Locale.Get("Diag.ExitPreserveSession.Message"),
+            Locale.Get("Menu.Diagnostics.ExitPreserveSession"));
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            var restore = await _childSessionService
+                .RestoreStartupIsolationForPreservedExitAsync();
+            if (!restore.Success)
+            {
+                // 单项失败不阻止退出；恢复核心已经继续处理后续项。
+                AppLog.Warn("保留分身退出前启动项恢复不完整，仍继续退出："
+                            + restore.Message
+                            + " | "
+                            + string.Join(" | ", restore.Warnings));
+            }
+        }
+        catch (Exception exception)
+        {
+            // 恢复流程异常也不能阻止“保留分身退出”。
+            AppLog.Warn("保留分身退出前恢复启动项发生异常，仍继续退出。", exception);
+        }
+
+        _childSessionService.PreserveSessionOnExit();
+        ShutdownApplication();
+    }
+
+    [RelayCommand]
+    private async Task ExitAndResetDataAsync()
+    {
+        var confirmed = await Dialogs.ConfirmAsync(
+            Locale.Get("Diag.ExitAndResetData.Message"),
+            Locale.Get("Menu.Diagnostics.ExitAndResetData"));
+        if (!confirmed)
+        {
+            return;
+        }
+
+        // 从确认开始直到进程退出，都不允许再启动或恢复会话：等待启动项恢复
+        // 的对话框可能停留很久，期间 MCP 仍可能尝试连接。先暂停服务层入口，
+        // 再关闭 MCP 监听，最后才注销分身。
+        _resetInProgress = true;
+        _childSessionService.SuspendSessionStarts();
+        _mcpWasListeningBeforeReset = _mcpServer?.IsListening == true;
+        _mcpStoppedForReset = _mcpServer is not null;
+        var shutdownStarted = false;
+        try
+        {
+            // 放在 try 内：停止 MCP 失败时也要走 finally 恢复启动能力，
+            // 不能把程序留在“服务已暂停、MCP 已关，但进程还在”的状态。
+            StopMcpService();
+
+            // 先正常注销并恢复启动项，避免删除仍在使用的 Agent/日志。
+            await _childSessionService.LogoffAndHideAsync();
+            var restore = await _childSessionService
+                .RestoreStartupIsolationForResetAsync();
+
+            while (!restore.Success)
+            {
+                var choice = await Dialogs.ChooseAsync(
+                    Locale.Format(
+                        "Diag.RestoreIncomplete.Message",
+                        FormatStartupRestoreFailures(restore)),
+                    Locale.Get("Diag.RestoreIncomplete.Title"),
+                    Locale.Get("Common.Retry"),
+                    Locale.Get("Common.Ignore"));
+
+                if (choice == DialogChoice.Primary)
+                {
+                    restore = await _childSessionService
+                        .RestoreStartupIsolationForResetAsync();
+                    continue;
+                }
+
+                if (choice == DialogChoice.Secondary)
+                {
+                    AppLog.Warn("用户选择忽略启动项恢复不完整，继续清空数据："
+                                + restore.Message
+                                + " | "
+                                + string.Join(" | ", restore.Warnings));
+                    break;
+                }
+
+                // 取消：放弃整个清空流程。
+                return;
+            }
+
+            // “清空配置和数据”同时尝试把系统 Child Sessions 开关恢复为禁用。
+            // 这是尽力而为：该接口在某些系统上可能持续失败，不能因此让用户
+            // 永远无法完成清空；失败只记日志，继续删除用户数据。
+            try
+            {
+                _childSessionService.DisableChildSessionsFeature();
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("清空数据时禁用子会话失败，继续清理。", exception);
+            }
+
+            if (!DataResetCommand.TryLaunch(Environment.ProcessId))
+            {
+                // 主窗口已在注销流程里隐藏，InfoBar 通知用户看不到。
+                await Dialogs.ErrorAsync(
+                    Locale.Get("Notify.ResetDataFailed.Message"),
+                    Locale.Get("Notify.ResetDataFailed.Title"));
+                return;
+            }
+
+            // Shutdown 正常返回（或进程直接退出）后才保留禁止启动的标记；
+            // 若启动关闭时抛异常，finally 会恢复启动能力，避免永久卡死。
+            ShutdownApplication();
+            shutdownStarted = true;
+        }
+        catch (Exception exception)
+        {
+            ShowError(exception);
+        }
+        finally
+        {
+            // 成功路径会把标记保留到进程退出；取消或失败则恢复启动能力，
+            // 并重新打开为清空数据而停止的 MCP 监听。
+            if (!shutdownStarted)
+            {
+                _resetInProgress = false;
+                _childSessionService.ResumeSessionStarts();
+                RestoreMcpAfterAbortedReset();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 清空数据在注销前被取消或失败时，恢复原先正在监听的 MCP 服务；
+    /// 用户本来就没开 MCP，或者已经关掉开关时只刷新状态。
+    /// </summary>
+    private void RestoreMcpAfterAbortedReset()
+    {
+        if (!_mcpStoppedForReset)
+        {
+            return;
+        }
+
+        _mcpStoppedForReset = false;
+        var shouldRestart = _mcpWasListeningBeforeReset && McpEnabled;
+        _mcpWasListeningBeforeReset = false;
+        if (!shouldRestart)
+        {
+            UpdateMcpStatus();
+            return;
+        }
+
+        try
+        {
+            ApplyMcpService(
+                notifyUser: false,
+                notifySuccess: false,
+                rollbackOnFailure: false);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("取消清空数据后恢复 MCP 监听失败。", exception);
+            UpdateMcpStatus();
+        }
+    }
+
+    private static string FormatStartupRestoreFailures(StartupSnoozeResult result)
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(result.Message))
+        {
+            lines.Add(result.Message);
+        }
+
+        lines.AddRange(result.Warnings);
+        return string.Join("\n", lines.Distinct(StringComparer.Ordinal));
+    }
+
+    private void ShutdownApplication()
+    {
+        if (_hotkeyWindow is MainWindow mainWindow)
+        {
+            mainWindow.AllowClose = true;
+        }
+
+        Application.Current?.Shutdown();
     }
 
     private async Task ExecuteAsync(Func<Task> action)
@@ -2826,7 +3384,7 @@ public partial class MainWindowViewModel : ObservableObject
             }));
     }
 
-    private void OnAudioReconnectCompleted(object? sender, EventArgs e)
+    private void OnAudioReconnectCompleted(object? sender, bool confirmed)
     {
         _ = Application.Current.Dispatcher.BeginInvoke(
             DispatcherPriority.Normal,
@@ -2835,11 +3393,21 @@ public partial class MainWindowViewModel : ObservableObject
                 IsAudioReconnectPending = false;
                 IsAudioMuted = _childSessionService.AudioMuted;
                 UpdateConnectionStatus();
+                if (!confirmed)
+                {
+                    ShowNotification(
+                        Locale.Get("Notify.AudioSwitchFailed.Title"),
+                        Locale.Get("Svc.Status.AudioUnconfirmed"),
+                        InfoBarSeverity.Warning,
+                        TimeSpan.FromSeconds(8));
+                    return;
+                }
+
                 ShowNotification(
-            IsAudioMuted ? Locale.Get("Notify.Muted.Title") : Locale.Get("Notify.SoundOn.Title"),
+                    IsAudioMuted ? Locale.Get("Notify.Muted.Title") : Locale.Get("Notify.SoundOn.Title"),
                     IsAudioMuted
-                ? Locale.Get("Notify.Muted.Message")
-                : Locale.Get("Notify.SoundOn.Message"),
+                        ? Locale.Get("Notify.Muted.Message")
+                        : Locale.Get("Notify.SoundOn.Message"),
                     InfoBarSeverity.Success);
             }));
     }
@@ -2858,6 +3426,34 @@ public partial class MainWindowViewModel : ObservableObject
             TimeSpan.FromSeconds(12));
         return true;
     }
+
+    internal void NotifyRelativeInputReady() =>
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Get("Notify.RelativeMouse.Requested"),
+            InfoBarSeverity.Informational,
+            TimeSpan.FromSeconds(8));
+
+    internal void NotifyRelativeInputFailure(string error) =>
+        ShowNotification(
+            Locale.Get("Menu.RelativeMouseMode"),
+            Locale.Format("Notify.RelativeMouse.ChannelFailed", error),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
+
+    internal void NotifyAutomaticResolutionUnavailable() =>
+        ShowNotification(
+            Locale.Get("Notify.AutomaticResolution.Title"),
+            Locale.Get("Notify.AutomaticResolution.Message"),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(10));
+
+    internal void NotifyAutomaticResolutionReconnecting() =>
+        ShowNotification(
+            Locale.Get("Notify.AutomaticResolution.ReconnectingTitle"),
+            Locale.Get("Notify.AutomaticResolution.Reconnecting"),
+            InfoBarSeverity.Informational,
+            TimeSpan.FromSeconds(10));
 
     private void ShowNotification(
         string title,
@@ -2895,10 +3491,12 @@ public partial class MainWindowViewModel : ObservableObject
         IsTopmost = _childSessionService.TopmostEnabled;
         IsAdaptive = _childSessionService.SmartSizingEnabled;
         KeepAspectRatio = _childSessionService.KeepAspectRatio;
+        IsLocalGraphicsAccelerationEnabled = _childSessionService.LocalGraphicsAccelerationEnabled;
         SendSystemShortcutsToRemote = _childSessionService.SendSystemShortcutsToRemote;
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         IsAudioMuted = _childSessionService.AudioMuted;
         IsRdpConnected = connectedState == 1;
+        IsLoginComplete = !IsSessionClosing && _childSessionService.IsLoginComplete;
         UpdateMcpStatus();
         IsConnectionPromptVisible = IsSessionClosing || (connectedState == 0 && !_startRequested);
 
