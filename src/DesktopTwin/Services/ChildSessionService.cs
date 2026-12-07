@@ -1711,7 +1711,8 @@ public sealed class ChildSessionService : IDisposable
                     if (_disposed
                         || SessionStartsSuspended
                         || settingsGenerationBeforeWait != _settingsReconnectGeneration
-                        || sessionIdBeforeWait != ChildSessionId
+                        || (sessionIdBeforeWait is not null
+                            && sessionIdBeforeWait != ChildSessionId)
                         || ConnectedState != 1)
                     {
                         AppLog.Info("静音操作等待期间连接已变化，放弃本次重试。");
