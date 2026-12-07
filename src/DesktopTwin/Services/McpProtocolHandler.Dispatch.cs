@@ -1,0 +1,419 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace DesktopTwin.Services;
+
+internal sealed partial class McpProtocolHandler
+{
+    private async Task<JsonObject> InvokeToolAsync(
+        JsonNode? id,
+        JsonObject parameters,
+        CancellationToken cancellationToken)
+    {
+        var toolName = ReadString(parameters["name"]) ?? "unknown";
+        var started = Stopwatch.GetTimestamp();
+        var response = await CallToolAsync(id, parameters, cancellationToken)
+            .ConfigureAwait(false);
+        RecordToolCall(
+            toolName,
+            (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+            response);
+
+        if (!string.Equals(toolName, "desktop_launch_process", StringComparison.Ordinal)
+            || parameters["arguments"] is not JsonObject launchArguments
+            || launchArguments["waitForWindow"] is not JsonObject windowCondition
+            || IsToolError(response))
+        {
+            return response;
+        }
+
+        var timeoutMs = (int)(ReadInteger(launchArguments["waitTimeoutMs"]) ?? 10000);
+        if (timeoutMs is < 100 or > 120000)
+        {
+            timeoutMs = 10000;
+        }
+
+        var wait = await WaitForLaunchedWindowAsync(
+                windowCondition,
+                timeoutMs,
+                cancellationToken)
+            .ConfigureAwait(false);
+        var payload = TryReadToolPayload(response);
+        if (payload is null)
+        {
+            return response;
+        }
+
+        if (wait.Window is not null)
+        {
+            payload["window"] = wait.Window.DeepClone();
+            payload["waitElapsedMs"] = wait.ElapsedMs;
+            return RebuildToolResponse(response, payload, isError: false, errorText: null);
+        }
+
+        payload["waitTimedOut"] = true;
+        if (wait.Error is not null)
+        {
+            payload["waitError"] = wait.Error;
+        }
+
+        return RebuildToolResponse(
+            response,
+            payload,
+            isError: true,
+            errorText: "window_not_found: 程序已启动，但等待窗口超时。"
+                       + (wait.Error is null ? string.Empty : " " + wait.Error));
+    }
+
+    private async Task<(JsonObject? Window, long ElapsedMs, string? Error)>
+        WaitForLaunchedWindowAsync(
+            JsonObject condition,
+            int timeoutMs,
+            CancellationToken cancellationToken)
+    {
+        var pipeName = _pipeNameProvider();
+        if (string.IsNullOrWhiteSpace(pipeName))
+        {
+            return (null, 0, "agent_unavailable: 分身控制通道尚未启动。");
+        }
+
+        var titleContains = ReadString(condition["titleContains"]);
+        var className = ReadString(condition["className"]);
+        var processId = ReadInteger(condition["processId"]);
+        var stopwatch = Stopwatch.StartNew();
+
+        while (true)
+        {
+            var windowsResult = await ExecuteAgentAsync(
+                    pipeName,
+                    "desktop_list_windows",
+                    new JsonObject { ["includeHidden"] = false },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!windowsResult.Ok)
+            {
+                return (null, stopwatch.ElapsedMilliseconds,
+                    DescribeAgentError("desktop_list_windows", windowsResult));
+            }
+
+            var windowsNode = JsonNode.Parse(windowsResult.Result.GetRawText());
+            if (windowsNode is JsonObject windowsObject
+                && windowsObject["windows"] is JsonArray windows)
+            {
+                foreach (var windowNode in windows)
+                {
+                    if (windowNode is JsonObject window
+                        && MatchesWindow(window, titleContains, className, processId))
+                    {
+                        return ((JsonObject)window.DeepClone(),
+                            stopwatch.ElapsedMilliseconds,
+                            null);
+                    }
+                }
+            }
+
+            if (stopwatch.ElapsedMilliseconds >= timeoutMs)
+            {
+                return (null, stopwatch.ElapsedMilliseconds, null);
+            }
+
+            var remaining = Math.Max(
+                1,
+                timeoutMs - (int)stopwatch.ElapsedMilliseconds);
+            await Task.Delay(Math.Min(250, remaining), cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static bool IsToolError(JsonObject response) =>
+        response["result"] is JsonObject result
+        && result["isError"] is JsonValue value
+        && value.TryGetValue<bool>(out var isError)
+        && isError;
+
+    private static JsonObject? TryReadToolPayload(JsonObject response)
+    {
+        if (response["result"] is not JsonObject result
+            || result["content"] is not JsonArray content)
+        {
+            return null;
+        }
+
+        foreach (var item in content)
+        {
+            if (item is not JsonObject contentItem
+                || !string.Equals(ReadString(contentItem["type"]), "text", StringComparison.Ordinal)
+                || ReadNullableString(contentItem["text"]) is not { } text)
+            {
+                continue;
+            }
+
+            try
+            {
+                return JsonNode.Parse(text) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private static JsonObject RebuildToolResponse(
+        JsonObject response,
+        JsonObject payload,
+        bool isError,
+        string? errorText)
+    {
+        if (response["result"] is not JsonObject result)
+        {
+            return response;
+        }
+
+        if (result["content"] is JsonArray content)
+        {
+            foreach (var item in content)
+            {
+                if (item is JsonObject contentItem
+                    && string.Equals(
+                        ReadString(contentItem["type"]),
+                        "text",
+                        StringComparison.Ordinal))
+                {
+                    contentItem["text"] = payload.ToJsonString(IndentedJson)
+                                          + (string.IsNullOrWhiteSpace(errorText)
+                                              ? string.Empty
+                                              : Environment.NewLine + errorText);
+                    break;
+                }
+            }
+        }
+
+        result["isError"] = isError;
+        result["structuredContent"] = payload.DeepClone();
+        return response;
+    }
+
+    private void RecordToolCall(string toolName, long elapsedMs, JsonObject response)
+    {
+        var entry = new JsonObject
+        {
+            ["tool"] = toolName,
+            ["elapsedMs"] = elapsedMs,
+            ["ok"] = !IsToolError(response)
+        };
+        lock (_metricsLock)
+        {
+            _recentCalls.Enqueue(entry);
+            while (_recentCalls.Count > 20)
+            {
+                _recentCalls.Dequeue();
+            }
+        }
+    }
+
+    private async Task<JsonObject> CallToolAsync(
+        JsonNode? id,
+        JsonObject parameters,
+        CancellationToken cancellationToken)
+    {
+        var toolName = ReadString(parameters["name"]);
+        if (string.IsNullOrWhiteSpace(toolName))
+        {
+            return Error(id, -32602, "tools/call 缺少 name。");
+        }
+
+        if (!McpToolCatalog.Contains(toolName))
+        {
+            return Error(id, -32602, $"未知工具：{toolName}");
+        }
+
+        var argumentsNode = parameters["arguments"];
+        if (argumentsNode is not null && argumentsNode is not JsonObject)
+        {
+            return Error(id, -32602, "tools/call 的 arguments 必须是 JSON 对象。");
+        }
+
+        var arguments = argumentsNode as JsonObject ?? new JsonObject();
+        var tool = McpToolCatalog.Tools.First(item => item.Name == toolName);
+        var argumentError = ValidateArguments(tool.InputSchema, arguments);
+        if (argumentError is not null)
+        {
+            return Error(id, -32602, argumentError);
+        }
+
+        if (string.Equals(toolName, "desktop_observe", StringComparison.Ordinal))
+        {
+            return await ObserveAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_act", StringComparison.Ordinal))
+        {
+            return await ActAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_wait", StringComparison.Ordinal))
+        {
+            return await WaitAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_status", StringComparison.Ordinal))
+        {
+            return await StatusAsync(id, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_doctor", StringComparison.Ordinal))
+        {
+            return await DoctorAsync(id, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal)
+            && ReadInteger(arguments["windowId"]) is > 0
+            && !HasAnyRegion(arguments))
+        {
+            var windowError = await ApplyScreenshotWindowRegionAsync(
+                    arguments,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (windowError is not null)
+            {
+                return Result(id, windowError);
+            }
+        }
+
+        var transport = ReadString(arguments["transport"]);
+        var rdpTransport = string.Equals(transport, "rdp", StringComparison.OrdinalIgnoreCase);
+        var autoTransport = string.Equals(transport, "auto", StringComparison.OrdinalIgnoreCase);
+        var screenshotTool = McpHostController.ScreenshotTools.Contains(toolName);
+        var screenshotNative = screenshotTool
+                               && string.Equals(
+                                   ReadString(arguments["scale"]),
+                                   "native",
+                                   StringComparison.OrdinalIgnoreCase);
+        var elevatableTool = McpHostController.ElevatableTools.Contains(toolName);
+        var elevated = ReadBoolean(arguments["elevated"]);
+
+        // 会话管理工具由主进程直接执行，不依赖分身端代理是否在线。
+        // 截图只有 transport=rdp 时走 WGC；进程工具只有 elevated=true 时走主进程。
+        if (_hostController is not null
+            && _hostController.Handles(toolName)
+            && (!screenshotTool || rdpTransport)
+            && (!elevatableTool || elevated))
+        {
+            return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var pipeName = _pipeNameProvider();
+        if (string.IsNullOrWhiteSpace(pipeName))
+        {
+            // 分身代理不在线时，auto/rdp 截图仍可改走主进程的 RDP 捕获通道。
+            if (screenshotTool
+                && autoTransport
+                && screenshotNative
+                && _hostController is not null)
+            {
+                return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
+        }
+
+        McpAgentResult agentResult;
+        try
+        {
+            using var document = JsonDocument.Parse(arguments.ToJsonString());
+            var argumentsElement = document.RootElement.Clone();
+            agentResult = await _agentBridge.ExecuteAsync(
+                pipeName,
+                toolName,
+                argumentsElement,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn($"MCP 工具 {toolName} 执行失败。", exception);
+            return Result(id, ToolError("agent_error", exception.Message));
+        }
+
+        if (!agentResult.Ok)
+        {
+            // auto 模式：代理截图失败时尝试主进程 RDP 捕获，给调用方一次
+            // 透明的回退机会。
+            if (_hostController is not null
+                && screenshotTool
+                && autoTransport
+                && screenshotNative)
+            {
+                var fallback = await _hostController
+                    .ExecuteAsync(toolName, arguments, cancellationToken)
+                    .ConfigureAwait(false);
+                if (fallback.Ok)
+                {
+                    return Result(
+                        id,
+                        screenshotTool
+                            ? BuildScreenshotResult(fallback.Payload)
+                            : BuildJsonResult(fallback.Payload));
+                }
+
+                AppLog.Warn(
+                    "MCP auto 模式回退 RDP 失败："
+                    + (fallback.ErrorMessage ?? "未知原因"));
+            }
+
+            return Result(id, ToolError(
+                agentResult.ErrorCode ?? "agent_error",
+                agentResult.ErrorMessage ?? "分身代理执行失败。"));
+        }
+
+        if (agentResult.Result.ValueKind != JsonValueKind.Object)
+        {
+            return Result(id, ToolError("invalid_agent_response", "分身代理返回的结果不是 JSON 对象。"));
+        }
+
+        // 有些程序会让 GDI 截图返回纯黑；auto 模式再试一次 RDP 画面。
+        if (screenshotTool
+            && autoTransport
+            && screenshotNative
+            && _hostController is not null
+            && IsLikelyBlankScreenshot(agentResult.Result))
+        {
+            var fallback = await _hostController
+                .ExecuteAsync(toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
+            if (fallback.Ok)
+            {
+                return Result(id, BuildScreenshotResult(fallback.Payload));
+            }
+
+            AppLog.Warn(
+                "MCP auto 截图回退 RDP 失败："
+                + (fallback.ErrorMessage ?? "未知原因"));
+        }
+
+        return Result(
+            id,
+            screenshotTool
+                ? BuildScreenshotResult(agentResult.Result)
+                : BuildJsonResult(agentResult.Result));
+    }
+
+}
+
