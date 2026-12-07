@@ -88,6 +88,20 @@ try {
     }
     Write-Host "session=$((Payload $status).sessionId)"
 
+    $agentDeadline = (Get-Date).AddSeconds(30)
+    while ($true) {
+        $agentStatus = CallTool 'desktop_status' @{} 30
+        Assert-NotError $agentStatus 'desktop_status'
+        if ((Payload $agentStatus).agentAvailable) {
+            break
+        }
+        if ((Get-Date) -ge $agentDeadline) {
+            throw "Child session is connected but the agent did not become available within 30s."
+        }
+        Start-Sleep -Seconds 1
+    }
+    Write-Host "agent=ready"
+
     if (-not $SkipUiFlow) {
         $launch = CallTool 'desktop_launch_process' @{
             target = 'notepad.exe'
