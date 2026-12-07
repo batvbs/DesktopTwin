@@ -430,19 +430,15 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 + $"SecuredSettings2 读回 {securedActual ?? "(空)"}，"
                 + $"AdvancedSettings 读回 {advancedActual ?? "(空)"}。");
 
-            // 以读回值判断本次连接究竟有没有音频流；读不到时退回本次请求值。
-            // 两份都能读到时必须一致：一份说关闭、另一份说开启时状态未知，
-            // 不能让调用方把未知当成“已静音”而跳过 WASAPI/重连。
+            // 以读回值判断本次连接究竟有没有音频流。
+            // 两份都可用但互相冲突时才是未知；只有一份可用时采用这一份，
+            // 否则会把大量“只暴露一份属性”的系统误判为未知并每次重连。
             // 每次连接（包括重连）都会重新计算，避免沿用上一条连接的状态。
             var securedDisabled = TryReadAudioRedirectionDisabled(securedActual);
             var advancedDisabled = TryReadAudioRedirectionDisabled(advancedActual);
-            // 只有两份读回都可用且一致时才能确认音频状态；只有一份可用
-            // 时视为未知，避免把实际仍在播放的连接误报为已静音。
-            bool? disabled = securedDisabled is not null
-                             && advancedDisabled is not null
-                             && securedDisabled == advancedDisabled
-                ? securedDisabled
-                : null;
+            var disabled = ResolveAudioRedirectionDisabled(
+                securedDisabled,
+                advancedDisabled);
 
             AudioRedirectionDisabledForCurrentConnection = disabled;
             AppLog.Info(
@@ -1101,6 +1097,20 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     internal void SetAudioMuted(bool muted)
     {
         _audioMuted = muted;
+    }
+
+    /// <summary>
+    /// 合并两份 AudioRedirectionMode 读回。只有两份都可用且冲突时返回 null；
+    /// 只有一份可用时采用这一份，两份都不可用也返回 null。
+    /// </summary>
+    internal static bool? ResolveAudioRedirectionDisabled(bool? secured, bool? advanced)
+    {
+        if (secured is not null && advanced is not null)
+        {
+            return secured == advanced ? secured : null;
+        }
+
+        return secured ?? advanced;
     }
 
     private static bool? TryReadAudioRedirectionDisabled(object? value)

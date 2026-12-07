@@ -92,12 +92,33 @@ internal sealed class RelativeInputController : IDisposable
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or System.IO.IOException)
         { Fail(error); }
     }
+    internal static bool ShouldRun(
+        bool enabled,
+        bool watchMode,
+        bool loginComplete,
+        bool connected) =>
+        enabled && !watchMode && loginComplete && connected;
+
     private void Update()
     {
         var enabled = _settings.Current.Session.RelativeMouseMode;
-        if (!enabled) { _failed = false; Failure = null; StopSession(); return; }
+        var watchMode = _settings.Current.Session.WatchMode;
+        if (!ShouldRun(enabled, watchMode, _service.IsLoginComplete, _service.ConnectedState == 1))
+        {
+            // 观看模式/关闭游戏鼠标时彻底停止通道；登录未完成时先不启动，
+            // 避免接收端尚未就绪就失败并弹出无意义通知。
+            if (!enabled || watchMode)
+            {
+                _failed = false;
+                Failure = null;
+            }
+
+            StopSession();
+            return;
+        }
+
         var id = _service.ChildSessionId;
-        if (_service.ConnectedState != 1 || id is null)
+        if (id is null)
         { StopSession(); return; }
         if (_sessionId != id && (_session is not null || _starting is not null)) StopSession();
         var session = _session;
@@ -110,7 +131,7 @@ internal sealed class RelativeInputController : IDisposable
         if (session.Failure is { } failure) { Fail(new InvalidOperationException(failure)); return; }
         var handle = new WindowInteropHelper(_window).Handle;
         var foreground = _window.IsVisible && _window.WindowState != WindowState.Minimized
-            && ChildSessionNativeMethods.GetForegroundWindow() == handle && !_settings.Current.Session.WatchMode;
+            && ChildSessionNativeMethods.GetForegroundWindow() == handle;
         if (!foreground || !session.Ready)
         {
             _foregroundActive = false;
@@ -191,8 +212,18 @@ internal sealed class RelativeInputController : IDisposable
             _sessionId = id;
             Failure = null;
             ObserveCompletion(session);
-            if (!start.IsCancellationRequested && _window.DataContext is MainWindowViewModel vm)
+            if (!start.IsCancellationRequested
+                && ReferenceEquals(_session, session)
+                && session.Ready
+                && ShouldRun(
+                    _settings.Current.Session.RelativeMouseMode,
+                    _settings.Current.Session.WatchMode,
+                    _service.IsLoginComplete,
+                    _service.ConnectedState == 1)
+                && _window.DataContext is MainWindowViewModel vm)
+            {
                 vm.NotifyRelativeInputReady();
+            }
         }
         catch (OperationCanceledException) when (start.IsCancellationRequested) { }
         catch (Exception error) when (error is System.IO.IOException or Win32Exception or InvalidOperationException
@@ -241,7 +272,15 @@ internal sealed class RelativeInputController : IDisposable
         _failed = true;
         StopSession();
         AppLog.Warn("会话内游戏鼠标不可用。", error);
-        if (_window.DataContext is MainWindowViewModel vm) vm.NotifyRelativeInputFailure(Failure);
+        if (ShouldRun(
+                _settings.Current.Session.RelativeMouseMode,
+                _settings.Current.Session.WatchMode,
+                _service.IsLoginComplete,
+                _service.ConnectedState == 1)
+            && _window.DataContext is MainWindowViewModel vm)
+        {
+            vm.NotifyRelativeInputFailure(Failure);
+        }
     }
     private static bool AnyMouseButtonDown() =>
         RawMouseNative.GetAsyncKeyState(0x01) < 0
