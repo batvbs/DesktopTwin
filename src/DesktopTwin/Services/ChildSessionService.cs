@@ -1621,6 +1621,9 @@ public sealed class ChildSessionService : IDisposable
             {
                 _settings.Current.Session.AudioMuted = previousMuted;
                 _settings.SaveSoon();
+                // 同步恢复 RDP 控件的下次连接参数，避免保存值已回滚、
+                // 控件仍保留本次请求的静音模式。
+                _desktopWindow?.RdpHost.SetAudioMuted(previousMuted);
             }
 
             throw;
