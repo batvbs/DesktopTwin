@@ -1600,7 +1600,22 @@ public sealed class ChildSessionService : IDisposable
         bool ReconnectStarted,
         bool AppliedImmediately);
 
+    private readonly SemaphoreSlim _audioMuteGate = new(1, 1);
+
     public async Task<AudioMuteChangeResult> SetAudioMutedAsync(bool muted)
+    {
+        await _audioMuteGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            return await SetAudioMutedCoreAsync(muted).ConfigureAwait(true);
+        }
+        finally
+        {
+            _audioMuteGate.Release();
+        }
+    }
+
+    private async Task<AudioMuteChangeResult> SetAudioMutedCoreAsync(bool muted)
     {
         ThrowIfDisposed();
         if (AudioMuted == muted)
@@ -1634,6 +1649,8 @@ public sealed class ChildSessionService : IDisposable
         // - 找不到本进程音频会话 → 尝试无声播放刷新会话，再回退重连。
         var audioDisabledForCurrentConnection =
             window.RdpHost.AudioRedirectionDisabledForCurrentConnection;
+        var settingsGenerationBeforeWait = _settingsReconnectGeneration;
+        var sessionIdBeforeWait = ChildSessionId;
         AppLog.Info(
             $"静音切换：muted={muted}，RDP 连接状态={connectedState}，"
             + $"本次连接音频重定向={audioDisabledForCurrentConnection switch
@@ -1667,6 +1684,16 @@ public sealed class ChildSessionService : IDisposable
                 if (silent is not null)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(500)).ConfigureAwait(true);
+                    if (_disposed
+                        || SessionStartsSuspended
+                        || settingsGenerationBeforeWait != _settingsReconnectGeneration
+                        || sessionIdBeforeWait != ChildSessionId
+                        || ConnectedState != 1)
+                    {
+                        AppLog.Info("静音操作等待期间连接已变化，放弃本次重试。");
+                        return new AudioMuteChangeResult(false, false);
+                    }
+
                     outcome = AudioSessionMute.TrySetMuteForCurrentProcess(muted);
                 }
             }
@@ -1679,10 +1706,12 @@ public sealed class ChildSessionService : IDisposable
                 return new AudioMuteChangeResult(false, true);
             }
 
-            if (outcome == AudioSessionMuteOutcome.NoOwnedSessions && !muted)
+            if (outcome == AudioSessionMuteOutcome.NoOwnedSessions
+                && !muted
+                && audioDisabledForCurrentConnection == false)
             {
-                // 没有会话可以恢复；音频重定向本来就是开启的，
-                // 只保存设置，不为此重连。
+                // 音频重定向已确认开启且没有会话可恢复：只保存设置，不重连。
+                // 读回未知时不能这样返回，否则可能留下一个仍然静音的连接。
                 AppLog.Info("WASAPI 没有本进程音频会话，恢复设置保存到下次连接。");
                 RefreshState(Locale.Format(
                     "Svc.Status.SettingAppliedNextConnect",
@@ -4450,6 +4479,13 @@ public sealed class ChildSessionService : IDisposable
 
         // 登录已经完成，再盯着凭据弹窗只会误填下一个（比如用户手动打开的安全对话框）。
         _autoLogin?.StopWatching();
+
+        // 上一次连接可能通过 WASAPI 静音了本进程会话，而用户在断联期间
+        // 只改了设置没有机会恢复。新连接如果应播放声音，先把本地会话恢复。
+        if (!AudioMuted)
+        {
+            _ = AudioSessionMute.TrySetMuteForCurrentProcess(false);
+        }
 
         // 登录完成后启动项通常很快稳定；通知守卫再守固定时间即可，
         // 不能因为它启动得早而在真正的登录/延迟启动之前就过期。

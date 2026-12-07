@@ -27,22 +27,34 @@ internal static class SilentAudioPlayback
         {
             object enumeratorObject = new MmDeviceEnumeratorComObject();
             var enumerator = (ISilentDeviceEnumerator)enumeratorObject;
-            if (enumerator.GetDefaultAudioEndpoint(Render, ConsoleRole, out var device) != 0
-                || device is null)
+            ISilentDevice? device = null;
+            var endpointResult = 0;
+            foreach (var role in new[] { ConsoleRole, 1 })
             {
+                endpointResult = enumerator.GetDefaultAudioEndpoint(Render, role, out device);
+                if (endpointResult == 0 && device is not null)
+                {
+                    break;
+                }
+            }
+
+            if (endpointResult != 0 || device is null)
+            {
+                AppLog.Warn($"无声会话：获取默认渲染端点失败 0x{endpointResult:X8}。");
                 return null;
             }
 
             try
             {
                 var interfaceId = AudioClientId;
-                if (device.Activate(
-                        ref interfaceId,
-                        ClsCtxAll,
-                        IntPtr.Zero,
-                        out var clientObject) != 0
-                    || clientObject is not IAudioClient client)
+                var activateResult = device.Activate(
+                    ref interfaceId,
+                    ClsCtxAll,
+                    IntPtr.Zero,
+                    out var clientObject);
+                if (activateResult != 0 || clientObject is not IAudioClient client)
                 {
+                    AppLog.Warn($"无声会话：激活 IAudioClient 失败 0x{activateResult:X8}。");
                     return null;
                 }
 
@@ -85,44 +97,53 @@ internal static class SilentAudioPlayback
             IntPtr format = IntPtr.Zero;
             try
             {
-                if (_client.GetMixFormat(out format) != 0 || format == IntPtr.Zero)
+                var formatResult = _client.GetMixFormat(out format);
+                if (formatResult != 0 || format == IntPtr.Zero)
                 {
+                    AppLog.Warn($"无声会话：GetMixFormat 失败 0x{formatResult:X8}。");
                     return false;
                 }
 
                 var waveFormat = Marshal.PtrToStructure<WaveFormatEx>(format);
                 if (waveFormat.nBlockAlign == 0)
                 {
+                    AppLog.Warn("无声会话：混音格式 blockAlign 为 0。");
                     return false;
                 }
 
-                if (_client.Initialize(
-                        ShareModeShared,
-                        0,
-                        BufferDuration,
-                        0,
-                        format,
-                        IntPtr.Zero) != 0)
+                var initializeResult = _client.Initialize(
+                    ShareModeShared,
+                    0,
+                    BufferDuration,
+                    0,
+                    format,
+                    IntPtr.Zero);
+                if (initializeResult != 0)
                 {
+                    AppLog.Warn($"无声会话：Initialize 失败 0x{initializeResult:X8}。");
                     return false;
                 }
 
-                if (_client.GetBufferSize(out var frames) != 0 || frames == 0)
+                var sizeResult = _client.GetBufferSize(out var frames);
+                if (sizeResult != 0 || frames == 0)
                 {
+                    AppLog.Warn($"无声会话：GetBufferSize 失败 0x{sizeResult:X8}，frames={frames}。");
                     return false;
                 }
 
                 var renderId = RenderClientId;
-                if (_client.GetService(ref renderId, out var renderObject) != 0
-                    || renderObject is not IAudioRenderClient render)
+                var serviceResult = _client.GetService(ref renderId, out var renderObject);
+                if (serviceResult != 0 || renderObject is not IAudioRenderClient render)
                 {
+                    AppLog.Warn($"无声会话：获取 IAudioRenderClient 失败 0x{serviceResult:X8}。");
                     return false;
                 }
 
                 _render = render;
-                if (_render.GetBuffer(frames, out var buffer) != 0
-                    || buffer == IntPtr.Zero)
+                var bufferResult = _render.GetBuffer(frames, out var buffer);
+                if (bufferResult != 0 || buffer == IntPtr.Zero)
                 {
+                    AppLog.Warn($"无声会话：GetBuffer 失败 0x{bufferResult:X8}。");
                     return false;
                 }
 
@@ -131,13 +152,17 @@ internal static class SilentAudioPlayback
                 var silence = new byte[checked((int)(frames * waveFormat.nBlockAlign))];
                 Marshal.Copy(silence, 0, buffer, silence.Length);
 
-                if (_render.ReleaseBuffer(frames, 0) != 0)
+                var releaseResult = _render.ReleaseBuffer(frames, 0);
+                if (releaseResult != 0)
                 {
+                    AppLog.Warn($"无声会话：ReleaseBuffer 失败 0x{releaseResult:X8}。");
                     return false;
                 }
 
-                if (_client.Start() != 0)
+                var startResult = _client.Start();
+                if (startResult != 0)
                 {
+                    AppLog.Warn($"无声会话：Start 失败 0x{startResult:X8}。");
                     return false;
                 }
 
