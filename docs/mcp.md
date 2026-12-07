@@ -60,7 +60,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 37 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 38 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
 
 ### 高层闭环
 
@@ -80,12 +80,13 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 动作 | 参数 |
 | --- | --- |
-| `click` | `x`、`y`，或 `elementId`；可选 `button`、`clicks` |
+| `click` | `x`、`y`，或 `elementId`；可选 `button`、`clicks`、`holdMs` |
 | `type` | `text`；可选 `mode`、`elementId` |
-| `key` | `key`；可选 `action`、`repeat` |
-| `hotkey` | `keys` |
+| `key` | `key`；可选 `action`、`repeat`、`holdMs` |
+| `hotkey` | `keys`；可选 `holdMs` |
 | `scroll` | `x`、`y`、`delta`；可选 `horizontal` |
-| `drag` | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs` |
+| `drag` | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`steps`、`holdMs` |
+| `mouse_button` | `actionName`：`down`/`up`；可选 `button` |
 | `invoke` | `elementId`；可选 `action` |
 | `set_value` | `elementId`、`text` |
 | `focus` | `windowId`，或使用顶层的 `windowId` |
@@ -148,6 +149,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 - `format`：`png`（默认，适合精确文字）或 `jpeg`；
 - `quality`：JPEG 质量 1–100，默认 80；`1280×720` 的 JPEG 通常只有几十 KB；
 - `maxWidth`/`maxHeight`：只缩小不放大，保持比例；缩小后返回 `screenWidth`、`screenHeight`、`scaleX`、`scaleY` 和 `downscaled=true`；
+- `maxBytes`：图片字节预算（1 KiB–20 MiB）。代理截图会自动先降 JPEG 质量、再缩小尺寸来满足预算，并返回 `bytes`、`budgetMet`、`budgetScaled`；`transport=rdp` 只能返回 `budgetMet=false` 和警告，需要更小图片时请降低 `maxWidth/maxHeight` 或改用代理截图。
 - `includeCursor`：在截图上叠加光标十字标记，并返回 `cursor` 坐标；`transport=rdp` 无法读取子会话光标，会附带 `warning`。
 
 给 `windowId` 且没有给区域时，截图裁剪到窗口客户区；窗口部分在屏幕外时只截可见部分，完全在屏幕外时返回 `window_offscreen`，可先用 `desktop_focus_window(ensureVisible=true)` 移回屏幕。
@@ -185,11 +187,12 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_mouse_move` | 移动分身桌面的鼠标指针 | `x`、`y`；可选 `windowId`、`activate` |
-| `desktop_mouse_click` | 移动到坐标并点击 | `x`、`y`；可选 `button`、`clicks`、`windowId`、`activate` |
-| `desktop_mouse_drag` | 按住按钮从一点拖到另一点 | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`windowId`、`activate` |
+| `desktop_mouse_click` | 移动到坐标并点击 | `x`、`y`；可选 `button`、`clicks`、`holdMs`、`windowId`、`activate` |
+| `desktop_mouse_drag` | 按住按钮从一点拖到另一点 | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`steps`、`holdMs`、`windowId`、`activate` |
 | `desktop_mouse_scroll` | 在指定位置滚动 | `x`、`y`、`delta`；可选 `horizontal`、`windowId`、`activate` |
+| `desktop_mouse_button` | 只按下或释放鼠标按钮，不移动指针 | `action`：`down`/`up`；可选 `button` |
 
-鼠标按钮为 `left`、`right` 或 `middle`。点击次数为 1–3 次，拖拽时长为 0–10000 毫秒。
+鼠标按钮为 `left`、`right` 或 `middle`。点击次数为 1–3 次，拖拽时长为 0–10000 毫秒；`holdMs` 控制按下到释放之间的停留，`steps` 控制拖拽插值步数。需要跨多次调用拖拽时，用 `desktop_mouse_button` 先 `down`、再移动、最后 `up`。
 
 所有鼠标工具支持可选的 `windowId` 和 `activate`：
 
@@ -203,10 +206,10 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_keyboard_text` | 向分身桌面当前焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`windowId`、`activate` |
-| `desktop_keyboard_key` | 按下、松开或持续按住一个键 | `key`；可选 `action`、`repeat`、`windowId`、`activate` |
-| `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `windowId`、`activate` |
+| `desktop_keyboard_key` | 按下、松开或持续按住一个键 | `key`；可选 `action`、`repeat`、`holdMs`、`windowId`、`activate` |
+| `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
-`desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_text` 单次最多 100,000 个字符。
+`desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次，`holdMs` 控制按下到释放的停留。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_text` 单次最多 100,000 个字符。
 
 `desktop_keyboard_text` 的输入方式：
 
@@ -383,3 +386,16 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 ```
 
 脚本会检查工具体系、启动记事本、调用 `desktop_observe`/`desktop_act`、验证中文输入和截图，并在结束时清理进程。默认会注销本次脚本启动的分身会话；调试时加 `-KeepSession` 保留，跳过 UI 流程加 `-SkipUiFlow`。
+
+CLI 调试：
+
+```powershell
+# 列出工具和注解
+.\scripts\desktopctl.ps1 -List
+
+# 调用任意工具，JSON 参数直接传
+.\scripts\desktopctl.ps1 -Tool desktop_observe -Arguments '{"format":"jpeg","maxWidth":1024}'
+
+# 把结果图片保存到目录
+.\scripts\desktopctl.ps1 -Tool desktop_screenshot -Arguments '{"windowId":123,"format":"jpeg"}' -SaveImages C:\temp\shots
+```

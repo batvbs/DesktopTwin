@@ -389,6 +389,15 @@ internal sealed class McpHostController : IMcpHostController
                 : warning + " RDP 画面捕获不包含光标标记；需要光标叠加时请使用 transport=agent。";
         }
 
+        var maxBytes = ReadOptionalInt(arguments, "maxBytes") ?? 0;
+        var budgetMet = maxBytes <= 0 || transformed.Bytes.Length <= maxBytes;
+        if (!budgetMet)
+        {
+            warning = string.IsNullOrWhiteSpace(warning)
+                ? "maxBytes 未满足：RDP 截图无法进一步压缩，请降低 maxWidth/maxHeight 或改用 transport=agent。"
+                : warning + " maxBytes 未满足：RDP 截图无法进一步压缩，请降低 maxWidth/maxHeight 或改用 transport=agent。";
+        }
+
         var payload = new JsonObject
         {
             ["data"] = Convert.ToBase64String(transformed.Bytes),
@@ -396,6 +405,7 @@ internal sealed class McpHostController : IMcpHostController
             ["width"] = transformed.Width,
             ["height"] = transformed.Height,
             ["format"] = transformed.Format,
+            ["bytes"] = transformed.Bytes.Length,
             ["transport"] = "rdp",
             ["scale"] = native ? "native" : "viewport",
             ["temporarilyShown"] = result.TemporarilyShown,
@@ -403,6 +413,12 @@ internal sealed class McpHostController : IMcpHostController
             ["usedCachedFrame"] = result.UsedCachedFrame,
             ["warning"] = warning
         };
+
+        if (maxBytes > 0)
+        {
+            payload["maxBytes"] = maxBytes;
+            payload["budgetMet"] = budgetMet;
+        }
 
         if (transformed.Quality is { } quality)
         {

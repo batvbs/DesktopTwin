@@ -65,7 +65,7 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(37, tools.Count);
+        Assert.Equal(38, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
@@ -853,7 +853,7 @@ public sealed class McpProtocolHandlerTests
 
         var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
         var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"windowId":10,"format":"jpeg","quality":70,"maxWidth":150}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"windowId":10,"format":"jpeg","quality":70,"maxWidth":150,"maxBytes":50000}}}
             """), CancellationToken.None);
 
         Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
@@ -865,6 +865,7 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal("jpeg", shotArguments.GetProperty("format").GetString());
         Assert.Equal(70, shotArguments.GetProperty("quality").GetInt32());
         Assert.Equal(150, shotArguments.GetProperty("maxWidth").GetInt32());
+        Assert.Equal(50000, shotArguments.GetProperty("maxBytes").GetInt32());
 
         var payload = JsonNode.Parse(response["result"]!["content"]![1]!["text"]!.GetValue<string>())!;
         Assert.Equal("image/jpeg", payload["screenshot"]!["mimeType"]!.GetValue<string>());
@@ -1385,6 +1386,48 @@ public sealed class McpProtocolHandlerTests
         var payload = GetToolPayloadFromResponse(response!);
         Assert.True(payload["processAbsent"]!.GetValue<bool>());
         Assert.Equal(99, payload["processId"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task mouse_button转发按下与释放()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_mouse_button"] = JsonSerializer.SerializeToElement(new
+        {
+            button = "left",
+            action = "down"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_mouse_button","arguments":{"button":"left","action":"down"}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_mouse_button"];
+        Assert.Equal("left", arguments.GetProperty("button").GetString());
+        Assert.Equal("down", arguments.GetProperty("action").GetString());
+    }
+
+    [Fact]
+    public async Task act的mouse_button步骤使用actionName()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_mouse_button"] = JsonSerializer.SerializeToElement(new
+        {
+            button = "right",
+            action = "down"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"mouse_button","actionName":"down","button":"right"}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_mouse_button"];
+        Assert.Equal("right", arguments.GetProperty("button").GetString());
+        Assert.Equal("down", arguments.GetProperty("action").GetString());
     }
 
     private static void ConfigureFocus(RecordingBridge bridge, long foregroundWindowId)

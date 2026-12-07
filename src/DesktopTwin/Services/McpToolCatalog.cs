@@ -36,13 +36,13 @@ internal static class McpToolCatalog
                 "desktop_observe",
                 "Capture one coherent snapshot of the child desktop: session geometry, foreground window, focused element, top-level windows, an optional UI Automation tree and an optional screenshot. Returns a snapshotId that identifies this observation. Use diffFromSnapshotId to fetch only added/changed/removed UIA elements. Use this before acting so coordinates, window ids and element ids come from the same observation.",
                 """
-                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"includeScreenshot":{"type":"boolean","default":true},"includeUia":{"type":"boolean","default":true},"includeWindows":{"type":"boolean","default":true},"includeFocus":{"type":"boolean","default":true},"diffFromSnapshotId":{"type":"string","minLength":1},"diffOnly":{"type":"boolean","default":true},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"additionalProperties":false}
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"includeScreenshot":{"type":"boolean","default":true},"includeUia":{"type":"boolean","default":true},"includeWindows":{"type":"boolean","default":true},"includeFocus":{"type":"boolean","default":true},"diffFromSnapshotId":{"type":"string","minLength":1},"diffOnly":{"type":"boolean","default":true},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"maxBytes":{"type":"integer","minimum":1024,"maximum":20971520},"includeCursor":{"type":"boolean","default":false},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_act",
                 "Execute one or more actions against the child desktop in order. Actions may use coordinates or UI Automation element ids from the latest desktop_observe snapshot. click accepts x/y or elementId; type accepts text plus optional mode/elementId; invoke and set_value use elementId. verify checks the result and returns effect=verified|unverified|dispatched; strict stops on unverified. Optionally returns a screenshot after the sequence. This high-level tool reduces round trips; use the lower-level desktop_mouse_*, desktop_keyboard_* and desktop_uia_* tools when a single explicit action is needed.",
                 """
-                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"snapshotId":{"type":"string","minLength":1},"focusFirst":{"type":"boolean","default":true},"ensureForeground":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false},"verify":{"type":"string","enum":["none","auto","strict"],"default":"auto"},"settleMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"snapshotId":{"type":"string","minLength":1},"focusFirst":{"type":"boolean","default":true},"ensureForeground":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false},"verify":{"type":"string","enum":["none","auto","strict"],"default":"auto"},"settleMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","mouse_button","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_wait",
@@ -126,7 +126,7 @@ internal static class McpToolCatalog
                 "desktop_screenshot",
                 "Capture the child desktop as PNG or JPEG. Optional coordinates capture a region; windowId captures the window client area when no region is given. Coordinates are child-desktop screen coordinates. transport=rdp captures the RDP client window through Windows.Graphics.Capture, which can bypass in-session screen-capture blocking; scale=native temporarily resizes the window to the child resolution for a 1:1 image.",
                 """
-                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"},"scale":{"type":"string","enum":["viewport","native"],"default":"viewport"}},"additionalProperties":false}
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"maxBytes":{"type":"integer","minimum":1024,"maximum":20971520},"includeCursor":{"type":"boolean","default":false},"transport":{"type":"string","enum":["agent","rdp","auto"],"default":"agent"},"scale":{"type":"string","enum":["viewport","native"],"default":"viewport"}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_move",
@@ -138,19 +138,25 @@ internal static class McpToolCatalog
                 "desktop_mouse_click",
                 "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3. With windowId, x and y are client-area coordinates and the window is activated first.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":20},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_drag",
                 "Drag from one coordinate to another with a mouse button held down. With windowId, all four coordinates are client-area coordinates of that window.",
                 """
-                {"type":"object","properties":{"fromX":{"type":"integer"},"fromY":{"type":"integer"},"toX":{"type":"integer"},"toY":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"durationMs":{"type":"integer","minimum":0,"maximum":10000,"default":400},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["fromX","fromY","toX","toY"],"additionalProperties":false}
+                {"type":"object","properties":{"fromX":{"type":"integer"},"fromY":{"type":"integer"},"toX":{"type":"integer"},"toY":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"durationMs":{"type":"integer","minimum":0,"maximum":10000,"default":400},"steps":{"type":"integer","minimum":1,"maximum":100},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["fromX","fromY","toX","toY"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_scroll",
                 "Scroll at x,y on the child desktop. Positive delta scrolls up; horizontal scrolling uses the horizontal flag. With windowId, x and y are client-area coordinates and the window is activated first.",
                 """
                 {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"delta":{"type":"integer"},"horizontal":{"type":"boolean","default":false},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y","delta"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_mouse_button",
+                "Press or release a mouse button without moving the pointer. Use action=down, then move/other calls, then action=up for drags that span multiple tool calls.",
+                """
+                {"type":"object","properties":{"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"action":{"type":"string","enum":["down","up"]}},"required":["action"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_text",
@@ -162,13 +168,13 @@ internal static class McpToolCatalog
                 "desktop_keyboard_key",
                 "Press, release or hold a keyboard key in the child desktop. Common key names such as Enter, Tab, Escape, F5, Left and letters are accepted. With windowId, that window is restored and activated first.",
                 """
-                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["key"],"additionalProperties":false}
+                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["key"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_hotkey",
                 "Press a key combination in the child desktop, for example [\"ctrl\",\"shift\",\"esc\"] or [\"alt\",\"f4\"]. The last key is the primary key. With windowId, that window is restored and activated first.",
                 """
-                {"type":"object","properties":{"keys":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["keys"],"additionalProperties":false}
+                {"type":"object","properties":{"keys":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":30},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["keys"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_list_windows",

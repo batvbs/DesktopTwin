@@ -482,6 +482,8 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.MouseDrag(args);
                 case "desktop_mouse_scroll":
                     return DesktopOperations.MouseScroll(args);
+                case "desktop_mouse_button":
+                    return DesktopOperations.MouseButton(args);
                 case "desktop_keyboard_text":
                     return DesktopOperations.KeyboardText(args);
                 case "desktop_keyboard_key":
@@ -750,6 +752,9 @@ namespace DesktopTwinSessionAgent
             var quality = HasValue(args, "quality") ? GetInt(args, "quality", 1, 100) : 80;
             var maxWidth = HasValue(args, "maxWidth") ? GetInt(args, "maxWidth", 1, 16384) : 0;
             var maxHeight = HasValue(args, "maxHeight") ? GetInt(args, "maxHeight", 1, 16384) : 0;
+            var maxBytes = HasValue(args, "maxBytes")
+                ? GetInt(args, "maxBytes", 1024, 20 * 1024 * 1024)
+                : 0;
             var includeCursor = GetBool(args, "includeCursor", false);
 
             try
@@ -781,47 +786,64 @@ namespace DesktopTwinSessionAgent
                             DrawCursorMarker(output, region, cursor);
                         }
 
-                        using (var memory = new MemoryStream())
+                        var encoded = EncodeWithinBudget(
+                            output,
+                            format,
+                            quality,
+                            maxBytes);
+                        var jpeg = string.Equals(encoded.Format, "jpeg", StringComparison.Ordinal);
+                        var payload = new Dictionary<string, object>
                         {
-                            SaveScreenshot(output, memory, format, quality);
-                            var jpeg = string.Equals(format, "jpeg", StringComparison.Ordinal);
-                            var payload = new Dictionary<string, object>
-                            {
-                                { "width", output.Width },
-                                { "height", output.Height },
-                                { "left", region.Left },
-                                { "top", region.Top },
-                                { "format", format },
-                                { "mimeType", jpeg ? "image/jpeg" : "image/png" },
-                                { "data", Convert.ToBase64String(memory.ToArray()) }
-                            };
-                            if (jpeg)
-                            {
-                                payload["quality"] = quality;
-                            }
-
-                            if (output.Width != region.Width || output.Height != region.Height)
-                            {
-                                // 图像被缩放时同时给出原始屏幕尺寸，调用方据此换算坐标。
-                                payload["downscaled"] = true;
-                                payload["screenWidth"] = region.Width;
-                                payload["screenHeight"] = region.Height;
-                                payload["scaleX"] = Math.Round((double)region.Width / output.Width, 4);
-                                payload["scaleY"] = Math.Round((double)region.Height / output.Height, 4);
-                            }
-
-                            if (hasCursor)
-                            {
-                                payload["cursor"] = new Dictionary<string, object>
-                                {
-                                    { "x", cursor.X },
-                                    { "y", cursor.Y },
-                                    { "visible", cursorInRegion }
-                                };
-                            }
-
-                            return payload;
+                            { "width", encoded.Width },
+                            { "height", encoded.Height },
+                            { "left", region.Left },
+                            { "top", region.Top },
+                            { "format", encoded.Format },
+                            { "mimeType", jpeg ? "image/jpeg" : "image/png" },
+                            { "bytes", (long)encoded.Bytes.Length },
+                            { "data", Convert.ToBase64String(encoded.Bytes) }
+                        };
+                        if (jpeg)
+                        {
+                            payload["quality"] = encoded.Quality;
                         }
+
+                        if (maxBytes > 0)
+                        {
+                            payload["maxBytes"] = maxBytes;
+                            payload["budgetMet"] = encoded.BudgetMet;
+                        }
+
+                        if (encoded.Width != output.Width || encoded.Height != output.Height)
+                        {
+                            payload["budgetScaled"] = true;
+                        }
+
+                        if (encoded.Width != region.Width || encoded.Height != region.Height)
+                        {
+                            // 图像被缩放时同时给出原始屏幕尺寸，调用方据此换算坐标。
+                            payload["downscaled"] = true;
+                            payload["screenWidth"] = region.Width;
+                            payload["screenHeight"] = region.Height;
+                            payload["scaleX"] = Math.Round(
+                                (double)region.Width / encoded.Width,
+                                4);
+                            payload["scaleY"] = Math.Round(
+                                (double)region.Height / encoded.Height,
+                                4);
+                        }
+
+                        if (hasCursor)
+                        {
+                            payload["cursor"] = new Dictionary<string, object>
+                            {
+                                { "x", cursor.X },
+                                { "y", cursor.Y },
+                                { "visible", cursorInRegion }
+                            };
+                        }
+
+                        return payload;
                     }
                     finally
                     {
@@ -925,6 +947,145 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        private sealed class ScreenshotEncoding
+        {
+            public byte[] Bytes;
+            public int Width;
+            public int Height;
+            public string Format;
+            public int Quality;
+            public bool BudgetMet;
+        }
+
+        private static ScreenshotEncoding EncodeWithinBudget(
+            Bitmap source,
+            string format,
+            int quality,
+            int maxBytes)
+        {
+            Bitmap scaled = null;
+            try
+            {
+                var current = source;
+                var appliedQuality = quality;
+                for (var attempt = 0; attempt < 4; attempt++)
+                {
+                    var bytes = EncodeScreenshot(current, format, appliedQuality);
+                    if (maxBytes <= 0 || bytes.Length <= maxBytes)
+                    {
+                        return new ScreenshotEncoding
+                        {
+                            Bytes = bytes,
+                            Width = current.Width,
+                            Height = current.Height,
+                            Format = format,
+                            Quality = appliedQuality,
+                            BudgetMet = true
+                        };
+                    }
+
+                    if (string.Equals(format, "jpeg", StringComparison.Ordinal))
+                    {
+                        var candidates = new[]
+                        {
+                            Math.Min(appliedQuality, 75),
+                            60,
+                            45,
+                            30
+                        };
+                        for (var i = 0; i < candidates.Length; i++)
+                        {
+                            if (candidates[i] >= appliedQuality)
+                            {
+                                continue;
+                            }
+
+                            var candidate = EncodeScreenshot(current, format, candidates[i]);
+                            if (candidate.Length <= maxBytes)
+                            {
+                                return new ScreenshotEncoding
+                                {
+                                    Bytes = candidate,
+                                    Width = current.Width,
+                                    Height = current.Height,
+                                    Format = format,
+                                    Quality = candidates[i],
+                                    BudgetMet = true
+                                };
+                            }
+
+                            appliedQuality = candidates[i];
+                        }
+                    }
+
+                    if (current.Width <= 200 || current.Height <= 150)
+                    {
+                        break;
+                    }
+
+                    var width = Math.Max(1, (int)(current.Width * 0.8));
+                    var height = Math.Max(1, (int)(current.Height * 0.8));
+                    var next = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        using (var graphics = Graphics.FromImage(next))
+                        {
+                            graphics.InterpolationMode =
+                                System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            graphics.PixelOffsetMode =
+                                System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                            graphics.DrawImage(
+                                current,
+                                new Rectangle(0, 0, width, height));
+                        }
+                    }
+                    catch
+                    {
+                        next.Dispose();
+                        throw;
+                    }
+
+                    if (scaled != null)
+                    {
+                        scaled.Dispose();
+                    }
+
+                    scaled = next;
+                    current = next;
+                }
+
+                var finalBytes = EncodeScreenshot(current, format, appliedQuality);
+                return new ScreenshotEncoding
+                {
+                    Bytes = finalBytes,
+                    Width = current.Width,
+                    Height = current.Height,
+                    Format = format,
+                    Quality = appliedQuality,
+                    BudgetMet = maxBytes <= 0 || finalBytes.Length <= maxBytes
+                };
+            }
+            finally
+            {
+                if (scaled != null)
+                {
+                    scaled.Dispose();
+                }
+            }
+        }
+
+        private static byte[] EncodeScreenshot(
+            Bitmap bitmap,
+            string format,
+            int quality)
+        {
+            using (var memory = new MemoryStream())
+            {
+                SaveScreenshot(bitmap, memory, format, quality);
+                return memory.ToArray();
+            }
+        }
+
         private static void SaveScreenshot(Bitmap bitmap, Stream stream, string format, int quality)
         {
             if (!String.Equals(format, "jpeg", StringComparison.Ordinal))
@@ -977,6 +1138,7 @@ namespace DesktopTwinSessionAgent
             var y = GetInt(args, "y", null, null);
             var button = GetString(args, "button", false) ?? "left";
             var clicks = HasValue(args, "clicks") ? GetInt(args, "clicks", 1, 3) : 1;
+            var holdMs = HasValue(args, "holdMs") ? GetInt(args, "holdMs", 0, 5000) : 20;
             var flags = GetButtonFlags(button);
             long windowId;
             var point = ResolveWindowPoint(args, x, y, out windowId);
@@ -998,7 +1160,7 @@ namespace DesktopTwinSessionAgent
 
             for (var i = 0; i < clicks; i++)
             {
-                SendMousePress(flags.Down, flags.Up);
+                SendMousePress(flags.Down, flags.Up, holdMs);
                 if (i + 1 < clicks)
                 {
                     Thread.Sleep(70);
@@ -1010,7 +1172,8 @@ namespace DesktopTwinSessionAgent
                 { "x", x },
                 { "y", y },
                 { "button", button.ToLowerInvariant() },
-                { "clicks", clicks }
+                { "clicks", clicks },
+                { "holdMs", holdMs }
             };
             AddPointDetails(result, windowId, point);
             return result;
@@ -1024,6 +1187,10 @@ namespace DesktopTwinSessionAgent
             var toY = GetInt(args, "toY", null, null);
             var button = GetString(args, "button", false) ?? "left";
             var duration = HasValue(args, "durationMs") ? GetInt(args, "durationMs", 0, 10000) : 400;
+            var steps = HasValue(args, "steps")
+                ? GetInt(args, "steps", 1, 100)
+                : Math.Max(1, Math.Min(50, Math.Max(1, duration / 20)));
+            var holdMs = HasValue(args, "holdMs") ? GetInt(args, "holdMs", 0, 5000) : 0;
             var flags = GetButtonFlags(button);
             long windowId;
             var fromPoint = ResolveWindowPoint(args, fromX, fromY, out windowId);
@@ -1040,7 +1207,11 @@ namespace DesktopTwinSessionAgent
             SendMouse(flags.Down);
             try
             {
-                var steps = Math.Max(1, Math.Min(50, Math.Max(1, duration / 20)));
+                if (holdMs > 0)
+                {
+                    Thread.Sleep(holdMs);
+                }
+
                 var started = Stopwatch.StartNew();
                 for (var i = 1; i <= steps; i++)
                 {
@@ -1069,6 +1240,8 @@ namespace DesktopTwinSessionAgent
                 { "toY", toY },
                 { "button", button.ToLowerInvariant() },
                 { "durationMs", duration },
+                { "steps", steps },
+                { "holdMs", holdMs },
                 { "fromScreenX", fromPoint.X },
                 { "fromScreenY", fromPoint.Y },
                 { "toScreenX", toPoint.X },
@@ -1104,6 +1277,33 @@ namespace DesktopTwinSessionAgent
             };
             AddPointDetails(result, windowId, point);
             return result;
+        }
+
+        public static object MouseButton(Dictionary<string, object> args)
+        {
+            var button = GetString(args, "button", false) ?? "left";
+            var action = (GetString(args, "action", true) ?? string.Empty).ToLowerInvariant();
+            var flags = GetButtonFlags(button);
+            if (String.Equals(action, "down", StringComparison.Ordinal))
+            {
+                SendMouse(flags.Down);
+            }
+            else if (String.Equals(action, "up", StringComparison.Ordinal))
+            {
+                SendMouse(flags.Up);
+            }
+            else
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "action 必须是 down 或 up。");
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "button", button.ToLowerInvariant() },
+                { "action", action }
+            };
         }
 
         public static object KeyboardText(Dictionary<string, object> args)
@@ -1295,6 +1495,7 @@ namespace DesktopTwinSessionAgent
             var key = GetString(args, "key", true);
             var action = GetString(args, "action", false) ?? "press";
             var repeat = HasValue(args, "repeat") ? GetInt(args, "repeat", 1, 100) : 1;
+            var holdMs = HasValue(args, "holdMs") ? GetInt(args, "holdMs", 0, 5000) : 0;
             var virtualKey = ResolveKey(key, true);
             var extended = ExtendedKeys.Contains(virtualKey);
             PrepareKeyboardTarget(args);
@@ -1311,7 +1512,7 @@ namespace DesktopTwinSessionAgent
             {
                 for (var i = 0; i < repeat; i++)
                 {
-                    SendKeyPress(virtualKey, extended);
+                    SendKeyPress(virtualKey, extended, holdMs);
                     if (i + 1 < repeat)
                     {
                         Thread.Sleep(40);
@@ -1327,7 +1528,8 @@ namespace DesktopTwinSessionAgent
             {
                 { "key", key },
                 { "action", action.ToLowerInvariant() },
-                { "repeat", repeat }
+                { "repeat", repeat },
+                { "holdMs", holdMs }
             };
         }
 
@@ -1374,6 +1576,7 @@ namespace DesktopTwinSessionAgent
 
             PrepareKeyboardTarget(args);
 
+            var holdMs = HasValue(args, "holdMs") ? GetInt(args, "holdMs", 0, 5000) : 30;
             var pressed = new List<int>();
             var primaryPressed = false;
             Exception operationException = null;
@@ -1388,7 +1591,11 @@ namespace DesktopTwinSessionAgent
 
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), true);
                 primaryPressed = true;
-                Thread.Sleep(30);
+                if (holdMs > 0)
+                {
+                    Thread.Sleep(holdMs);
+                }
+
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), false);
                 primaryPressed = false;
             }
@@ -1439,7 +1646,11 @@ namespace DesktopTwinSessionAgent
                     "热键已发送，但释放修饰键失败: " + cleanupException.Message);
             }
 
-            return new Dictionary<string, object> { { "keys", keys } };
+            return new Dictionary<string, object>
+            {
+                { "keys", keys },
+                { "holdMs", holdMs }
+            };
         }
 
         public static object ListWindows(Dictionary<string, object> args)
@@ -2090,14 +2301,18 @@ namespace DesktopTwinSessionAgent
             SendMouseInput(0, 0, 0, flags);
         }
 
-        private static void SendMousePress(uint down, uint up)
+        private static void SendMousePress(uint down, uint up, int holdMs = 20)
         {
             var downSent = false;
             try
             {
                 SendMouse(down);
                 downSent = true;
-                Thread.Sleep(20);
+                if (holdMs > 0)
+                {
+                    Thread.Sleep(holdMs);
+                }
+
                 SendMouse(up);
                 downSent = false;
             }
@@ -2117,13 +2332,18 @@ namespace DesktopTwinSessionAgent
             }
         }
 
-        private static void SendKeyPress(int virtualKey, bool extended)
+        private static void SendKeyPress(int virtualKey, bool extended, int holdMs = 0)
         {
             var downSent = false;
             try
             {
                 SendVirtualKey(virtualKey, extended, true);
                 downSent = true;
+                if (holdMs > 0)
+                {
+                    Thread.Sleep(holdMs);
+                }
+
                 SendVirtualKey(virtualKey, extended, false);
                 downSent = false;
             }

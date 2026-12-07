@@ -846,6 +846,7 @@ internal sealed class McpProtocolHandler
             CopyIfPresent(arguments, screenshotArguments, "quality");
             CopyIfPresent(arguments, screenshotArguments, "maxWidth");
             CopyIfPresent(arguments, screenshotArguments, "maxHeight");
+            CopyIfPresent(arguments, screenshotArguments, "maxBytes");
             CopyIfPresent(arguments, screenshotArguments, "includeCursor");
 
             JsonObject? windowSpace = null;
@@ -946,7 +947,8 @@ internal sealed class McpProtocolHandler
                     foreach (var key in new[]
                              {
                                  "left", "top", "format", "quality", "screenWidth", "screenHeight",
-                                 "scaleX", "scaleY", "downscaled", "cursor", "warning"
+                                 "scaleX", "scaleY", "downscaled", "cursor", "warning",
+                                 "bytes", "maxBytes", "budgetMet", "budgetScaled"
                              })
                     {
                         if (screenshotObject[key] is { } value)
@@ -1401,7 +1403,7 @@ internal sealed class McpProtocolHandler
             foreach (var key in new[]
                      {
                          "left", "top", "width", "height", "format", "quality",
-                         "maxWidth", "maxHeight", "includeCursor", "transport", "scale"
+                         "maxWidth", "maxHeight", "maxBytes", "includeCursor", "transport", "scale"
                      })
             {
                 CopyIfPresent(arguments, screenshotArguments, key);
@@ -1431,7 +1433,8 @@ internal sealed class McpProtocolHandler
                     foreach (var key in new[]
                              {
                                  "left", "top", "format", "quality", "screenWidth", "screenHeight",
-                                 "scaleX", "scaleY", "downscaled", "cursor", "warning"
+                                 "scaleX", "scaleY", "downscaled", "cursor", "warning",
+                                 "bytes", "maxBytes", "budgetMet", "budgetScaled"
                              })
                     {
                         if (screenshotObject[key] is { } value)
@@ -2246,6 +2249,7 @@ internal sealed class McpProtocolHandler
                 var arguments = new JsonObject { ["x"] = x, ["y"] = y };
                 CopyIfPresent(step, arguments, "button");
                 CopyIfPresent(step, arguments, "clicks");
+                CopyIfPresent(step, arguments, "holdMs");
                 return ("desktop_mouse_click", arguments, null);
             }
 
@@ -2274,6 +2278,7 @@ internal sealed class McpProtocolHandler
                 var arguments = new JsonObject { ["key"] = key };
                 CopyIfPresent(step, arguments, "action");
                 CopyIfPresent(step, arguments, "repeat");
+                CopyIfPresent(step, arguments, "holdMs");
                 return ("desktop_keyboard_key", arguments, null);
             }
 
@@ -2284,10 +2289,12 @@ internal sealed class McpProtocolHandler
                     return (null, null, "hotkey 需要非空 keys 数组。");
                 }
 
-                return ("desktop_keyboard_hotkey", new JsonObject
+                var arguments = new JsonObject
                 {
                     ["keys"] = keys.DeepClone()
-                }, null);
+                };
+                CopyIfPresent(step, arguments, "holdMs");
+                return ("desktop_keyboard_hotkey", arguments, null);
             }
 
             case "scroll":
@@ -2323,7 +2330,22 @@ internal sealed class McpProtocolHandler
                 };
                 CopyIfPresent(step, arguments, "button");
                 CopyIfPresent(step, arguments, "durationMs");
+                CopyIfPresent(step, arguments, "steps");
+                CopyIfPresent(step, arguments, "holdMs");
                 return ("desktop_mouse_drag", arguments, null);
+            }
+
+            case "mouse_button":
+            {
+                var buttonAction = ReadString(step["actionName"]) ?? ReadString(step["buttonAction"]);
+                if (string.IsNullOrWhiteSpace(buttonAction))
+                {
+                    return (null, null, "mouse_button 需要 actionName=down|up。");
+                }
+
+                var arguments = new JsonObject { ["action"] = buttonAction };
+                CopyIfPresent(step, arguments, "button");
+                return ("desktop_mouse_button", arguments, null);
             }
 
             case "invoke":
