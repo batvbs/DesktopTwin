@@ -605,7 +605,7 @@ internal static class Strings
         Pair("Notify.ChildSessionsOff.Message", "Windows 子会话功能已禁用，下次启动桌面分身时会重新启用；其他系统修改不会随之恢复。"),
         Pair("Diag.DisableChildSessions.Message", "禁用子会话会关闭 Windows 的子会话功能，之后本机将无法再创建第二个桌面会话，直到再次启动桌面分身。这不会撤销诊断中执行的其他系统修改（例如远程桌面监听设置）。\n\n当前分身会被注销，其中正在运行的程序会被关闭。是否继续？"),
         Pair("Diag.ExitPreserveSession.Message", "退出后不会注销当前分身，里面的程序会继续运行。\n\n退出时会立即恢复被隔离的开机启动项（如果存在）；启动项可能会在仍运行的分身里重新启动。恢复失败时会记录警告并继续退出。是否继续？"),
-        Pair("Diag.ExitAndResetData.Message", "将注销当前分身、恢复启动项、禁用子会话并退出程序，然后删除 DesktopTwin 的配置与数据：\n\n%AppData%\\DesktopTwin\n%LocalAppData%\\DesktopTwin\n%ProgramData%\\DesktopTwin\n%Temp%\\DesktopTwin\n\n同时会删除已保存的登录密码、相关计划任务和注册表启动项。\n\n如果启动项恢复不完整，会提供“重试 / 忽略 / 取消”三个选项。\n\n不会删除 DesktopTwin.exe、本地化文件和用户自己的文件。此操作不可撤销。是否继续？"),
+        Pair("Diag.ExitAndResetData.Message", "将注销当前分身、恢复启动项、尝试禁用子会话并退出程序，然后删除 DesktopTwin 的配置与数据：\n\n%AppData%\\DesktopTwin\n%LocalAppData%\\DesktopTwin\n%ProgramData%\\DesktopTwin\n%Temp%\\DesktopTwin\n\n禁用子会话是尽力而为：即使失败也不会中止清理，只会在日志中记录。\n\n同时会删除已保存的登录密码、相关计划任务和注册表启动项。\n\n如果启动项恢复不完整，会提供“重试 / 忽略 / 取消”三个选项。\n\n不会删除 DesktopTwin.exe、本地化文件和用户自己的文件。此操作不可撤销。是否继续？"),
         Pair("Diag.RestoreIncomplete.Title", "启动项恢复不完整"),
         Pair("Diag.RestoreIncomplete.Message", "以下启动项未能恢复：\n\n{0}\n\n可以重试、忽略并继续，或取消剩余清理。取消不会撤销已经完成的分身注销。"),
         Pair("Notify.ExitPreserveFailed.Title", "启动项恢复失败"),
