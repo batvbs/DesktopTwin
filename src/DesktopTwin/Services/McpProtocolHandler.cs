@@ -33,6 +33,38 @@ internal sealed class McpProtocolHandler
     private readonly Func<string?> _pipeNameProvider;
     private readonly IMcpHostController? _hostController;
 
+    private static readonly JsonSerializerOptions IndentedJson = new()
+    {
+        WriteIndented = true
+    };
+
+    private readonly object _snapshotLock = new();
+    private readonly Dictionary<string, SnapshotState> _snapshots = new(StringComparer.Ordinal);
+    private readonly Queue<string> _snapshotOrder = new();
+    private const int MaxSnapshots = 16;
+    private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromMinutes(5);
+
+    private readonly object _metricsLock = new();
+    private readonly Queue<JsonObject> _recentCalls = new();
+    private JsonObject? _lastScreenshot;
+    private JsonObject? _lastUia;
+
+    private sealed class SnapshotState
+    {
+        public SnapshotState(long? windowId, JsonObject? uia)
+        {
+            WindowId = windowId;
+            Uia = uia;
+            CreatedAt = DateTimeOffset.UtcNow;
+        }
+
+        public long? WindowId { get; }
+
+        public JsonObject? Uia { get; }
+
+        public DateTimeOffset CreatedAt { get; }
+    }
+
     public McpProtocolHandler(
         IMcpAgentBridge agentBridge,
         Func<string?> pipeNameProvider,
@@ -139,7 +171,7 @@ internal sealed class McpProtocolHandler
             {
                 ["tools"] = McpToolCatalog.ToJsonArray()
             }),
-            "tools/call" => await CallToolAsync(id, parameters, cancellationToken).ConfigureAwait(false),
+            "tools/call" => await InvokeToolAsync(id, parameters, cancellationToken).ConfigureAwait(false),
             "resources/list" => Result(id, new JsonObject { ["resources"] = new JsonArray() }),
             "prompts/list" => Result(id, new JsonObject { ["prompts"] = new JsonArray() }),
             _ => Error(id, -32601, "Method not found")
@@ -175,6 +207,215 @@ internal sealed class McpProtocolHandler
                 + "Mouse and keyboard tools inject inside the child session only. "
                 + "Coordinates are child-desktop screen coordinates; mouse and keyboard input never target the host desktop."
         };
+    }
+
+    private async Task<JsonObject> InvokeToolAsync(
+        JsonNode? id,
+        JsonObject parameters,
+        CancellationToken cancellationToken)
+    {
+        var toolName = ReadString(parameters["name"]) ?? "unknown";
+        var started = Stopwatch.GetTimestamp();
+        var response = await CallToolAsync(id, parameters, cancellationToken)
+            .ConfigureAwait(false);
+        RecordToolCall(
+            toolName,
+            (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+            response);
+
+        if (!string.Equals(toolName, "desktop_launch_process", StringComparison.Ordinal)
+            || parameters["arguments"] is not JsonObject launchArguments
+            || launchArguments["waitForWindow"] is not JsonObject windowCondition
+            || IsToolError(response))
+        {
+            return response;
+        }
+
+        var timeoutMs = (int)(ReadInteger(launchArguments["waitTimeoutMs"]) ?? 10000);
+        if (timeoutMs is < 100 or > 120000)
+        {
+            timeoutMs = 10000;
+        }
+
+        var wait = await WaitForLaunchedWindowAsync(
+                windowCondition,
+                timeoutMs,
+                cancellationToken)
+            .ConfigureAwait(false);
+        var payload = TryReadToolPayload(response);
+        if (payload is null)
+        {
+            return response;
+        }
+
+        if (wait.Window is not null)
+        {
+            payload["window"] = wait.Window.DeepClone();
+            payload["waitElapsedMs"] = wait.ElapsedMs;
+            return RebuildToolResponse(response, payload, isError: false, errorText: null);
+        }
+
+        payload["waitTimedOut"] = true;
+        if (wait.Error is not null)
+        {
+            payload["waitError"] = wait.Error;
+        }
+
+        return RebuildToolResponse(
+            response,
+            payload,
+            isError: true,
+            errorText: "window_not_found: 程序已启动，但等待窗口超时。"
+                       + (wait.Error is null ? string.Empty : " " + wait.Error));
+    }
+
+    private async Task<(JsonObject? Window, long ElapsedMs, string? Error)>
+        WaitForLaunchedWindowAsync(
+            JsonObject condition,
+            int timeoutMs,
+            CancellationToken cancellationToken)
+    {
+        var pipeName = _pipeNameProvider();
+        if (string.IsNullOrWhiteSpace(pipeName))
+        {
+            return (null, 0, "agent_unavailable: 分身控制通道尚未启动。");
+        }
+
+        var titleContains = ReadString(condition["titleContains"]);
+        var className = ReadString(condition["className"]);
+        var processId = ReadInteger(condition["processId"]);
+        var stopwatch = Stopwatch.StartNew();
+
+        while (true)
+        {
+            var windowsResult = await ExecuteAgentAsync(
+                    pipeName,
+                    "desktop_list_windows",
+                    new JsonObject { ["includeHidden"] = false },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!windowsResult.Ok)
+            {
+                return (null, stopwatch.ElapsedMilliseconds,
+                    DescribeAgentError("desktop_list_windows", windowsResult));
+            }
+
+            var windowsNode = JsonNode.Parse(windowsResult.Result.GetRawText());
+            if (windowsNode is JsonObject windowsObject
+                && windowsObject["windows"] is JsonArray windows)
+            {
+                foreach (var windowNode in windows)
+                {
+                    if (windowNode is JsonObject window
+                        && MatchesWindow(window, titleContains, className, processId))
+                    {
+                        return ((JsonObject)window.DeepClone(),
+                            stopwatch.ElapsedMilliseconds,
+                            null);
+                    }
+                }
+            }
+
+            if (stopwatch.ElapsedMilliseconds >= timeoutMs)
+            {
+                return (null, stopwatch.ElapsedMilliseconds, null);
+            }
+
+            var remaining = Math.Max(
+                1,
+                timeoutMs - (int)stopwatch.ElapsedMilliseconds);
+            await Task.Delay(Math.Min(250, remaining), cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static bool IsToolError(JsonObject response) =>
+        response["result"] is JsonObject result
+        && result["isError"] is JsonValue value
+        && value.TryGetValue<bool>(out var isError)
+        && isError;
+
+    private static JsonObject? TryReadToolPayload(JsonObject response)
+    {
+        if (response["result"] is not JsonObject result
+            || result["content"] is not JsonArray content)
+        {
+            return null;
+        }
+
+        foreach (var item in content)
+        {
+            if (item is not JsonObject contentItem
+                || !string.Equals(ReadString(contentItem["type"]), "text", StringComparison.Ordinal)
+                || ReadNullableString(contentItem["text"]) is not { } text)
+            {
+                continue;
+            }
+
+            try
+            {
+                return JsonNode.Parse(text) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private static JsonObject RebuildToolResponse(
+        JsonObject response,
+        JsonObject payload,
+        bool isError,
+        string? errorText)
+    {
+        if (response["result"] is not JsonObject result)
+        {
+            return response;
+        }
+
+        if (result["content"] is JsonArray content)
+        {
+            foreach (var item in content)
+            {
+                if (item is JsonObject contentItem
+                    && string.Equals(
+                        ReadString(contentItem["type"]),
+                        "text",
+                        StringComparison.Ordinal))
+                {
+                    contentItem["text"] = payload.ToJsonString(IndentedJson)
+                                          + (string.IsNullOrWhiteSpace(errorText)
+                                              ? string.Empty
+                                              : Environment.NewLine + errorText);
+                    break;
+                }
+            }
+        }
+
+        result["isError"] = isError;
+        result["structuredContent"] = payload.DeepClone();
+        return response;
+    }
+
+    private void RecordToolCall(string toolName, long elapsedMs, JsonObject response)
+    {
+        var entry = new JsonObject
+        {
+            ["tool"] = toolName,
+            ["elapsedMs"] = elapsedMs,
+            ["ok"] = !IsToolError(response)
+        };
+        lock (_metricsLock)
+        {
+            _recentCalls.Enqueue(entry);
+            while (_recentCalls.Count > 20)
+            {
+                _recentCalls.Dequeue();
+            }
+        }
     }
 
     private async Task<JsonObject> CallToolAsync(
@@ -372,34 +613,115 @@ internal sealed class McpProtocolHandler
                          || ReadBoolean(arguments["includeUia"]);
         var includeWindows = arguments["includeWindows"] is null
                              || ReadBoolean(arguments["includeWindows"]);
+        var includeFocus = arguments["includeFocus"] is null
+                           || ReadBoolean(arguments["includeFocus"]);
+        var diffFromSnapshotId = ReadString(arguments["diffFromSnapshotId"]);
+        var diffOnly = arguments["diffOnly"] is null
+                       || ReadBoolean(arguments["diffOnly"]);
         var warnings = new JsonArray();
 
-        var info = await ExecuteAgentAsync(
+        JsonNode? infoNode;
+        JsonObject? focusedElement = null;
+        var stateResult = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_get_info",
+                includeFocus ? "desktop_get_focus_state" : "desktop_get_info",
                 new JsonObject(),
                 cancellationToken)
             .ConfigureAwait(false);
-        if (!info.Ok)
+        if (stateResult.Ok)
+        {
+            var stateNode = JsonNode.Parse(stateResult.Result.GetRawText());
+            if (includeFocus && stateNode is JsonObject stateObject)
+            {
+                infoNode = stateObject["info"]?.DeepClone();
+                if (stateObject["focus"] is JsonObject focusObject
+                    && focusObject["found"] is JsonValue foundValue
+                    && foundValue.TryGetValue<bool>(out var found)
+                    && found
+                    && focusObject["element"] is JsonObject element)
+                {
+                    focusedElement = (JsonObject)element.DeepClone();
+                }
+            }
+            else
+            {
+                infoNode = stateNode;
+            }
+        }
+        else if (includeFocus)
+        {
+            warnings.Add(DescribeAgentError("desktop_get_focus_state", stateResult));
+            var fallback = await ExecuteAgentAsync(
+                    pipeName,
+                    "desktop_get_info",
+                    new JsonObject(),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!fallback.Ok)
+            {
+                return Result(id, ToolError(
+                    fallback.ErrorCode ?? "agent_error",
+                    fallback.ErrorMessage ?? "读取分身桌面信息失败。"));
+            }
+
+            infoNode = JsonNode.Parse(fallback.Result.GetRawText());
+        }
+        else
         {
             return Result(id, ToolError(
-                info.ErrorCode ?? "agent_error",
-                info.ErrorMessage ?? "读取分身桌面信息失败。"));
+                stateResult.ErrorCode ?? "agent_error",
+                stateResult.ErrorMessage ?? "读取分身桌面信息失败。"));
         }
 
-        var infoNode = JsonNode.Parse(info.Result.GetRawText());
+        if (infoNode is null)
+        {
+            warnings.Add(
+                "desktop_get_focus_state 返回缺少 info，已回退到 desktop_get_info。");
+            var fallbackInfo = await ExecuteAgentAsync(
+                    pipeName,
+                    "desktop_get_info",
+                    new JsonObject(),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!fallbackInfo.Ok)
+            {
+                return Result(id, ToolError(
+                    fallbackInfo.ErrorCode ?? "agent_error",
+                    fallbackInfo.ErrorMessage ?? "读取分身桌面信息失败。"));
+            }
+
+            infoNode = JsonNode.Parse(fallbackInfo.Result.GetRawText());
+            if (infoNode is null)
+            {
+                return Result(id, ToolError(
+                    "invalid_agent_response",
+                    "分身代理返回的桌面信息不是 JSON 对象。"));
+            }
+        }
+
+        var snapshotId = Guid.NewGuid().ToString("N")[..12];
         var payload = new JsonObject
         {
-            ["snapshotId"] = Guid.NewGuid().ToString("N")[..12],
+            ["snapshotId"] = snapshotId,
+            ["snapshotTtlMs"] = (long)SnapshotLifetime.TotalMilliseconds,
             ["session"] = infoNode
         };
+        long? foregroundWindowId = null;
+        if (infoNode is JsonObject sessionObject
+            && ReadInteger(sessionObject["foregroundWindowId"]) is { } foregroundId)
+        {
+            foregroundWindowId = foregroundId;
+            payload["foregroundWindowId"] = foregroundId;
+        }
+
+        if (includeFocus)
+        {
+            payload["focusedElement"] = focusedElement;
+        }
 
         var targetWindowId = ReadInteger(arguments["windowId"]);
         var explicitWindowId = targetWindowId;
-        if (!targetWindowId.HasValue
-            && infoNode is JsonObject infoObject
-            && ReadInteger(infoObject["foregroundWindowId"]) is { } foregroundWindowId
-            && foregroundWindowId > 0)
+        if (!targetWindowId.HasValue && foregroundWindowId is > 0)
         {
             targetWindowId = foregroundWindowId;
         }
@@ -431,6 +753,7 @@ internal sealed class McpProtocolHandler
             }
         }
 
+        JsonObject? currentUia = null;
         if (includeUia)
         {
             var uiaArguments = new JsonObject
@@ -443,19 +766,52 @@ internal sealed class McpProtocolHandler
                 uiaArguments["windowId"] = targetWindowId.Value;
             }
 
+            var uiaStarted = Stopwatch.GetTimestamp();
             var uia = await ExecuteAgentAsync(
                     pipeName,
                     "desktop_uia_tree",
                     uiaArguments,
                     cancellationToken)
                 .ConfigureAwait(false);
+            var uiaElapsedMs =
+                (long)Stopwatch.GetElapsedTime(uiaStarted).TotalMilliseconds;
             if (uia.Ok)
             {
-                payload["uia"] = JsonNode.Parse(uia.Result.GetRawText());
+                currentUia = JsonNode.Parse(uia.Result.GetRawText()) as JsonObject;
+                if (currentUia is not null)
+                {
+                    payload["uia"] = currentUia.DeepClone();
+                    RecordUia(currentUia, uiaElapsedMs);
+                }
             }
             else
             {
                 warnings.Add(DescribeAgentError("desktop_uia_tree", uia));
+            }
+        }
+
+        if (currentUia is not null && !string.IsNullOrWhiteSpace(diffFromSnapshotId))
+        {
+            if (TryGetSnapshot(diffFromSnapshotId!, out var baseSnapshot)
+                && baseSnapshot is not null
+                && baseSnapshot.Uia is not null)
+            {
+                payload["uiaDiff"] = BuildUiaDiff(baseSnapshot.Uia, currentUia);
+                if (diffOnly)
+                {
+                    payload["uia"] = new JsonObject
+                    {
+                        ["count"] = currentUia["count"]?.DeepClone() ?? 0,
+                        ["truncated"] = currentUia["truncated"]?.DeepClone() ?? false,
+                        ["diff"] = true,
+                        ["baseSnapshotId"] = diffFromSnapshotId
+                    };
+                }
+            }
+            else
+            {
+                warnings.Add(
+                    "snapshot_expired: diffFromSnapshotId 不在缓存中或已过期，已返回完整 UIA。");
             }
         }
 
@@ -548,6 +904,7 @@ internal sealed class McpProtocolHandler
                 }
             }
 
+            var screenshotStarted = Stopwatch.GetTimestamp();
             var screenshot = await ExecuteAgentAsync(
                     pipeName,
                     "desktop_screenshot",
@@ -583,6 +940,10 @@ internal sealed class McpProtocolHandler
                     }
 
                     payload["screenshot"] = metadata;
+                    RecordScreenshot(
+                        metadata,
+                        screenshotData,
+                        (long)Stopwatch.GetElapsedTime(screenshotStarted).TotalMilliseconds);
 
                     var imageLeft = ReadInteger(metadata["left"]) ?? 0;
                     var imageTop = ReadInteger(metadata["top"]) ?? 0;
@@ -598,8 +959,8 @@ internal sealed class McpProtocolHandler
                         ["imageToScreenX"] = ReadDouble(metadata["scaleX"]) ?? 1.0,
                         ["imageToScreenY"] = ReadDouble(metadata["scaleY"]) ?? 1.0
                     };
-                    if (infoNode is JsonObject sessionObject
-                        && sessionObject["virtualScreen"] is JsonObject virtualScreen)
+                    if (infoNode is JsonObject screenInfo
+                        && screenInfo["virtualScreen"] is JsonObject virtualScreen)
                     {
                         coordinateSpace["screen"] = virtualScreen.DeepClone();
                     }
@@ -617,6 +978,8 @@ internal sealed class McpProtocolHandler
                 warnings.Add(DescribeAgentError("desktop_screenshot", screenshot));
             }
         }
+
+        RememberSnapshot(snapshotId, explicitWindowId, currentUia);
 
         if (warnings.Count > 0)
         {
@@ -648,8 +1011,42 @@ internal sealed class McpProtocolHandler
         }
 
         var targetWindowId = ReadInteger(arguments["windowId"]);
+        var snapshotId = ReadString(arguments["snapshotId"]);
+        if (!string.IsNullOrWhiteSpace(snapshotId))
+        {
+            if (!TryGetSnapshot(snapshotId!, out var snapshot) || snapshot is null)
+            {
+                return Result(id, ToolError(
+                    "snapshot_expired",
+                    "snapshotId 不在缓存中或已过期，请重新调用 desktop_observe。"));
+            }
+
+            if (!targetWindowId.HasValue)
+            {
+                targetWindowId = snapshot.WindowId;
+            }
+        }
+
         var focusFirst = arguments["focusFirst"] is null
                          || ReadBoolean(arguments["focusFirst"]);
+        var ensureForeground = arguments["ensureForeground"] is null
+                               || ReadBoolean(arguments["ensureForeground"]);
+        var verifyMode = ReadString(arguments["verify"])?.ToLowerInvariant() ?? "auto";
+        if (verifyMode is not ("none" or "auto" or "strict"))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "verify 必须是 none、auto 或 strict。"));
+        }
+
+        var settleMs = (int)(ReadInteger(arguments["settleMs"]) ?? 0);
+        if (settleMs is < 0 or > 5000)
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "settleMs 必须在 0–5000 之间。"));
+        }
+
         var stepResults = new JsonArray();
 
         if (targetWindowId is > 0 && focusFirst)
@@ -720,6 +1117,67 @@ internal sealed class McpProtocolHandler
                 return Result(id, ToolError("invalid_arguments", $"第 {index} 个动作：{error}"));
             }
 
+            var keyboardStep = IsKeyboardStep(action, step);
+            ActFocusState? beforeFocus = null;
+            string? verifyWarning = null;
+            string? beforeText = null;
+
+            if (keyboardStep && targetWindowId is > 0)
+            {
+                var guard = await EnsureKeyboardTargetAsync(
+                        pipeName,
+                        targetWindowId.Value,
+                        ensureForeground,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                beforeFocus = guard.State;
+                verifyWarning = guard.Warning;
+                if (guard.Error is not null)
+                {
+                    stepResults.Add(new JsonObject
+                    {
+                        ["index"] = index,
+                        ["action"] = action,
+                        ["ok"] = false,
+                        ["effect"] = "failed",
+                        ["error"] = guard.Error
+                    });
+                    return Result(id, BuildCompositeResult(
+                        new JsonObject
+                        {
+                            ["steps"] = stepResults,
+                            ["failedStep"] = index,
+                            ["errorCode"] = "focus_lost"
+                        },
+                        null,
+                        null,
+                        0,
+                        0,
+                        isError: true,
+                        errorText: guard.Error));
+                }
+            }
+            else if (!string.Equals(verifyMode, "none", StringComparison.Ordinal)
+                     && string.Equals(action, "click", StringComparison.Ordinal))
+            {
+                var read = await TryReadActFocusAsync(pipeName, cancellationToken)
+                    .ConfigureAwait(false);
+                beforeFocus = read.State;
+                verifyWarning = read.Warning;
+            }
+
+            if (verifyMode != "none"
+                && string.Equals(action, "type", StringComparison.Ordinal)
+                && beforeFocus?.ElementId is { } focusedElementId)
+            {
+                beforeText = await TryReadElementTextAsync(
+                        pipeName,
+                        focusedElementId,
+                        10000,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             var result = await ExecuteAgentAsync(
                     pipeName,
                     operation!,
@@ -738,13 +1196,67 @@ internal sealed class McpProtocolHandler
             {
                 entry["result"] = JsonNode.Parse(result.Result.GetRawText());
                 entry["effect"] = "dispatched";
-                if (string.Equals(action, "set_value", StringComparison.Ordinal))
+                if (verifyWarning is not null)
                 {
-                    entry["effect"] = await VerifySetValueAsync(
-                            pipeName,
-                            step,
-                            cancellationToken)
-                        .ConfigureAwait(false);
+                    entry["verifyWarning"] = verifyWarning;
+                }
+
+                if (verifyMode != "none")
+                {
+                    if (settleMs > 0)
+                    {
+                        await Task.Delay(settleMs, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (string.Equals(action, "set_value", StringComparison.Ordinal)
+                        || (string.Equals(action, "type", StringComparison.Ordinal)
+                            && step["elementId"] is not null))
+                    {
+                        entry["effect"] = await VerifySetValueAsync(
+                                pipeName,
+                                step,
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else if (string.Equals(action, "click", StringComparison.Ordinal))
+                    {
+                        entry["effect"] = await VerifyClickEffectAsync(
+                                pipeName,
+                                beforeFocus,
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else if (keyboardStep)
+                    {
+                        entry["effect"] = await VerifyTypingEffectAsync(
+                                pipeName,
+                                beforeFocus,
+                                beforeText,
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                }
+
+                if (verifyMode == "strict"
+                    && string.Equals(
+                        ReadNullableString(entry["effect"]),
+                        "unverified",
+                        StringComparison.Ordinal))
+                {
+                    stepResults.Add(entry);
+                    return Result(id, BuildCompositeResult(
+                        new JsonObject
+                        {
+                            ["steps"] = stepResults,
+                            ["failedStep"] = index,
+                            ["errorCode"] = "step_unverified"
+                        },
+                        null,
+                        null,
+                        0,
+                        0,
+                        isError: true,
+                        errorText: $"step_unverified: 第 {index} 个动作未能验证为生效。"));
                 }
 
                 stepResults.Add(entry);
@@ -854,6 +1366,34 @@ internal sealed class McpProtocolHandler
         payload["version"] = typeof(McpProtocolHandler).Assembly.GetName().Version?.ToString()
                              ?? "unknown";
         payload["logDirectory"] = AppLog.LogDirectory;
+        if (payload["agent"] is JsonObject agent
+            && agent["apiVersion"] is { } apiVersion)
+        {
+            payload["agentApiVersion"] = apiVersion.DeepClone();
+        }
+
+        var metrics = new JsonObject();
+        var recentCalls = new JsonArray();
+        lock (_metricsLock)
+        {
+            if (_lastScreenshot is not null)
+            {
+                metrics["lastScreenshot"] = _lastScreenshot.DeepClone();
+            }
+
+            if (_lastUia is not null)
+            {
+                metrics["lastUia"] = _lastUia.DeepClone();
+            }
+
+            foreach (var call in _recentCalls)
+            {
+                recentCalls.Add(call.DeepClone());
+            }
+        }
+
+        metrics["recentCalls"] = recentCalls;
+        payload["metrics"] = metrics;
         return Result(id, BuildJsonResult(payload));
     }
 
@@ -1152,6 +1692,253 @@ internal sealed class McpProtocolHandler
                 document.RootElement.Clone(),
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private sealed class ActFocusState
+    {
+        public long ForegroundWindowId { get; init; }
+
+        public long? ElementId { get; init; }
+
+        public string? Value { get; init; }
+    }
+
+    private sealed class ActFocusRead
+    {
+        public ActFocusState? State { get; init; }
+
+        public string? Warning { get; init; }
+    }
+
+    private sealed class FocusGuardResult
+    {
+        public ActFocusState? State { get; init; }
+
+        public string? Error { get; init; }
+
+        public string? Warning { get; init; }
+    }
+
+    private static bool IsKeyboardStep(string action, JsonObject step) =>
+        action is "key" or "hotkey"
+        || (string.Equals(action, "type", StringComparison.Ordinal)
+            && step["elementId"] is null);
+
+    private async Task<ActFocusRead> TryReadActFocusAsync(
+        string pipeName,
+        CancellationToken cancellationToken)
+    {
+        var result = await ExecuteAgentAsync(
+                pipeName,
+                "desktop_get_focus_state",
+                new JsonObject(),
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Ok)
+        {
+            return new ActFocusRead
+            {
+                Warning = DescribeAgentError("desktop_get_focus_state", result)
+            };
+        }
+
+        var node = JsonNode.Parse(result.Result.GetRawText()) as JsonObject;
+        var info = node?["info"] as JsonObject;
+        var focus = node?["focus"] as JsonObject;
+        JsonObject? element = null;
+        if (focus?["found"] is JsonValue foundValue
+            && foundValue.TryGetValue<bool>(out var found)
+            && found
+            && focus["element"] is JsonObject focusedElement)
+        {
+            element = focusedElement;
+        }
+
+        return new ActFocusRead
+        {
+            State = new ActFocusState
+            {
+                ForegroundWindowId = info is null
+                    ? 0
+                    : ReadInteger(info["foregroundWindowId"]) ?? 0,
+                ElementId = element is null
+                    ? null
+                    : ReadInteger(element["elementId"]),
+                Value = element is null
+                    ? null
+                    : ReadNullableString(element["value"])
+            }
+        };
+    }
+
+    private async Task<FocusGuardResult> EnsureKeyboardTargetAsync(
+        string pipeName,
+        long windowId,
+        bool ensureForeground,
+        CancellationToken cancellationToken)
+    {
+        var read = await TryReadActFocusAsync(pipeName, cancellationToken)
+            .ConfigureAwait(false);
+        if (read.State is null)
+        {
+            // 读不到焦点时至少再激活一次目标窗口，避免把输入送到旧前台窗口。
+            await ExecuteAgentAsync(
+                    pipeName,
+                    "desktop_focus_window",
+                    new JsonObject { ["windowId"] = windowId },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return new FocusGuardResult
+            {
+                Warning = read.Warning ?? "无法读取焦点状态，已重新激活目标窗口。"
+            };
+        }
+
+        if (read.State.ForegroundWindowId == windowId)
+        {
+            return new FocusGuardResult { State = read.State };
+        }
+
+        if (!ensureForeground)
+        {
+            return new FocusGuardResult
+            {
+                State = read.State,
+                Error = $"focus_lost: 目标窗口 {windowId} 不是前台窗口，且 ensureForeground=false。"
+            };
+        }
+
+        var focus = await ExecuteAgentAsync(
+                pipeName,
+                "desktop_focus_window",
+                new JsonObject { ["windowId"] = windowId },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!focus.Ok)
+        {
+            return new FocusGuardResult
+            {
+                State = read.State,
+                Error = DescribeAgentError("desktop_focus_window", focus)
+            };
+        }
+
+        var verify = await TryReadActFocusAsync(pipeName, cancellationToken)
+            .ConfigureAwait(false);
+        if (verify.State is null || verify.State.ForegroundWindowId != windowId)
+        {
+            return new FocusGuardResult
+            {
+                State = verify.State ?? read.State,
+                Error = $"focus_lost: 已尝试激活窗口 {windowId}，但它仍不是前台窗口。"
+            };
+        }
+
+        return new FocusGuardResult { State = verify.State };
+    }
+
+    private async Task<string> VerifyClickEffectAsync(
+        string pipeName,
+        ActFocusState? before,
+        CancellationToken cancellationToken)
+    {
+        if (before is null)
+        {
+            return "dispatched";
+        }
+
+        var after = await TryReadActFocusAsync(pipeName, cancellationToken)
+            .ConfigureAwait(false);
+        if (after.State is null)
+        {
+            return "unverified";
+        }
+
+        if (after.State.ForegroundWindowId != before.ForegroundWindowId
+            || after.State.ElementId != before.ElementId)
+        {
+            return "verified";
+        }
+
+        return "dispatched";
+    }
+
+    private async Task<string> VerifyTypingEffectAsync(
+        string pipeName,
+        ActFocusState? before,
+        string? beforeText,
+        CancellationToken cancellationToken)
+    {
+        if (before is null)
+        {
+            return "dispatched";
+        }
+
+        if (beforeText is not null && before.ElementId is { } elementId)
+        {
+            var afterText = await TryReadElementTextAsync(
+                    pipeName,
+                    elementId,
+                    10000,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (afterText is null)
+            {
+                return "unverified";
+            }
+
+            return string.Equals(beforeText, afterText, StringComparison.Ordinal)
+                ? "unverified"
+                : "verified";
+        }
+
+        var after = await TryReadActFocusAsync(pipeName, cancellationToken)
+            .ConfigureAwait(false);
+        if (after.State is null)
+        {
+            return "unverified";
+        }
+
+        if (before.Value is not null && after.State.Value is not null)
+        {
+            return string.Equals(before.Value, after.State.Value, StringComparison.Ordinal)
+                ? "unverified"
+                : "verified";
+        }
+
+        if (after.State.ForegroundWindowId != before.ForegroundWindowId
+            || after.State.ElementId != before.ElementId)
+        {
+            return "unverified";
+        }
+
+        return "dispatched";
+    }
+
+    private async Task<string?> TryReadElementTextAsync(
+        string pipeName,
+        long elementId,
+        int maxLength,
+        CancellationToken cancellationToken)
+    {
+        var result = await ExecuteAgentAsync(
+                pipeName,
+                "desktop_uia_get_text",
+                new JsonObject
+                {
+                    ["elementId"] = elementId,
+                    ["maxLength"] = maxLength
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Ok)
+        {
+            return null;
+        }
+
+        return JsonNode.Parse(result.Result.GetRawText()) is JsonObject payload
+            ? ReadNullableString(payload["text"])
+            : null;
     }
 
     private async Task<string> VerifySetValueAsync(
@@ -1476,6 +2263,152 @@ internal sealed class McpProtocolHandler
         return width > 0 && height > 0;
     }
 
+    private void RememberSnapshot(string id, long? windowId, JsonObject? uia)
+    {
+        lock (_snapshotLock)
+        {
+            _snapshots[id] = new SnapshotState(windowId, uia);
+            _snapshotOrder.Enqueue(id);
+            PurgeExpiredSnapshotsLocked();
+            while (_snapshots.Count > MaxSnapshots && _snapshotOrder.Count > 0)
+            {
+                _snapshots.Remove(_snapshotOrder.Dequeue());
+            }
+        }
+    }
+
+    private bool TryGetSnapshot(string id, out SnapshotState? state)
+    {
+        lock (_snapshotLock)
+        {
+            PurgeExpiredSnapshotsLocked();
+            if (_snapshots.TryGetValue(id, out state))
+            {
+                return true;
+            }
+
+            state = null;
+            return false;
+        }
+    }
+
+    private void PurgeExpiredSnapshotsLocked()
+    {
+        var now = DateTimeOffset.UtcNow;
+        while (_snapshotOrder.Count > 0)
+        {
+            var oldestId = _snapshotOrder.Peek();
+            if (_snapshots.TryGetValue(oldestId, out var snapshot)
+                && now - snapshot.CreatedAt <= SnapshotLifetime)
+            {
+                return;
+            }
+
+            _snapshotOrder.Dequeue();
+            _snapshots.Remove(oldestId);
+        }
+    }
+
+    private static JsonObject BuildUiaDiff(JsonObject previous, JsonObject current)
+    {
+        var previousElements = CollectUiaElements(previous);
+        var currentElements = CollectUiaElements(current);
+        var added = new JsonArray();
+        var changed = new JsonArray();
+        foreach (var pair in currentElements)
+        {
+            if (!previousElements.TryGetValue(pair.Key, out var oldElement))
+            {
+                added.Add(pair.Value.DeepClone());
+            }
+            else if (!JsonNode.DeepEquals(oldElement, pair.Value))
+            {
+                changed.Add(pair.Value.DeepClone());
+            }
+        }
+
+        var removed = new JsonArray();
+        foreach (var pair in previousElements)
+        {
+            if (!currentElements.ContainsKey(pair.Key))
+            {
+                removed.Add(pair.Key);
+            }
+        }
+
+        return new JsonObject
+        {
+            ["baseCount"] = previousElements.Count,
+            ["count"] = currentElements.Count,
+            ["added"] = added,
+            ["changed"] = changed,
+            ["removed"] = removed
+        };
+    }
+
+    private static Dictionary<long, JsonObject> CollectUiaElements(JsonObject uia)
+    {
+        var elements = new Dictionary<long, JsonObject>();
+        if (uia["nodes"] is JsonArray nodes)
+        {
+            foreach (var node in nodes)
+            {
+                if (node is JsonObject element
+                    && ReadInteger(element["elementId"]) is { } elementId)
+                {
+                    elements[elementId] = element;
+                }
+            }
+        }
+
+        return elements;
+    }
+
+    private void RecordUia(JsonObject uia, long elapsedMs)
+    {
+        var entry = new JsonObject
+        {
+            ["count"] = uia["count"]?.DeepClone() ?? 0,
+            ["truncated"] = uia["truncated"]?.DeepClone() ?? false,
+            ["elapsedMs"] = elapsedMs
+        };
+        lock (_metricsLock)
+        {
+            _lastUia = entry;
+        }
+    }
+
+    private void RecordScreenshot(JsonObject metadata, string? data, long elapsedMs)
+    {
+        var bytes = 0L;
+        if (!string.IsNullOrEmpty(data))
+        {
+            var padding = data.EndsWith("==", StringComparison.Ordinal)
+                ? 2
+                : data.EndsWith("=", StringComparison.Ordinal) ? 1 : 0;
+            bytes = (long)data.Length * 3 / 4 - padding;
+        }
+
+        var entry = new JsonObject
+        {
+            ["source"] = "observe",
+            ["width"] = metadata["width"]?.DeepClone() ?? 0,
+            ["height"] = metadata["height"]?.DeepClone() ?? 0,
+            ["mimeType"] = metadata["mimeType"]?.DeepClone() ?? string.Empty,
+            ["bytes"] = bytes,
+            ["elapsedMs"] = elapsedMs
+        };
+        if (metadata["format"] is { } format)
+        {
+            entry["format"] = format.DeepClone();
+        }
+
+        lock (_metricsLock)
+        {
+            _lastScreenshot = entry;
+        }
+    }
+
     private static JsonObject BuildCompositeResult(
         JsonObject payload,
         string? imageData,
@@ -1501,17 +2434,22 @@ internal sealed class McpProtocolHandler
         content.Add(new JsonObject
         {
             ["type"] = "text",
-            ["text"] = payload.ToJsonString(new JsonSerializerOptions
-            {
-                WriteIndented = true
-            }) + (string.IsNullOrWhiteSpace(errorText) ? string.Empty : Environment.NewLine + errorText)
+            ["text"] = payload.ToJsonString(IndentedJson)
+                       + (string.IsNullOrWhiteSpace(errorText) ? string.Empty : Environment.NewLine + errorText)
         });
 
-        return new JsonObject
+        var response = new JsonObject
         {
             ["content"] = content,
+            ["structuredContent"] = payload.DeepClone(),
             ["isError"] = isError
         };
+        if (isError && !string.IsNullOrWhiteSpace(errorText))
+        {
+            response["structuredContent"]!["error"] = errorText;
+        }
+
+        return response;
     }
 
     private async Task<JsonObject> ExecuteHostToolAsync(
@@ -1936,20 +2874,19 @@ internal sealed class McpProtocolHandler
     }
 
     private static JsonObject BuildJsonResult(JsonObject result) =>
-        BuildJsonResultText(result.ToJsonString(new JsonSerializerOptions
-        {
-            WriteIndented = true
-        }));
+        BuildJsonResultText(result.ToJsonString(IndentedJson), result);
 
-    private static JsonObject BuildJsonResult(JsonElement result) =>
-        BuildJsonResultText(JsonSerializer.Serialize(result, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        }));
-
-    private static JsonObject BuildJsonResultText(string text)
+    private static JsonObject BuildJsonResult(JsonElement result)
     {
-        return new JsonObject
+        var node = JsonNode.Parse(result.GetRawText());
+        return BuildJsonResultText(
+            JsonSerializer.Serialize(result, IndentedJson),
+            node);
+    }
+
+    private static JsonObject BuildJsonResultText(string text, JsonNode? structured = null)
+    {
+        var response = new JsonObject
         {
             ["content"] = new JsonArray
             {
@@ -1961,10 +2898,27 @@ internal sealed class McpProtocolHandler
             },
             ["isError"] = false
         };
+        if (structured is not null)
+        {
+            response["structuredContent"] = structured.DeepClone();
+        }
+
+        return response;
     }
 
     private static JsonObject ToolError(string code, string message)
     {
+        var retryable = code is "agent_unavailable"
+            or "agent_timeout"
+            or "uia_timeout"
+            or "uia_busy"
+            or "window_not_found"
+            or "wait_timeout"
+            or "snapshot_expired"
+            or "focus_lost"
+            or "invalid_coordinates"
+            or "element_not_found"
+            or "screenshot_failed";
         return new JsonObject
         {
             ["content"] = new JsonArray
@@ -1974,6 +2928,12 @@ internal sealed class McpProtocolHandler
                     ["type"] = "text",
                     ["text"] = $"{code}: {message}"
                 }
+            },
+            ["structuredContent"] = new JsonObject
+            {
+                ["code"] = code,
+                ["message"] = message,
+                ["retryable"] = retryable
             },
             ["isError"] = true
         };

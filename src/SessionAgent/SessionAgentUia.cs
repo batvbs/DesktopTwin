@@ -19,6 +19,8 @@ namespace DesktopTwinSessionAgent
         private static readonly object Sync = new object();
         private static readonly Dictionary<int, CacheEntry> ElementCache =
             new Dictionary<int, CacheEntry>();
+        private static readonly Dictionary<string, int> RuntimeIndex =
+            new Dictionary<string, int>(StringComparer.Ordinal);
         private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan CacheCleanupInterval = TimeSpan.FromSeconds(30);
         private static int _nextElementId = 1;
@@ -49,6 +51,7 @@ namespace DesktopTwinSessionAgent
         {
             public AutomationElement Element;
             public DateTime ExpiresUtc;
+            public string RuntimeKey;
         }
 
         public static object Tree(Dictionary<string, object> args)
@@ -140,6 +143,82 @@ namespace DesktopTwinSessionAgent
                     return;
                 }
             }
+        }
+
+        public static object Focused(Dictionary<string, object> args)
+        {
+            AutomationElement focused;
+            try
+            {
+                focused = AutomationElement.FocusedElement;
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "读取焦点元素失败。");
+            }
+
+            if (focused == null)
+            {
+                return new Dictionary<string, object> { { "found", false } };
+            }
+
+            var described = Describe(focused, 0, includePatterns: true);
+            if (described == null)
+            {
+                return new Dictionary<string, object> { { "found", false } };
+            }
+
+            described["windowId"] = GetTopLevelWindowHandle(focused);
+            try
+            {
+                ValuePattern valuePattern;
+                if (TryGetPattern(focused, ValuePattern.Pattern, out valuePattern))
+                {
+                    described["value"] = valuePattern.Current.Value;
+                }
+            }
+            catch (Exception)
+            {
+                // 部分提供程序声明了 ValuePattern 但读取值会抛异常。
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "found", true },
+                { "element", described }
+            };
+        }
+
+        private static int GetTopLevelWindowHandle(AutomationElement element)
+        {
+            var current = element;
+            var windowId = 0;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                try
+                {
+                    var handle = current.Current.NativeWindowHandle;
+                    if (handle != 0)
+                    {
+                        windowId = handle;
+                    }
+
+                    var parent = TreeWalker.RawViewWalker.GetParent(current);
+                    if (parent == null
+                        || Automation.Compare(parent, AutomationElement.RootElement))
+                    {
+                        break;
+                    }
+
+                    current = parent;
+                }
+                catch (Exception)
+                {
+                    break;
+                }
+            }
+
+            return windowId;
         }
 
         public static object Find(Dictionary<string, object> args)
@@ -621,7 +700,7 @@ namespace DesktopTwinSessionAgent
                         return entry.Element;
                     }
 
-                    ElementCache.Remove(elementId);
+                    RemoveCachedEntry(elementId);
                 }
             }
 
@@ -905,6 +984,21 @@ namespace DesktopTwinSessionAgent
                     _lastCacheCleanupUtc = now;
                 }
 
+                // UIA 每次遍历可能返回不同的 AutomationElement 包装对象，
+                // 但 RuntimeId 对同一 UI 元素稳定。优先按 RuntimeId 复用 ID，
+                // 让 observe 返回的 ref 在多次读取之间保持稳定。
+                var runtimeKey = GetRuntimeKey(element);
+                int existingId;
+                CacheEntry existing;
+                if (runtimeKey != null
+                    && RuntimeIndex.TryGetValue(runtimeKey, out existingId)
+                    && ElementCache.TryGetValue(existingId, out existing)
+                    && existing.ExpiresUtc > now)
+                {
+                    existing.ExpiresUtc = now + CacheLifetime;
+                    return existingId;
+                }
+
                 _nextElementId++;
                 if (_nextElementId > ElementSequenceMask)
                 {
@@ -918,6 +1012,7 @@ namespace DesktopTwinSessionAgent
                     while (_instanceTag == previousTag);
 
                     ElementCache.Clear();
+                    RuntimeIndex.Clear();
                     _nextElementId = 1;
                 }
 
@@ -925,9 +1020,59 @@ namespace DesktopTwinSessionAgent
                 ElementCache[elementId] = new CacheEntry
                 {
                     Element = element,
-                    ExpiresUtc = DateTime.UtcNow + CacheLifetime
+                    ExpiresUtc = DateTime.UtcNow + CacheLifetime,
+                    RuntimeKey = runtimeKey
                 };
+                if (runtimeKey != null)
+                {
+                    RuntimeIndex[runtimeKey] = elementId;
+                }
+
                 return elementId;
+            }
+        }
+
+        private static string GetRuntimeKey(AutomationElement element)
+        {
+            try
+            {
+                var runtimeId = element.GetRuntimeId();
+                if (runtimeId == null || runtimeId.Length == 0)
+                {
+                    return null;
+                }
+
+                return string.Join(
+                    ".",
+                    Array.ConvertAll(
+                        runtimeId,
+                        value => value.ToString(CultureInfo.InvariantCulture)));
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static void RemoveCachedEntry(int elementId)
+        {
+            CacheEntry entry;
+            if (!ElementCache.TryGetValue(elementId, out entry))
+            {
+                return;
+            }
+
+            ElementCache.Remove(elementId);
+            if (entry.RuntimeKey == null)
+            {
+                return;
+            }
+
+            int indexedId;
+            if (RuntimeIndex.TryGetValue(entry.RuntimeKey, out indexedId)
+                && indexedId == elementId)
+            {
+                RuntimeIndex.Remove(entry.RuntimeKey);
             }
         }
 
@@ -935,6 +1080,14 @@ namespace DesktopTwinSessionAgent
         {
             lock (Sync)
             {
+                var runtimeKey = GetRuntimeKey(element);
+                int existingId;
+                if (runtimeKey != null
+                    && RuntimeIndex.TryGetValue(runtimeKey, out existingId))
+                {
+                    return existingId;
+                }
+
                 foreach (var pair in ElementCache)
                 {
                     if (ReferenceEquals(pair.Value.Element, element))
@@ -960,7 +1113,7 @@ namespace DesktopTwinSessionAgent
 
             foreach (var key in expired)
             {
-                ElementCache.Remove(key);
+                RemoveCachedEntry(key);
             }
 
             // 只有插入需要腾空间时才淘汰未过期条目；查询已有 ID 不能把活条目删掉。
@@ -985,7 +1138,7 @@ namespace DesktopTwinSessionAgent
                         break;
                     }
 
-                    ElementCache.Remove(oldestKey);
+                    RemoveCachedEntry(oldestKey);
                 }
             }
         }

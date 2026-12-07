@@ -506,6 +506,8 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.ClipboardWrite(args);
                 case "desktop_uia_tree":
                     return RunUiaWithTimeout(() => UiaOperations.Tree(args));
+                case "desktop_uia_focused":
+                    return RunUiaWithTimeout(() => UiaOperations.Focused(args));
                 case "desktop_uia_find":
                     return RunUiaWithTimeout(() => UiaOperations.Find(args));
                 case "desktop_uia_get":
@@ -516,6 +518,16 @@ namespace DesktopTwinSessionAgent
                     return RunUiaWithTimeout(() => UiaOperations.SetValue(args));
                 case "desktop_uia_get_text":
                     return RunUiaWithTimeout(() => UiaOperations.GetText(args));
+                case "desktop_get_focus_state":
+                {
+                    var info = DesktopOperations.GetInfo();
+                    var focus = RunUiaWithTimeout(() => UiaOperations.Focused(args));
+                    return new Dictionary<string, object>
+                    {
+                        { "info", info },
+                        { "focus", focus }
+                    };
+                }
                 default:
                     throw new AgentOperationException("unknown_operation", "未知控制操作: " + operation);
             }
@@ -647,6 +659,7 @@ namespace DesktopTwinSessionAgent
     /// </summary>
     internal static class DesktopOperations
     {
+        public const int ApiVersion = 2;
         private const int MaxClipboardTextCharacters = 1000000;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();
@@ -677,6 +690,7 @@ namespace DesktopTwinSessionAgent
 
             return new Dictionary<string, object>
             {
+                { "apiVersion", ApiVersion },
                 { "sessionId", process.SessionId },
                 { "sessionName", Native.CurrentSessionName() },
                 {

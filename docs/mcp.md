@@ -66,13 +66,15 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_observe` | 一次返回会话信息、窗口列表、UIA 树和截图，并返回 `snapshotId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeUia`、`includeWindows`、`maxDepth`、`maxNodes`，以及截图参数 |
-| `desktop_act` | 在分身桌面按顺序执行多个动作 | `steps`；可选 `windowId`、`focusFirst`、`screenshotAfter` 和截图参数 |
+| `desktop_observe` | 一次返回会话信息、前台窗口、焦点元素、窗口列表、UIA 树和截图，并返回 `snapshotId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeUia`、`includeWindows`、`includeFocus`、`diffFromSnapshotId`、`diffOnly`、`maxDepth`、`maxNodes`，以及截图参数 |
+| `desktop_act` | 在分身桌面按顺序执行多个动作，并验证是否生效 | `steps`；可选 `windowId`、`snapshotId`、`focusFirst`、`ensureForeground`、`verify`、`settleMs`、`screenshotAfter` 和截图参数 |
 | `desktop_wait` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId` 限定窗口）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话状态、代理是否可用、桌面几何和警告 | 无 |
-| `desktop_doctor` | 诊断版本、会话、代理、日志目录和最近警告 | 无 |
+| `desktop_doctor` | 诊断版本、会话、代理、日志目录、最近截图/UIA 耗时和最近工具调用 | 无 |
 
-`desktop_observe` 是推荐的入口：一次调用同时拿到会话尺寸、窗口、UIA 元素和截图，减少客户端连续调用多个工具。指定 `windowId` 且没有给 `left/top/width/height` 时，截图会裁剪到该窗口的**客户区**（与 `windowId` 输入坐标一致），`coordinateSpace.window` 给出客户区 `left/top/width/height`、实际截图区域 `imageLeft/imageTop/imageWidth/imageHeight`、`client=true` 和是否被屏幕边界裁剪的 `clipped`；窗口超出虚拟屏幕时只截可见部分。截图被 `maxWidth/maxHeight` 缩小后，用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
+`desktop_observe` 是推荐的入口：一次调用同时拿到会话尺寸、前台焦点、窗口、UIA 元素和截图，减少客户端连续调用多个工具。`foregroundWindowId` 和 `focusedElement` 用来说明当前输入会进入哪个窗口/控件。指定 `windowId` 且没有给 `left/top/width/height` 时，截图会裁剪到该窗口的**客户区**（与 `windowId` 输入坐标一致），`coordinateSpace.window` 给出客户区 `left/top/width/height`、实际截图区域 `imageLeft/imageTop/imageWidth/imageHeight`、`client=true` 和是否被屏幕边界裁剪的 `clipped`；窗口超出虚拟屏幕时只截可见部分。截图被 `maxWidth/maxHeight` 缩小后，用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
+
+`snapshotId` 默认缓存 5 分钟。带 `diffFromSnapshotId` 时只返回新增/变化/删除的 UIA 元素：`uia.diff=true`，`uiaDiff.added/changed/removed` 给出增量，`uia.nodes` 省略；基础快照过期或不在缓存时返回完整 `uia` 并附带 `warnings`。`diffOnly=false` 可同时返回完整树和增量。
 
 `desktop_act` 的 `steps` 每项是带 `action` 的对象：
 
@@ -89,13 +91,33 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `focus` | `windowId`，或使用顶层的 `windowId` |
 | `wait` | `milliseconds`（0–10000） |
 
-失败时返回已经完成的步骤和 `failedStep`，不会继续执行后续动作。每个成功步骤带 `effect`：`set_value` 会立即用 UIA 读回文本，匹配为 `verified`，不匹配或读不到为 `unverified`；点击、按键、输入等无法通用读回的步骤标记为 `dispatched`，不要把它当成“已经确认生效”。`screenshotAfter=true` 会在动作序列结束后附带截图，并支持与 `desktop_screenshot` 相同的 `format/quality/maxWidth/maxHeight/includeCursor` 参数。
+失败时返回已经完成的步骤和 `failedStep`，不会继续执行后续动作。每个成功步骤带 `effect`：
+
+| effect | 含义 |
+| --- | --- |
+| `verified` | 读回值、焦点或前台窗口确实发生变化 |
+| `unverified` | 动作已发送，但没有观察到预期变化，或读不到用于验证的状态 |
+| `dispatched` | 已发送且无法通用验证；不要把它当成“已经确认生效” |
+| `failed` | 代理明确报错（步骤失败时使用） |
+
+`verify` 默认 `auto`：
+
+- `set_value` 和带 `elementId` 的 `type` 会读回元素文本比对；
+- 带 `windowId` 的 `type` 会比较动作前后的焦点元素文本；
+- `click` 比较前台窗口和焦点元素是否变化；
+- `key`/`hotkey` 只能确认前台窗口没有丢失，通常返回 `dispatched`；
+- `strict` 模式下 `unverified` 会作为失败并停止后续步骤；
+- `none` 关闭额外读取，只返回 `dispatched`/`completed`。
+
+带 `windowId` 且 `focusFirst=true`（默认）时，先激活窗口；每个键盘步骤前还会确认目标窗口仍是前台。`ensureForeground=false` 且目标窗口不是前台时返回 `focus_lost`，不会把文本打进当前焦点窗口。`settleMs` 在动作后固定等待 0–5000 毫秒再验证。带 `snapshotId` 时会校验快照是否过期，并在未给 `windowId` 时复用快照记录的窗口。`screenshotAfter=true` 会在动作序列结束后附带截图，并支持与 `desktop_screenshot` 相同的 `format/quality/maxWidth/maxHeight/includeCursor` 参数。
 
 `desktop_wait` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找，顶层 `processId` 查分身进程；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
 
 `desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理。调用返回 `agent_unavailable`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
 
-`desktop_doctor` 在同样内容上增加 `version` 和 `logDirectory`，适合排查环境问题；它不会修改任何状态。
+`desktop_doctor` 在同样内容上增加 `version`、`agentApiVersion`、`logDirectory` 和 `metrics`：`lastScreenshot`（宽高、格式、字节数、耗时）、`lastUia`（节点数、是否截断、耗时）和最近 20 次工具调用。它不会修改任何状态。
+
+工具返回的 JSON 会同时写入 `content[type=text]` 和 `structuredContent`；错误结果的 `structuredContent` 至少包含 `code`、`message` 和 `retryable`。只解析文本的客户端仍可照常工作。
 
 ### 会话管理
 
@@ -231,10 +253,10 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_focus_window` | 聚焦窗口；只有最小化时才还原，不会把最大化窗口退回普通尺寸 | `windowId` |
 | `desktop_close_window` | 向窗口发送 `WM_CLOSE` | `windowId` |
 | `desktop_list_processes` | 列出分身会话内的进程 | 可选 `includePath` |
-| `desktop_launch_process` | 在分身会话内直接启动可执行程序 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated` |
+| `desktop_launch_process` | 在分身会话内直接启动可执行程序，可等待窗口出现 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`waitTimeoutMs` |
 | `desktop_kill_process` | 结束分身会话内的进程 | `processId`；可选 `elevated` |
 
-窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
+窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。`desktop_launch_process` 可传 `waitForWindow`（`titleContains`/`className`/`processId`）和 `waitTimeoutMs`，启动成功后等待窗口出现并在结果中附带 `window` 和 `waitElapsedMs`；超时返回 `window_not_found` 并保留启动结果。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
 
 进程操作的权限由 `elevated` 控制：
 
@@ -337,3 +359,23 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 - `src/SessionAgent/SessionAgentControlServer.cs`
 - `src/SessionAgent/SessionAgentUia.cs`
 - `src/SessionAgent/SessionAgentDesktopNative.cs`
+
+## 开发测试
+
+改动 `SessionAgent` 后，运行中的桌面分身仍在使用 `C:\ProgramData\DesktopTwin\Agent\DesktopTwin.Agent.exe` 的旧副本。测试新代理前需要：
+
+```powershell
+# 以管理员身份运行；会停止代理并覆盖 ProgramData 副本
+.\scripts\deploy-agent.ps1 -StopApp -StartApp
+```
+
+然后通过 MCP 注销并重新启动分身（`desktop_session_logoff` → `desktop_session_start`），让新代理带控制管道启动。
+
+真机冒烟：
+
+```powershell
+# 需要 DesktopTwin 正在运行、MCP 已启用
+.\scripts\mcp-smoke.ps1
+```
+
+脚本会检查工具体系、启动记事本、调用 `desktop_observe`/`desktop_act`、验证中文输入和截图，并在结束时清理进程。默认会注销本次脚本启动的分身会话；调试时加 `-KeepSession` 保留，跳过 UI 流程加 `-SkipUiFlow`。
