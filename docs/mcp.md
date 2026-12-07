@@ -187,7 +187,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_mouse_move` | 移动分身桌面的鼠标指针 | `x`、`y`；可选 `windowId`、`activate` |
-| `desktop_mouse_click` | 移动到坐标并点击 | `x`、`y`；可选 `button`、`clicks`、`holdMs`、`windowId`、`activate` |
+| `desktop_mouse_click` | 移动到坐标并点击 | `x`、`y`；可选 `button`、`clicks`、`holdMs`、`delivery`、`windowId`、`activate` |
 | `desktop_mouse_drag` | 按住按钮从一点拖到另一点 | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`steps`、`holdMs`、`windowId`、`activate` |
 | `desktop_mouse_scroll` | 在指定位置滚动 | `x`、`y`、`delta`；可选 `horizontal`、`windowId`、`activate` |
 | `desktop_mouse_button` | 只按下或释放鼠标按钮，不移动指针 | `action`：`down`/`up`；可选 `button` |
@@ -205,7 +205,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_keyboard_text` | 向分身桌面当前焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`windowId`、`activate` |
+| `desktop_keyboard_text` | 向分身桌面当前焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`delivery`、`windowId`、`activate` |
 | `desktop_keyboard_key` | 按下、松开或持续按住一个键 | `key`；可选 `action`、`repeat`、`holdMs`、`windowId`、`activate` |
 | `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
@@ -222,6 +222,18 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 键盘工具也支持可选 `windowId` 和 `activate`：带 `windowId` 时先恢复并（默认）激活该窗口，再发送文本或按键；`mode=uia` 直接写元素，不需要前台焦点。`desktop_act` 的 `click` 支持 `x`/`y`（绝对屏幕坐标）或 `elementId`；`type` 可直接给 `elementId`。带顶层 `windowId` 且 `focusFirst=true`（默认）时只激活窗口，不会把最大化窗口退回普通尺寸。
 
+### 后台输入
+
+`delivery=background` 用于不抢焦点操作：
+
+- 点击：`desktop_uia_invoke(action=click)` 或 `desktop_mouse_click(windowId, ...)`；
+- 文本：`desktop_keyboard_text(elementId, ...)` 或 `desktop_act type elementId`；
+- 背景输入优先 UIA `ValuePattern`；没有 ValuePattern 时回退 `PostMessage`，但只可靠支持 ASCII；
+- 非 ASCII 文本且元素没有 ValuePattern 时返回 `background_not_supported`，避免写入乱码；请改用前台输入或支持 ValuePattern 的元素；
+- 键和热键暂不支持 `background`；
+- 后台点击不改变焦点，通常只能标记 `dispatched`；后台文本可通过 UIA 回读验证为 `verified`/`unverified`；
+- `desktop_act` 使用 `delivery=background` 时 `focusFirst` 默认自动关闭。
+
 鼠标和键盘工具只走子会话内的 `SessionAgent`，不支持 RDP 传输：
 
 - 支持完整 Unicode；
@@ -236,7 +248,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_uia_tree` | 读取窗口的 UIA 树 | 可选 `windowId`、`maxDepth`、`maxNodes` |
 | `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找元素 | 至少一个条件；可选 `windowId`、`maxResults` |
 | `desktop_uia_get` | 读取元素属性、屏幕区域和支持的模式 | `elementId` |
-| `desktop_uia_invoke` | 执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click | `elementId`；可选 `action` |
+| `desktop_uia_invoke` | 执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click | `elementId`；可选 `action`、`delivery` |
 | `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
 | `desktop_uia_get_text` | 通过 TextPattern/ValuePattern/名称读取文本 | `elementId`；可选 `maxLength` |
 

@@ -1140,6 +1140,49 @@ namespace DesktopTwinSessionAgent
             var clicks = HasValue(args, "clicks") ? GetInt(args, "clicks", 1, 3) : 1;
             var holdMs = HasValue(args, "holdMs") ? GetInt(args, "holdMs", 0, 5000) : 20;
             var flags = GetButtonFlags(button);
+            var delivery = GetString(args, "delivery", false) ?? "auto";
+            if (String.Equals(delivery, "background", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!HasValue(args, "windowId"))
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "delivery=background 的鼠标点击需要 windowId。");
+                }
+
+                var target = GetWindow(args);
+                DesktopNative.Rect client;
+                if (!DesktopNative.GetClientRect(target, out client))
+                {
+                    throw new AgentOperationException("invalid_window", "无法读取窗口客户区。");
+                }
+
+                var clientWidth = client.Right - client.Left;
+                var clientHeight = client.Bottom - client.Top;
+                if (x < 0 || y < 0 || x >= clientWidth || y >= clientHeight)
+                {
+                    throw new AgentOperationException(
+                        "invalid_coordinates",
+                        "窗口坐标超出客户区 (" + clientWidth + " x " + clientHeight + ")。");
+                }
+
+                PostBackgroundClick(target, x, y, button, clicks, holdMs);
+                var origin = new DesktopNative.Point { X = 0, Y = 0 };
+                DesktopNative.ClientToScreen(target, ref origin);
+                var backgroundResult = new Dictionary<string, object>
+                {
+                    { "x", x },
+                    { "y", y },
+                    { "screenX", origin.X + x },
+                    { "screenY", origin.Y + y },
+                    { "button", button.ToLowerInvariant() },
+                    { "clicks", clicks },
+                    { "holdMs", holdMs },
+                    { "windowId", target.ToInt64() },
+                    { "delivery", "background" }
+                };
+                return backgroundResult;
+            }
             long windowId;
             var point = ResolveWindowPoint(args, x, y, out windowId);
             MoveMouse(point.X, point.Y);
@@ -1319,6 +1362,25 @@ namespace DesktopTwinSessionAgent
             var elementId = HasValue(args, "elementId")
                 ? GetInt(args, "elementId", 1, Int32.MaxValue)
                 : -1;
+            var delivery = GetString(args, "delivery", false) ?? "auto";
+
+            if (String.Equals(delivery, "background", StringComparison.OrdinalIgnoreCase))
+            {
+                if (elementId <= 0)
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "delivery=background 的文本输入需要 elementId。");
+                }
+
+                var backgroundArguments = new Dictionary<string, object>
+                {
+                    { "elementId", elementId },
+                    { "text", text }
+                };
+                return SessionAgentControlServer.RunUiaWithTimeout(
+                    delegate { return UiaOperations.WriteTextBackground(backgroundArguments); });
+            }
 
             if (String.Equals(mode, "uia", StringComparison.OrdinalIgnoreCase))
             {
@@ -2299,6 +2361,72 @@ namespace DesktopTwinSessionAgent
         private static void SendMouse(uint flags)
         {
             SendMouseInput(0, 0, 0, flags);
+        }
+
+        private static void PostBackgroundClick(
+            IntPtr window,
+            int x,
+            int y,
+            string button,
+            int clicks,
+            int holdMs)
+        {
+            uint downMessage;
+            uint upMessage;
+            var keyState = 0;
+            switch ((button ?? "left").ToLowerInvariant())
+            {
+                case "left":
+                    downMessage = DesktopNative.WmLButtonDown;
+                    upMessage = DesktopNative.WmLButtonUp;
+                    keyState = 0x0001;
+                    break;
+                case "right":
+                    downMessage = DesktopNative.WmRButtonDown;
+                    upMessage = DesktopNative.WmRButtonUp;
+                    keyState = 0x0002;
+                    break;
+                case "middle":
+                    downMessage = DesktopNative.WmMButtonDown;
+                    upMessage = DesktopNative.WmMButtonUp;
+                    keyState = 0x0010;
+                    break;
+                default:
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "button 必须是 left、right 或 middle。");
+            }
+
+            var lParam = (IntPtr)((y << 16) | (x & 0xFFFF));
+            for (var i = 0; i < clicks; i++)
+            {
+                PostBackgroundMessage(window, DesktopNative.WmMouseMove, IntPtr.Zero, lParam);
+                PostBackgroundMessage(window, downMessage, new IntPtr(keyState), lParam);
+                if (holdMs > 0)
+                {
+                    Thread.Sleep(holdMs);
+                }
+
+                PostBackgroundMessage(window, upMessage, IntPtr.Zero, lParam);
+                if (i + 1 < clicks)
+                {
+                    Thread.Sleep(70);
+                }
+            }
+        }
+
+        private static void PostBackgroundMessage(
+            IntPtr window,
+            uint message,
+            IntPtr wParam,
+            IntPtr lParam)
+        {
+            if (!DesktopNative.PostMessage(window, message, wParam, lParam))
+            {
+                throw new AgentOperationException(
+                    "background_not_supported",
+                    "目标窗口拒绝后台鼠标消息。");
+            }
         }
 
         private static void SendMousePress(uint down, uint up, int holdMs = 20)

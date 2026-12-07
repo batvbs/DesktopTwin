@@ -1430,6 +1430,99 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal("down", arguments.GetProperty("action").GetString());
     }
 
+    [Fact]
+    public async Task act后台点击转发delivery且不读取焦点()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            action = "click",
+            delivery = "background",
+            ok = true
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"delivery":"background","steps":[{"action":"click","elementId":5}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_uia_invoke"];
+        Assert.Equal("background", arguments.GetProperty("delivery").GetString());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.Equal("background", payload["steps"]![0]!["delivery"]!.GetValue<string>());
+        Assert.Equal("dispatched", payload["steps"]![0]!["effect"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_get_focus_state", bridge.Operations);
+        Assert.DoesNotContain("desktop_focus_window", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task act后台输入需要elementId()
+    {
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"delivery":"background","steps":[{"action":"type","text":"x"}]}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("elementId", response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task act后台输入元素时转发delivery并验证文本()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_keyboard_text"] = JsonSerializer.SerializeToElement(new
+        {
+            length = 2,
+            delivery = "background",
+            method = "postMessage",
+            ok = true
+        });
+        bridge.Results["desktop_uia_get_text"] = JsonSerializer.SerializeToElement(new
+        {
+            text = "ok",
+            source = "textPattern"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"delivery":"background","steps":[{"action":"type","elementId":5,"text":"ok"}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_keyboard_text"];
+        Assert.Equal("background", arguments.GetProperty("delivery").GetString());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.Equal("verified", payload["steps"]![0]!["effect"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task mouse_click后台点击转发delivery与windowId()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_mouse_click"] = JsonSerializer.SerializeToElement(new
+        {
+            x = 10,
+            y = 20,
+            button = "left",
+            clicks = 1,
+            windowId = 5,
+            delivery = "background"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_mouse_click","arguments":{"windowId":5,"x":10,"y":20,"delivery":"background"}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_mouse_click"];
+        Assert.Equal("background", arguments.GetProperty("delivery").GetString());
+        Assert.Equal(5, arguments.GetProperty("windowId").GetInt32());
+    }
+
     private static void ConfigureFocus(RecordingBridge bridge, long foregroundWindowId)
     {
         bridge.Results["desktop_get_focus_state"] = JsonSerializer.SerializeToElement(new

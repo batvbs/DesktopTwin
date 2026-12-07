@@ -42,7 +42,7 @@ internal static class McpToolCatalog
                 "desktop_act",
                 "Execute one or more actions against the child desktop in order. Actions may use coordinates or UI Automation element ids from the latest desktop_observe snapshot. click accepts x/y or elementId; type accepts text plus optional mode/elementId; invoke and set_value use elementId. verify checks the result and returns effect=verified|unverified|dispatched; strict stops on unverified. Optionally returns a screenshot after the sequence. This high-level tool reduces round trips; use the lower-level desktop_mouse_*, desktop_keyboard_* and desktop_uia_* tools when a single explicit action is needed.",
                 """
-                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"snapshotId":{"type":"string","minLength":1},"focusFirst":{"type":"boolean","default":true},"ensureForeground":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false},"verify":{"type":"string","enum":["none","auto","strict"],"default":"auto"},"settleMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","mouse_button","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"snapshotId":{"type":"string","minLength":1},"focusFirst":{"type":"boolean","default":true},"ensureForeground":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"verify":{"type":"string","enum":["none","auto","strict"],"default":"auto"},"settleMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","mouse_button","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_wait",
@@ -136,9 +136,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_mouse_click",
-                "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3. With windowId, x and y are client-area coordinates and the window is activated first.",
+                "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3. With windowId, x and y are client-area coordinates and the window is activated first. delivery=background posts mouse messages to windowId without activating it.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":20},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":20},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_drag",
@@ -160,9 +160,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_keyboard_text",
-                "Type text into the focused child-desktop window or a UI Automation element. mode=auto uses UI Automation when elementId is given, otherwise Unicode SendInput. mode=clipboard uses the child-session clipboard and Ctrl+V, which is more reliable for Chinese/IME and some Electron or browser inputs; the previous clipboard text is restored when possible. With windowId, that window is restored and activated before keyboard input.",
+                "Type text into the focused child-desktop window or a UI Automation element. mode=auto uses UI Automation when elementId is given, otherwise Unicode SendInput. mode=clipboard uses the child-session clipboard and Ctrl+V, which is more reliable for Chinese/IME and some Electron or browser inputs; the previous clipboard text is restored when possible. delivery=background requires elementId and writes through UIA or PostMessage without changing focus. With windowId, that window is restored and activated before foreground keyboard input.",
                 """
-                {"type":"object","properties":{"text":{"type":"string","maxLength":100000},"mode":{"type":"string","enum":["auto","uia","clipboard","unicode"],"default":"auto"},"elementId":{"type":"integer","minimum":1},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["text"],"additionalProperties":false}
+                {"type":"object","properties":{"text":{"type":"string","maxLength":100000},"mode":{"type":"string","enum":["auto","uia","clipboard","unicode"],"default":"auto"},"elementId":{"type":"integer","minimum":1},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["text"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_key",
@@ -232,9 +232,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_uia_invoke",
-                "Invoke, select, toggle, expand, collapse or focus a cached UI Automation element. action=click tries semantic patterns first and falls back to a mouse click at the element center.",
+                "Invoke, select, toggle, expand, collapse or focus a cached UI Automation element. action=click tries semantic patterns first and falls back to a mouse click at the element center; delivery=background posts the click to the element window without activating it.",
                 """
-                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"action":{"type":"string","enum":["invoke","select","toggle","expand","collapse","focus","click"],"default":"invoke"}},"required":["elementId"],"additionalProperties":false}
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"action":{"type":"string","enum":["invoke","select","toggle","expand","collapse","focus","click"],"default":"invoke"},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"}},"required":["elementId"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_uia_set_value",

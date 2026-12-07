@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Automation;
 
 namespace DesktopTwinSessionAgent
@@ -484,6 +485,9 @@ namespace DesktopTwinSessionAgent
                 action = "invoke";
             }
 
+            var delivery = GetString(args, "delivery", false) ?? "auto";
+            var background = String.Equals(delivery, "background", StringComparison.OrdinalIgnoreCase);
+
             try
             {
                 var normalizedAction = action.ToLowerInvariant();
@@ -538,7 +542,7 @@ namespace DesktopTwinSessionAgent
                         element.SetFocus();
                         break;
                     case "click":
-                        ClickElement(element);
+                        ClickElement(element, background);
                         break;
                     default:
                         throw new AgentOperationException(
@@ -559,6 +563,7 @@ namespace DesktopTwinSessionAgent
             {
                 { "elementId", GetCachedId(element) },
                 { "action", action },
+                { "delivery", background ? "background" : "foreground" },
                 { "ok", true }
             };
         }
@@ -793,7 +798,7 @@ namespace DesktopTwinSessionAgent
             }
         }
 
-        private static void ClickElement(AutomationElement element)
+        private static void ClickElement(AutomationElement element, bool background)
         {
             // 先尝试语义调用；没有 InvokePattern 的控件再退回鼠标坐标点击。
             InvokePattern invoke;
@@ -814,6 +819,12 @@ namespace DesktopTwinSessionAgent
             if (TryGetPattern(element, SelectionItemPattern.Pattern, out select))
             {
                 select.Select();
+                return;
+            }
+
+            if (background)
+            {
+                PostElementClick(element);
                 return;
             }
 
@@ -896,6 +907,168 @@ namespace DesktopTwinSessionAgent
                         return false;
                     }
                 });
+        }
+
+        private static void PostElementClick(AutomationElement element)
+        {
+            var hwnd = GetElementHandle(element);
+            if (hwnd == IntPtr.Zero)
+            {
+                throw new AgentOperationException(
+                    "background_not_supported",
+                    "元素没有可用于后台点击的窗口句柄。");
+            }
+
+            System.Windows.Rect bounds;
+            try
+            {
+                bounds = element.Current.BoundingRectangle;
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "无法读取元素位置。");
+            }
+
+            if (bounds.IsEmpty || bounds.Width < 1 || bounds.Height < 1)
+            {
+                throw new AgentOperationException(
+                    "element_not_clickable",
+                    "元素没有可点击的屏幕区域。");
+            }
+
+            var clientPoint = new DesktopNative.Point
+            {
+                X = (int)(bounds.Left + bounds.Width / 2),
+                Y = (int)(bounds.Top + bounds.Height / 2)
+            };
+            if (!DesktopNative.ScreenToClient(hwnd, ref clientPoint))
+            {
+                throw new AgentOperationException(
+                    "background_not_supported",
+                    "无法把元素位置换算到目标窗口客户区。");
+            }
+
+            var lParam = (IntPtr)((clientPoint.Y << 16) | (clientPoint.X & 0xFFFF));
+            PostMouseMessage(hwnd, DesktopNative.WmMouseMove, IntPtr.Zero, lParam);
+            PostMouseMessage(hwnd, DesktopNative.WmLButtonDown, new IntPtr(1), lParam);
+            Thread.Sleep(20);
+            PostMouseMessage(hwnd, DesktopNative.WmLButtonUp, IntPtr.Zero, lParam);
+        }
+
+        private static void PostMouseMessage(
+            IntPtr hwnd,
+            uint message,
+            IntPtr wParam,
+            IntPtr lParam)
+        {
+            if (!DesktopNative.PostMessage(hwnd, message, wParam, lParam))
+            {
+                throw new AgentOperationException(
+                    "background_not_supported",
+                    "目标窗口拒绝后台鼠标消息。");
+            }
+        }
+
+        private static IntPtr GetElementHandle(AutomationElement element)
+        {
+            try
+            {
+                var handle = element.Current.NativeWindowHandle;
+                if (handle != 0)
+                {
+                    return new IntPtr(handle);
+                }
+            }
+            catch (Exception)
+            {
+                // 部分元素读取 NativeWindowHandle 会失败，继续退回顶层窗口。
+            }
+
+            var topLevel = GetTopLevelWindowHandle(element);
+            return topLevel == 0 ? IntPtr.Zero : new IntPtr(topLevel);
+        }
+
+        public static object WriteTextBackground(Dictionary<string, object> args)
+        {
+            var element = ResolveElement(args);
+            var text = GetString(args, "text", true);
+            try
+            {
+                ValuePattern value;
+                if (TryGetPattern(element, ValuePattern.Pattern, out value))
+                {
+                    if (value.Current.IsReadOnly)
+                    {
+                        throw new AgentOperationException("read_only", "元素的值是只读的。");
+                    }
+
+                    value.SetValue(text);
+                    return new Dictionary<string, object>
+                    {
+                        { "elementId", GetCachedId(element) },
+                        { "delivery", "background" },
+                        { "method", "valuePattern" },
+                        { "ok", true }
+                    };
+                }
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "后台写入元素值失败。");
+            }
+
+            var hwnd = GetElementHandle(element);
+            if (hwnd == IntPtr.Zero)
+            {
+                throw new AgentOperationException(
+                    "background_not_supported",
+                    "元素没有可用于后台输入的窗口句柄。");
+            }
+
+            for (var i = 0; i < text.Length; i++)
+            {
+                var character = text[i];
+                if (character == '\r' || character == '\n' || character == '\t')
+                {
+                    continue;
+                }
+
+                if (character < 0x20 || character > 0x7E)
+                {
+                    throw new AgentOperationException(
+                        "background_not_supported",
+                        "该元素不支持 UIA ValuePattern，后台 PostMessage 只能可靠输入 ASCII；"
+                        + "中文/Unicode 请改用前台输入或支持 ValuePattern 的元素。");
+                }
+            }
+
+            for (var i = 0; i < text.Length; i++)
+            {
+                var character = text[i] == '\n' ? '\r' : text[i];
+                if (!DesktopNative.PostMessage(
+                        hwnd,
+                        DesktopNative.WmChar,
+                        new IntPtr(character),
+                        IntPtr.Zero))
+                {
+                    throw new AgentOperationException(
+                        "background_not_supported",
+                        "目标窗口拒绝后台文本消息。");
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "elementId", GetCachedId(element) },
+                { "delivery", "background" },
+                { "method", "postMessage" },
+                { "length", text.Length },
+                { "ok", true }
+            };
         }
 
         private static bool IsSameOrDescendant(

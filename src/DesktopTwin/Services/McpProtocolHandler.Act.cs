@@ -47,12 +47,29 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
+        var delivery = ReadString(arguments["delivery"])?.ToLowerInvariant() ?? "auto";
+        if (delivery is not ("auto" or "background" or "foreground"))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "delivery 必须是 auto、background 或 foreground。"));
+        }
+
+        var hasBackgroundStep = steps
+            .OfType<JsonObject>()
+            .Any(step => string.Equals(
+                ReadString(step["delivery"]),
+                "background",
+                StringComparison.OrdinalIgnoreCase));
         var focusFirst = arguments["focusFirst"] is null
-                         || ReadBoolean(arguments["focusFirst"]);
+                             ? !string.Equals(delivery, "background", StringComparison.Ordinal)
+                               && !hasBackgroundStep
+                             : ReadBoolean(arguments["focusFirst"]);
         var ensureVisible = arguments["ensureVisible"] is not null
                             && ReadBoolean(arguments["ensureVisible"]);
         var ensureForeground = arguments["ensureForeground"] is null
                                || ReadBoolean(arguments["ensureForeground"]);
+
         var verifyMode = ReadString(arguments["verify"])?.ToLowerInvariant() ?? "auto";
         if (verifyMode is not ("none" or "auto" or "strict"))
         {
@@ -148,12 +165,55 @@ internal sealed partial class McpProtocolHandler
                 return Result(id, ToolError("invalid_arguments", $"第 {index} 个动作：{error}"));
             }
 
+            var stepDelivery = ReadString(step["delivery"])?.ToLowerInvariant() ?? delivery;
+            if (stepDelivery is not ("auto" or "background" or "foreground"))
+            {
+                return Result(id, ToolError(
+                    "invalid_arguments",
+                    $"第 {index} 个动作：delivery 必须是 auto、background 或 foreground。"));
+            }
+
+            if (string.Equals(stepDelivery, "background", StringComparison.Ordinal))
+            {
+                if (string.Equals(action, "type", StringComparison.Ordinal)
+                    && step["elementId"] is null)
+                {
+                    return Result(id, ToolError(
+                        "invalid_arguments",
+                        $"第 {index} 个动作：background 文本输入需要 elementId。"));
+                }
+
+                if (action is "key" or "hotkey")
+                {
+                    return Result(id, ToolError(
+                        "background_not_supported",
+                        $"第 {index} 个动作：键和热键暂不支持 background，请使用 UIA 或前台输入。"));
+                }
+
+                if (string.Equals(action, "click", StringComparison.Ordinal)
+                    && step["elementId"] is null
+                    && targetWindowId is null
+                    && step["windowId"] is null)
+                {
+                    return Result(id, ToolError(
+                        "invalid_arguments",
+                        $"第 {index} 个动作：background 点击需要 elementId 或 windowId。"));
+                }
+            }
+
+            if (stepArguments is not null && stepDelivery != "auto")
+            {
+                stepArguments["delivery"] = stepDelivery;
+            }
+
             var keyboardStep = IsKeyboardStep(action, step);
             ActFocusState? beforeFocus = null;
             string? verifyWarning = null;
             string? beforeText = null;
 
-            if (keyboardStep && targetWindowId is > 0)
+            if (keyboardStep
+                && targetWindowId is > 0
+                && !string.Equals(stepDelivery, "background", StringComparison.Ordinal))
             {
                 var guard = await EnsureKeyboardTargetAsync(
                         pipeName,
@@ -189,6 +249,7 @@ internal sealed partial class McpProtocolHandler
                 }
             }
             else if (!string.Equals(verifyMode, "none", StringComparison.Ordinal)
+                     && !string.Equals(stepDelivery, "background", StringComparison.Ordinal)
                      && string.Equals(action, "click", StringComparison.Ordinal))
             {
                 var read = await TryReadActFocusAsync(pipeName, cancellationToken)
@@ -197,9 +258,21 @@ internal sealed partial class McpProtocolHandler
                 verifyWarning = read.Warning;
             }
 
-            if (verifyMode != "none"
-                && string.Equals(action, "type", StringComparison.Ordinal)
-                && beforeFocus?.ElementId is { } focusedElementId)
+            var typeElementId = string.Equals(action, "type", StringComparison.Ordinal)
+                ? ReadInteger(step["elementId"])
+                : null;
+            if (verifyMode != "none" && typeElementId is { } targetElementId)
+            {
+                beforeText = await TryReadElementTextAsync(
+                        pipeName,
+                        targetElementId,
+                        10000,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else if (verifyMode != "none"
+                     && string.Equals(action, "type", StringComparison.Ordinal)
+                     && beforeFocus?.ElementId is { } focusedElementId)
             {
                 beforeText = await TryReadElementTextAsync(
                         pipeName,
@@ -221,6 +294,7 @@ internal sealed partial class McpProtocolHandler
                 ["index"] = index,
                 ["action"] = action,
                 ["operation"] = operation,
+                ["delivery"] = stepDelivery,
                 ["ok"] = result.Ok
             };
             if (result.Ok)
@@ -240,9 +314,7 @@ internal sealed partial class McpProtocolHandler
                             .ConfigureAwait(false);
                     }
 
-                    if (string.Equals(action, "set_value", StringComparison.Ordinal)
-                        || (string.Equals(action, "type", StringComparison.Ordinal)
-                            && step["elementId"] is not null))
+                    if (string.Equals(action, "set_value", StringComparison.Ordinal))
                     {
                         entry["effect"] = await VerifySetValueAsync(
                                 pipeName,
@@ -250,7 +322,19 @@ internal sealed partial class McpProtocolHandler
                                 cancellationToken)
                             .ConfigureAwait(false);
                     }
-                    else if (string.Equals(action, "click", StringComparison.Ordinal))
+                    else if (string.Equals(action, "type", StringComparison.Ordinal)
+                             && typeElementId is { } typeElement)
+                    {
+                        entry["effect"] = await VerifyTypeElementAsync(
+                                pipeName,
+                                typeElement,
+                                ReadNullableString(step["text"]) ?? string.Empty,
+                                beforeText,
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else if (string.Equals(action, "click", StringComparison.Ordinal)
+                             && !string.Equals(stepDelivery, "background", StringComparison.Ordinal))
                     {
                         entry["effect"] = await VerifyClickEffectAsync(
                                 pipeName,
@@ -264,7 +348,9 @@ internal sealed partial class McpProtocolHandler
                                 pipeName,
                                 beforeFocus,
                                 beforeText,
-                                string.Equals(action, "type", StringComparison.Ordinal),
+                                string.Equals(action, "type", StringComparison.Ordinal)
+                                    ? ReadNullableString(step["text"])
+                                    : null,
                                 cancellationToken)
                             .ConfigureAwait(false);
                     }

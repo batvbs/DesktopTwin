@@ -203,19 +203,30 @@ internal sealed partial class McpProtocolHandler
         return "dispatched";
     }
 
-    private async Task<string> VerifyTypingEffectAsync(
+    private async Task<string> VerifyTypeElementAsync(
         string pipeName,
-        ActFocusState? before,
+        long elementId,
+        string expectedText,
         string? beforeText,
-        bool textInput,
         CancellationToken cancellationToken)
     {
-        if (before is null)
-        {
-            return "dispatched";
-        }
+        return await WaitForElementTextAsync(
+                pipeName,
+                elementId,
+                expectedText,
+                cancellationToken)
+            .ConfigureAwait(false)
+            ? "verified"
+            : "unverified";
+    }
 
-        if (beforeText is not null && before.ElementId is { } elementId)
+    private async Task<bool> WaitForElementTextAsync(
+        string pipeName,
+        long elementId,
+        string expectedText,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
         {
             var afterText = await TryReadElementTextAsync(
                     pipeName,
@@ -223,14 +234,52 @@ internal sealed partial class McpProtocolHandler
                     10000,
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (afterText is null)
+            if (afterText is not null && ContainsExpectedText(afterText, expectedText))
             {
-                return "unverified";
+                return true;
             }
 
-            return string.Equals(beforeText, afterText, StringComparison.Ordinal)
-                ? "unverified"
-                : "verified";
+            if (attempt < 5)
+            {
+                await Task.Delay(80, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<string> VerifyTypingEffectAsync(
+        string pipeName,
+        ActFocusState? before,
+        string? beforeText,
+        string? expectedText,
+        CancellationToken cancellationToken)
+    {
+        if (before is null)
+        {
+            return "dispatched";
+        }
+
+        if (expectedText is not null)
+        {
+            if (string.IsNullOrEmpty(expectedText))
+            {
+                return "dispatched";
+            }
+
+            if (before.ElementId is { } elementId)
+            {
+                return await WaitForElementTextAsync(
+                        pipeName,
+                        elementId,
+                        expectedText,
+                        cancellationToken)
+                    .ConfigureAwait(false)
+                    ? "verified"
+                    : "unverified";
+            }
+
+            return "dispatched";
         }
 
         var after = await TryReadActFocusAsync(pipeName, cancellationToken)
@@ -253,13 +302,22 @@ internal sealed partial class McpProtocolHandler
                                before.Name,
                                after.State.Name,
                                StringComparison.Ordinal);
-        if (focusChanged)
+        return focusChanged ? "verified" : "dispatched";
+    }
+
+    private static bool ContainsExpectedText(string actual, string expected)
+    {
+        if (string.IsNullOrEmpty(expected))
         {
-            return textInput ? "unverified" : "verified";
+            return true;
         }
 
-        return "dispatched";
+        return NormalizeNewlines(actual)
+            .IndexOf(NormalizeNewlines(expected), StringComparison.Ordinal) >= 0;
     }
+
+    private static string NormalizeNewlines(string value) =>
+        value.Replace("\r\n", "\n");
 
     private async Task SettleAsync(
         string pipeName,
