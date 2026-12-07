@@ -31,11 +31,12 @@ internal static class AudioMutePolicy
             return AudioMuteAction.UseReconnectFlow;
         }
 
-        // 读回不一致/读不到：当前连接到底有没有音频流是未知的。此时不能
-        // 返回 AlreadySilent，否则用户会看到“已静音”但本机仍在播放。
+        // 读回不一致/读不到：当前连接到底有没有音频流是未知的。
+        // 不能直接返回 AlreadySilent（会误报已静音），也不应直接重连：
+        // 先尝试 WASAPI，只有找不到当前进程音频会话时才回退重连。
         if (audioRedirectionDisabledForCurrentConnection is null)
         {
-            return AudioMuteAction.UseReconnectFlow;
+            return AudioMuteAction.ApplyThroughSession;
         }
 
         if (audioRedirectionDisabledForCurrentConnection == false)

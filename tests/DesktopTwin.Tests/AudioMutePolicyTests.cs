@@ -1,3 +1,4 @@
+using DesktopTwin.Interop;
 using DesktopTwin.Services;
 
 namespace DesktopTwin.Tests;
@@ -11,8 +12,8 @@ public sealed class AudioMutePolicyTests
     [InlineData(true, false, false, (int)AudioMuteAction.ApplyThroughSession)]
     [InlineData(true, true, true, (int)AudioMuteAction.AlreadySilent)]
     [InlineData(true, true, false, (int)AudioMuteAction.UseReconnectFlow)]
-    [InlineData(true, null, true, (int)AudioMuteAction.UseReconnectFlow)]
-    [InlineData(true, null, false, (int)AudioMuteAction.UseReconnectFlow)]
+    [InlineData(true, null, true, (int)AudioMuteAction.ApplyThroughSession)]
+    [InlineData(true, null, false, (int)AudioMuteAction.ApplyThroughSession)]
     public void DecisionFollowsTheCurrentConnectionAudioMode(
         bool connected,
         bool? audioRedirectionDisabled,
@@ -22,6 +23,48 @@ public sealed class AudioMutePolicyTests
         Assert.Equal(
             (AudioMuteAction)expected,
             AudioMutePolicy.Decide(connected, audioRedirectionDisabled, muted));
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, null, true)]
+    [InlineData(null, true, true)]
+    [InlineData(false, null, false)]
+    [InlineData(null, false, false)]
+    [InlineData(null, null, null)]
+    public void AudioReadbackUsesSingleAvailableValue(
+        bool? secured,
+        bool? advanced,
+        bool? expected)
+    {
+        Assert.Equal(
+            expected,
+            RdpActiveXHost.ResolveAudioRedirectionDisabled(secured, advanced));
+    }
+
+    [Theory]
+    [InlineData(0, 0, false, false, false)]
+    [InlineData(3, 3, false, false, true)]
+    [InlineData(3, 2, false, false, false)]
+    [InlineData(3, 3, true, false, false)]
+    [InlineData(3, 3, false, true, false)]
+    public void WasapiOnlyReportsSuccessWhenAllOwnedSessionsApplied(
+        int processSessions,
+        int appliedSessions,
+        bool processFailed,
+        bool discoveryIncomplete,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            AudioSessionMute.DidApplyAllOwnedSessions(
+                processSessions,
+                appliedSessions,
+                processFailed,
+                discoveryIncomplete));
     }
 
     [Fact]
