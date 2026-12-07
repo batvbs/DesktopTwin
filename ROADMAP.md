@@ -1,20 +1,16 @@
 # 路线图
 
-## v0.2 — 相对鼠标转发（游戏鼠标模式）
+## v0.2 — 相对鼠标转发（游戏鼠标模式）✅ 已实现
 
-这是与 BetterGI 桌面分身相比**唯一的功能缺口**，也是射击/3D 游戏能否使用的关键。
+已在 0.4.1 随「游戏鼠标（发送鼠标移动）」选项发布：
 
-设计（不引入驱动、不注入游戏进程）：
+1. 分身窗口获得焦点且游戏隐藏系统光标时，用 Raw Input 捕获主桌面的鼠标相对位移；
+2. 通过命名管道把位移批量发送到分身会话里的接收端进程；
+3. 接收端用 `SendInput` 的 `MOUSEEVENTF_MOVE` 注入相对位移；
+4. 按住 <kbd>Alt</kbd> 临时释放鼠标锁定，<kbd>Ctrl+Alt</kbd> 主动释放，再点击画面恢复。
 
-1. 分身窗口获得焦点时，用 Raw Input 捕获主桌面的鼠标相对位移；
-2. 通过命名管道把位移批量发送到分身会话里的代理进程；
-3. 代理用 `SendInput` 的 `MOUSEEVENTF_MOVE` 注入相对位移；
-4. 按住 <kbd>Alt</kbd> 临时释放鼠标锁定，松开恢复。
-
-代理进程复用同一个 exe：`DesktopTwin.exe --session-agent <pipeName>`，
-由现有的 `ChildSessionProcessLauncher` 启动到分身会话即可，无需新增可执行文件。
-
-验收标准：分身内运行使用 Raw Input 的 3D 游戏时，视角转动与主桌面鼠标一致，无累积漂移。
+实现细节见 [docs/architecture.md](docs/architecture.md) 的游戏鼠标章节；
+启用方式和排查见 [docs/troubleshooting.md](docs/troubleshooting.md)。
 
 ## v0.3 — 体验补齐
 

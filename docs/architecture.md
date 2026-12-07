@@ -67,7 +67,7 @@ LaunchProgramCoreAsync
 ```
 
 `RunLevel` 由设置决定：默认「普通权限」，这样能减少与反作弊/账号安全机制的冲突；
-需要时可在控制中心勾选「以管理员权限启动目标程序」。
+需要时可在设置勾选「以管理员权限启动目标程序」。
 
 ### 3. 启动项隔离
 
@@ -169,17 +169,25 @@ RDP ActiveX 内部有一个标题为 `Input Capture Window` 的子窗口，所�
 同一个连接内切换模式会复用这个窗口句柄；重新连接后句柄可能变化，因此观看模式必须在
 每次 `OnLoginComplete` 后重新施加（见 `ChildSessionService`）。
 
-## 想加「游戏鼠标模式」需要动哪里
+## 游戏鼠标模式（相对输入）
 
-这是 ROADMAP 里的第一项，也是唯一需要**双进程**的功能：
+这是唯一需要**双进程**的功能：主进程负责捕获，分身会话内的接收端负责注入。
+不安装驱动，也不向游戏进程注入。
 
-1. 本进程在分身窗口获得焦点时捕获鼠标相对位移（Raw Input）；
-2. 通过命名管道把位移发给**分身里的一个代理进程**；
-3. 代理用 `SendInput` 的相对位移标志注入。
+1. 主进程的 `View/RelativeInputController` 在分身窗口前台、非观看模式时启用；
+   `Interop/RelativeMouseCapture` 通过 Raw Input 捕获鼠标相对位移。
+2. `Services/RelativeInputSession` 建立命名管道，`RelativeInputPump` /
+   `RelativeInputTransport` 把 `InputPacket` 批量发送给接收端。
+   管道 ACL 只授权当前用户 SID，接收端还会校验 PID、会话号和用户身份。
+3. 接收端由 `ChildSessionProcessLauncher.LaunchInputReceiverAsync` 启动，
+   代码在 `src/InputReceiver`；它用 `SendInput` 的 `MOUSEEVENTF_MOVE` 注入相对位移。
+4. 前台租约通过 `SetForegroundLease` 授权。失焦、Alt 菜单、Ctrl+Alt 释放或观看模式
+   都会撤销租约；旧输入包带撤销代次，不能在新租约下发送。
+5. 状态包带 `Sequence` 和 `Exchange` 水位。前台恢复后只接受恢复之后发起的交换回复，
+   避免用后台期间的旧光标状态判断是否捕获。
 
-现有代码已经为此留好接口：`ChildSessionProcessLauncher.LaunchAsync` 可以带参数启动任意 exe，
-把 `Environment.ProcessPath` 加上 `--session-agent <pipeName>` 传进去即可，不需要改启动路径。
-新增部分应放在 `Core/MouseForwarding/`，不要污染 `Interop`。
+游戏光标必须由游戏隐藏，且分身窗口保持前台；独占全屏或反作弊输入钩子可能让
+Raw Input 收不到位移，此时应改用窗口化/无边框窗口模式。
 
 ## 为什么不用 Windows 服务 / 驱动
 

@@ -108,7 +108,7 @@ DesktopTwin 做的事情就是：
 4. 首次会显示 Windows 登录界面，输入**当前账户的用户名和密码**
    （用户名以 `C:\Users` 下属于你的那个文件夹名为准）；
 5. 登录完成后窗口里就是一个完整的桌面，可以像平时一样启动程序；
-6. 想让某个程序每次自动出现在分身里：**控制中心 → 选择要在分身中运行的程序…**。
+6. 想让某个程序每次自动出现在分身里：**设置 → 选择要在分身中运行的程序…**。
 
 关闭窗口会**注销分身会话**，里面所有程序都会被关闭，请提前保存。
 
@@ -164,6 +164,7 @@ dotnet publish src/DesktopTwin -c Release -r win-x64 --self-contained true `
 | 在分身中启动程序 | 通过任务计划程序把任意 exe 启动到分身会话；可选是否提权 |
 | 连接后自动启动 | 记住目标程序，连接成功自动拉起 |
 | 观看模式 | 只显示画面，本机键鼠不进入分身 |
+| 游戏鼠标（相对输入） | 可选。分身窗口获得焦点且游戏隐藏光标时，捕获主桌面的鼠标相对位移，通过命名管道送到分身内的接收端注入；按 Alt 操作菜单，Ctrl+Alt 释放鼠标，再点击画面恢复（默认关闭） |
 | 系统组合键 | 可选 Alt+Tab / Windows 键在本机生效还是发到分身 |
 | 音频 | 可单独静音分身，不影响主桌面 |
 | 分辨率 | 1920×1080 / 2560×1440 / 1600×900 / 1280×720，或自定义（640×480 ~ 7680×4320） |
@@ -197,10 +198,8 @@ MCP 的启用方式、客户端配置、32 个工具、隔离边界和排查方�
 
 这些限制来自 Windows 本身，不是本程序的 bug：
 
-- **鼠标相对移动**：RDP 协议不传递鼠标的「相对位移」。射击类游戏需要相对鼠标，本程序目前**不提供**该能力。
-  BetterGI 是通过在主桌面捕获相对位移、转发给分身里的另一个 BetterGI 进程注入实现的，属于双进程架构，本项目暂未实现（见 ROADMAP）。
 - **分身内提权**：在分身里对程序点「以管理员运行」是否成功**取决于环境**——有人能正常弹出 UAC，有人会失败。
-  失败时请用 **控制中心 → 以管理员权限启动目标程序**，由本程序从外部启动。
+  失败时请用 **设置 → 以管理员权限启动目标程序**，由本程序从外部启动。
 - **不能双开的软件**：Chrome、部分启动器等只允许单实例的程序，在两个桌面里同时运行会互相抢占（通常表现为其中一个一直等待）。
 - **开机启动项会重复启动**：分身会话登录后，部分自启动软件会再启动一份，可能冲突。
 - **远程控制软件**：UU 远程等不支持多用户的工具，可能会连到分身桌面上去。
@@ -223,7 +222,7 @@ MCP 的启用方式、客户端配置、32 个工具、隔离边界和排查方�
 密码填 Microsoft 账户密码而不是 PIN）。
 
 **提示「不支持该请求」**
-目标程序要求提权，而分身内的 UAC 在当前环境不可用。请用 **控制中心 → 以管理员权限启动目标程序**。
+目标程序要求提权，而分身内的 UAC 在当前环境不可用。请用 **设置 → 以管理员权限启动目标程序**。
 
 **关机时提示「还有其他用户正在使用此电脑」**
 那是分身会话还登录着，Windows 只是提醒，不会阻止关机——照常点关机，分身会话随之结束
@@ -262,7 +261,7 @@ RDP Wrapper、SuperRDP 这类工具的原理是：把 `TermService` 的 `Service
 
 | 改动 | 时机 | 如何还原 |
 |---|---|---|
-| `WTSEnableChildSessions(true)` 打开子会话 | 首次启动分身 | 控制中心 → 诊断 → 关闭 Child Sessions（恢复系统原状） |
+| `WTSEnableChildSessions(true)` 打开子会话 | 首次启动分身 | 设置 → 诊断 → 关闭 Child Sessions（恢复系统原状） |
 | 临时计划任务（把进程送进子会话） | 每次在分身里启动程序 | 启动后立即删除；异常残留会在下次启动清扫 |
 | `fDenyTSConnections` 改为 0 | 你在诊断面板点「修复」并确认 | 改回 1，或在系统设置里关闭远程桌面 |
 | `DevicePasswordLessBuildVersion` 改为 0 | 同上 | 在「设置 → 账户 → 登录选项」重新打开 |
@@ -276,7 +275,7 @@ RDP Wrapper、SuperRDP 这类工具的原理是：把 `TermService` 的 `Service
 ## 安全声明
 
 - 本程序**以管理员权限运行**，并会调用 `WTSEnableChildSessions(true)` 修改系统的子会话开关。
-  该开关是系统级持久设置，可用 **控制中心 → 诊断 → 关闭 Child Sessions（恢复系统原状）** 还原；
+  该开关是系统级持久设置，可用 **设置 → 诊断 → 关闭 Child Sessions（恢复系统原状）** 还原；
   程序**不会**在退出时自动改回去（那会悄悄改掉用户可能已经适应的系统状态）。
 - 在分身中启动程序时，本程序会临时注册一个计划任务（启动后立即删除），
   这是把进程送进另一个会话的**唯一**系统支持方式。异常退出可能残留任务，下次启动会自动清扫。
@@ -308,12 +307,13 @@ RDP Wrapper、SuperRDP 这类工具的原理是：把 `TermService` 的 `Service
 
 ```
 src/DesktopTwin/
-├─ Interop/          与 Windows 打交道的部分（wtsapi32、user32、RDP ActiveX）
-├─ Services/         会话编排、进程启动、环境预检、设置、日志
+├─ Interop/          与 Windows 打交道的部分（wtsapi32、user32、RDP ActiveX、Raw Input）
+├─ Services/         会话编排、进程启动、相对输入通道、环境预检、设置、日志
 ├─ Models/           设置模型与事件参数
-├─ View/             主窗口、对话框、行为（拖拽 / 宽高比 / 尺寸记忆）
+├─ View/             主窗口、对话框、行为（拖拽 / 宽高比 / 尺寸记忆 / 相对输入）
 ├─ ViewModel/        界面状态与命令
 └─ app.manifest      requireAdministrator
+src/InputReceiver/   游戏鼠标在分身会话内的接收与注入端
 docs/                架构说明、排查手册、路线图
 ```
 
@@ -330,8 +330,8 @@ It is an extraction of the "desktop clone" feature from [BetterGI](https://githu
 with all game automation removed. Requires Windows 10/11 (Pro/Enterprise/Education officially supported; Home usually
 works but is unsupported by Microsoft), administrator privileges, and an account with a password.
 
-Known limitation: relative mouse movement is not forwarded (RDP protocol limitation), so first-person games that
-capture the cursor are not supported yet. See [ROADMAP.md](ROADMAP.md).
+Relative mouse movement is supported through the optional game-mouse mode, which forwards captured relative motion
+to a receiver inside the twin session. Enable it from the settings menu when a game hides the cursor.
 
 Licensed under GPL-3.0. Not affiliated with the BetterGI team.
 
