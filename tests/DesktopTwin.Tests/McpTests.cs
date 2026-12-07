@@ -65,7 +65,7 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(36, tools.Count);
+        Assert.Equal(37, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
@@ -76,6 +76,15 @@ public sealed class McpProtocolHandlerTests
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_set_resolution");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_tree");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_invoke");
+
+        var screenshot = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_screenshot")!;
+        Assert.True(screenshot["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.False(screenshot["annotations"]!["destructiveHint"]!.GetValue<bool>());
+
+        var terminal = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_terminal_exec")!;
+        Assert.False(terminal["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.True(terminal["annotations"]!["destructiveHint"]!.GetValue<bool>());
+        Assert.True(terminal["annotations"]!["openWorldHint"]!.GetValue<bool>());
     }
 
     [Fact]
@@ -871,6 +880,59 @@ public sealed class McpProtocolHandlerTests
         Assert.True(payload["agentAvailable"]!.GetValue<bool>());
         Assert.Equal(3, payload["agent"]!["sessionId"]!.GetValue<int>());
         Assert.Equal("desktop_session_status", host.LastToolName);
+    }
+
+    [Fact]
+    public async Task doctor返回版本日志目录和代理信息()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10
+        });
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Success(new JsonObject
+            {
+                ["connected"] = true,
+                ["sessionId"] = 3
+            })
+        };
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test", host);
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_doctor","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.False(string.IsNullOrWhiteSpace(payload["version"]!.GetValue<string>()));
+        Assert.False(string.IsNullOrWhiteSpace(payload["logDirectory"]!.GetValue<string>()));
+        Assert.True(payload["session"]!["connected"]!.GetValue<bool>());
+        Assert.True(payload["agentAvailable"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task act的click步骤支持元素标识()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            action = "click",
+            ok = true
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"click","elementId":5}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_uia_invoke"];
+        Assert.Equal(5, arguments.GetProperty("elementId").GetInt32());
+        Assert.Equal("click", arguments.GetProperty("action").GetString());
     }
 
     private static McpProtocolHandler CreateHandler()

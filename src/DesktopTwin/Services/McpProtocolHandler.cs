@@ -227,6 +227,11 @@ internal sealed class McpProtocolHandler
             return await StatusAsync(id, cancellationToken).ConfigureAwait(false);
         }
 
+        if (string.Equals(toolName, "desktop_doctor", StringComparison.Ordinal))
+        {
+            return await DoctorAsync(id, cancellationToken).ConfigureAwait(false);
+        }
+
         var transport = ReadString(arguments["transport"]);
         var rdpTransport = string.Equals(transport, "rdp", StringComparison.OrdinalIgnoreCase);
         var autoTransport = string.Equals(transport, "auto", StringComparison.OrdinalIgnoreCase);
@@ -788,6 +793,23 @@ internal sealed class McpProtocolHandler
         JsonNode? id,
         CancellationToken cancellationToken)
     {
+        var payload = await BuildHealthPayloadAsync(cancellationToken).ConfigureAwait(false);
+        return Result(id, BuildJsonResult(payload));
+    }
+
+    private async Task<JsonObject> DoctorAsync(
+        JsonNode? id,
+        CancellationToken cancellationToken)
+    {
+        var payload = await BuildHealthPayloadAsync(cancellationToken).ConfigureAwait(false);
+        payload["version"] = typeof(McpProtocolHandler).Assembly.GetName().Version?.ToString()
+                             ?? "unknown";
+        payload["logDirectory"] = AppLog.LogDirectory;
+        return Result(id, BuildJsonResult(payload));
+    }
+
+    private async Task<JsonObject> BuildHealthPayloadAsync(CancellationToken cancellationToken)
+    {
         var payload = new JsonObject();
         var warnings = new JsonArray();
 
@@ -849,7 +871,7 @@ internal sealed class McpProtocolHandler
             payload["warnings"] = warnings;
         }
 
-        return Result(id, BuildJsonResult(payload));
+        return payload;
     }
 
     private async Task<JsonObject> WaitForWindowAsync(
@@ -993,9 +1015,18 @@ internal sealed class McpProtocolHandler
         {
             case "click":
             {
+                if (ReadInteger(step["elementId"]) is { } elementId)
+                {
+                    return ("desktop_uia_invoke", new JsonObject
+                    {
+                        ["elementId"] = elementId,
+                        ["action"] = "click"
+                    }, null);
+                }
+
                 if (ReadInteger(step["x"]) is not { } x || ReadInteger(step["y"]) is not { } y)
                 {
-                    return (null, null, "click 需要 x 和 y。");
+                    return (null, null, "click 需要 x、y 或 elementId。");
                 }
 
                 var arguments = new JsonObject { ["x"] = x, ["y"] = y };

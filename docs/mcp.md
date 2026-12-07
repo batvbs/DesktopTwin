@@ -60,7 +60,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 36 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 37 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
 
 ### 高层闭环
 
@@ -70,6 +70,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_act` | 在分身桌面按顺序执行多个动作 | `steps`；可选 `windowId`、`focusFirst`、`screenshotAfter` 和截图参数 |
 | `desktop_wait_for_window` | 等待匹配的顶层窗口出现 | `titleContains`、`className`、`processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话状态、代理是否可用、桌面几何和警告 | 无 |
+| `desktop_doctor` | 诊断版本、会话、代理、日志目录和最近警告 | 无 |
 
 `desktop_observe` 是推荐的入口：一次调用同时拿到会话尺寸、窗口、UIA 元素和截图，减少客户端连续调用多个工具。指定 `windowId` 且没有给 `left/top/width/height` 时，截图会裁剪到该窗口，`coordinateSpace.window` 给出窗口左上角；截图被 `maxWidth/maxHeight` 缩小后，用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
 
@@ -77,7 +78,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 动作 | 参数 |
 | --- | --- |
-| `click` | `x`、`y`；可选 `button`、`clicks` |
+| `click` | `x`、`y`，或 `elementId`；可选 `button`、`clicks` |
 | `type` | `text`；可选 `mode`、`elementId` |
 | `key` | `key`；可选 `action`、`repeat` |
 | `hotkey` | `keys` |
@@ -93,6 +94,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 `desktop_wait_for_window` 每 `intervalMs` 读取一次窗口列表，命中后返回 `window` 和 `elapsedMs`；超时返回 `window_not_found`。它用来替代客户端自己 `sleep` 后反复轮询。
 
 `desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理。调用返回 `agent_unavailable`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
+
+`desktop_doctor` 在同样内容上增加 `version` 和 `logDirectory`，适合排查环境问题；它不会修改任何状态。
 
 ### 会话管理
 
@@ -278,6 +281,7 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 - **随机路径令牌**：每次需要生成时使用 256 位随机令牌；不知道 URL 就不能进入 MCP 处理流程。
 - **令牌独立存储**：令牌和「自动允许MCP提权」开关保存在 `%LocalAppData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 授予 `Administrators`/`SYSTEM` 完全控制、当前用户只读，不继承父目录权限。普通权限客户端可以读取令牌，但不能修改令牌或提权开关。
 - **提权授权**：`desktop_terminal_exec`/`desktop_launch_process` 的 `elevated=true`，以及 `desktop_kill_process` 的主进程管理员路径，默认弹出授权窗口；用户可在窗口中勾选“不再询问”并持久化开关，或在 MCP 菜单中开启「自动允许MCP提权」。内置 Administrator 或关闭 UAC 时没有普通权限令牌，跳过授权并记录日志；无法确认是否存在降权边界时按需要授权处理。其他会话工具不代表本机提权能力，不触发该授权窗口。
+- **工具注解**：`tools/list` 为每个工具返回 `readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint`。只读工具（截图、观察、查询、等待）可安全重试；终端、结束进程、注销和关闭窗口标记为破坏性，终端和启动程序标记为开放世界，客户端可据此弹确认。
 - **精确 Bearer 校验**：配置会附带 `Authorization: Bearer <令牌>`。请求带了错误的认证头会被拒绝；不带认证头时仍由随机 URL 路径承担主要认证，便于只配置 URL 的客户端使用。
 - **Host / Origin 校验**：拒绝非环回主机名和外部网页来源，降低 DNS rebinding 与浏览器跨站调用风险。
 - **命名管道认证**：管理员权限代理的管道 ACL 只授予 `Administrators` 和 `SYSTEM`，并要求客户端进程是同一用户的高完整性令牌；降级代理保留当前用户 ACL。每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。

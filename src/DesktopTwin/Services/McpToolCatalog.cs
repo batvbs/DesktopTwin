@@ -40,7 +40,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_act",
-                "Execute one or more actions against the child desktop in order. Actions may use coordinates or UI Automation element ids from the latest desktop_observe snapshot. Optionally returns a screenshot after the sequence. This high-level tool reduces round trips; use the lower-level desktop_mouse_*, desktop_keyboard_* and desktop_uia_* tools when a single explicit action is needed.",
+                "Execute one or more actions against the child desktop in order. Actions may use coordinates or UI Automation element ids from the latest desktop_observe snapshot. click accepts x/y or elementId; type accepts text plus optional mode/elementId; invoke and set_value use elementId. Optionally returns a screenshot after the sequence. This high-level tool reduces round trips; use the lower-level desktop_mouse_*, desktop_keyboard_* and desktop_uia_* tools when a single explicit action is needed.",
                 """
                 {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"focusFirst":{"type":"boolean","default":true},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
                 """),
@@ -53,6 +53,12 @@ internal static class McpToolCatalog
             Tool(
                 "desktop_status",
                 "Return one consolidated status object: child-session state, whether the in-session agent is reachable, desktop geometry/cursor/DPI from the agent, plus warnings. Use this when a call fails and you need to decide whether to start, reconnect or retry.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_doctor",
+                "Collect diagnostics in one call: app version, session state, agent availability and desktop info, log directory, and warnings. Use it when tools fail or return empty screenshots.",
                 """
                 {"type":"object","properties":{},"additionalProperties":false}
                 """),
@@ -261,6 +267,38 @@ internal static class McpToolCatalog
 
 internal sealed class McpToolDefinition
 {
+    private static readonly HashSet<string> ReadOnlyTools = new(StringComparer.Ordinal)
+    {
+        "desktop_get_info",
+        "desktop_screenshot",
+        "desktop_observe",
+        "desktop_list_windows",
+        "desktop_list_processes",
+        "desktop_uia_tree",
+        "desktop_uia_find",
+        "desktop_uia_get",
+        "desktop_uia_get_text",
+        "desktop_clipboard_read",
+        "desktop_session_status",
+        "desktop_status",
+        "desktop_doctor",
+        "desktop_wait_for_window"
+    };
+
+    private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)
+    {
+        "desktop_close_window",
+        "desktop_kill_process",
+        "desktop_session_logoff",
+        "desktop_terminal_exec"
+    };
+
+    private static readonly HashSet<string> OpenWorldTools = new(StringComparer.Ordinal)
+    {
+        "desktop_terminal_exec",
+        "desktop_launch_process"
+    };
+
     public McpToolDefinition(string name, string description, JsonObject inputSchema)
     {
         Name = name;
@@ -278,6 +316,19 @@ internal sealed class McpToolDefinition
     {
         ["name"] = Name,
         ["description"] = Description,
-        ["inputSchema"] = InputSchema.DeepClone()
+        ["inputSchema"] = InputSchema.DeepClone(),
+        ["annotations"] = BuildAnnotations()
     };
+
+    private JsonObject BuildAnnotations()
+    {
+        var readOnly = ReadOnlyTools.Contains(Name);
+        return new JsonObject
+        {
+            ["readOnlyHint"] = readOnly,
+            ["destructiveHint"] = DestructiveTools.Contains(Name),
+            ["idempotentHint"] = readOnly,
+            ["openWorldHint"] = OpenWorldTools.Contains(Name)
+        };
+    }
 }
