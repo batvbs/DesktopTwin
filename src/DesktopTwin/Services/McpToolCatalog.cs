@@ -159,6 +159,24 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"operationId":{"type":"string","minLength":1},"waitMs":{"type":"integer","minimum":0,"maximum":10000,"default":2000}},"required":["operationId"],"additionalProperties":false}
                 """),
             Tool(
+                "desktop_browser_launch",
+                "Launch Edge or Chrome inside the child session with remote debugging enabled and return the CDP HTTP/WebSocket address. The client implements CDP itself. headless defaults to false so the browser window is visible. restart=true with browserId closes and relaunches that instance.",
+                """
+                {"type":"object","properties":{"browser":{"type":"string","enum":["auto","edge","chrome"],"default":"auto"},"executablePath":{"type":"string"},"headless":{"type":"boolean","default":false},"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"windowSize":{"type":"string"},"profileDir":{"type":"string"},"port":{"type":"integer","minimum":0,"maximum":65535,"default":0},"extraArguments":{"type":"array","items":{"type":"string"}},"browserId":{"type":"string"},"restart":{"type":"boolean","default":false}},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_browser_list",
+                "List browsers launched by DesktopTwin with state, PID, port, profile directory and CDP endpoints.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_browser_close",
+                "Close a browser launched by DesktopTwin, optionally delete its profile directory. force=false first tries a normal window close, then falls back to ending the process tree.",
+                """
+                {"type":"object","properties":{"browserId":{"type":"string","minLength":1},"force":{"type":"boolean","default":false},"deleteProfile":{"type":"boolean","default":false}},"required":["browserId"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_get_info",
                 "Get the child desktop geometry, virtual screen bounds, cursor position, DPI and current session id.",
                 """
@@ -332,7 +350,8 @@ internal sealed class McpToolDefinition
         "desktop_doctor",
         "desktop_wait",
         "desktop_procedure_list",
-        "desktop_procedure_get"
+        "desktop_procedure_get",
+        "desktop_browser_list"
     };
 
     private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)
@@ -343,13 +362,15 @@ internal sealed class McpToolDefinition
         "desktop_terminal_exec",
         "desktop_procedure_delete",
         "desktop_procedure_run",
-        "desktop_stop"
+        "desktop_stop",
+        "desktop_browser_close"
     };
 
     private static readonly HashSet<string> OpenWorldTools = new(StringComparer.Ordinal)
     {
         "desktop_terminal_exec",
-        "desktop_launch_process"
+        "desktop_launch_process",
+        "desktop_browser_launch"
     };
 
     public McpToolDefinition(string name, string description, JsonObject inputSchema)

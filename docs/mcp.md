@@ -60,7 +60,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 45 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 48 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
 
 ### 高层闭环
 
@@ -323,6 +323,52 @@ desktop_stop {"operationId":"op-...","waitMs":2000}
 - 同步 `desktop_terminal_exec` 没有 operationId，不能从另一个请求停止；
 - 应用退出时无法保证子会话命令已清理，重要任务请使用较短 `timeoutMs` 并主动 `desktop_stop`。
 
+### 浏览器调试
+
+DesktopTwin 只负责启动、列出和关闭浏览器，不实现 CDP 中转。启动后把调试地址交给客户端，由客户端自己用 HTTP/WebSocket 连接 Chrome DevTools Protocol。
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_browser_launch` | 在分身会话里启动 Edge/Chrome，等待调试端口就绪并返回地址；`restart=true` 时按 `browserId` 关闭后重启 | 可选 `browser`（`auto`/`edge`/`chrome`）、`executablePath`、`headless`（默认 `false`）、`url`、`urls`、`windowSize`、`profileDir`、`port`（默认 `0`）、`extraArguments`、`browserId`、`restart` |
+| `desktop_browser_list` | 列出 DesktopTwin 管理的浏览器及状态、PID、端口、profile 和调试地址 | 无 |
+| `desktop_browser_close` | 关闭浏览器；`force=false` 先尝试正常关窗，再结束进程树 | `browserId`；可选 `force`、`deleteProfile` |
+
+启动成功后返回：
+
+```json
+{
+  "browserId": "br-99d5d996c504",
+  "browser": "edge",
+  "state": "running",
+  "pid": 9740,
+  "port": 58367,
+  "headless": true,
+  "version": "Edg/158.0.4370.61",
+  "httpBase": "http://127.0.0.1:58367",
+  "versionUrl": "http://127.0.0.1:58367/json/version",
+  "listUrl": "http://127.0.0.1:58367/json/list",
+  "webSocketDebuggerUrl": "ws://127.0.0.1:58367/devtools/browser/...",
+  "profileDir": "C:\\Users\\<用户>\\AppData\\Local\\DesktopTwin\\browser-profiles\\default-edge"
+}
+```
+
+```text
+desktop_browser_launch {"browser":"edge","url":"https://example.com"}
+desktop_browser_list {}
+desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
+```
+
+- 启动使用 `--remote-debugging-port=0 --user-data-dir=<profile>`，同时附加 `--remote-allow-origins=*`、`--no-first-run`、`--no-default-browser-check`；`headless=false` 时带窗口，需要隐藏时显式传 `true`。
+- 启动后等待 `DevToolsActivePort` 并请求 `/json/version` 校验，最多 120 秒。新建 profile 或浏览器更新后首次启动通常需要二三十秒，分身会话负载高时可能更久；超时返回 `browser_start_failed` 并结束进程树，同时返回 profile 路径。
+- 默认 `port=0` 让浏览器自动分配端口；固定端口已被占用返回 `browser_port_in_use`。
+- 默认 profile 是 `%LocalAppData%\DesktopTwin\browser-profiles\default-<browser>`，可以保留登录状态；该 profile 已被运行中的实例占用时，新实例自动改用 `browser-profiles\<browserId>`。显式传入的 `profileDir` 冲突时返回 `browser_profile_in_use`。
+- 同时最多管理 **8 个**运行中的实例。实例记录保存在 `%AppData%\DesktopTwin\browsers.json`，应用重启后 `desktop_browser_list` 仍能列出上次启动的浏览器；进程已退出的实例标记为 `exited`，`desktop_browser_close` 可以继续清理记录和 profile。
+- `desktop_browser_close` 在 `force=false` 时先向主窗口发送关闭消息，3 秒后仍未退出就结束整棵进程树；`deleteProfile=true` 在进程退出后删除 profile 目录。返回 `portReleased` 和 `profileDeleted`，不会假称删除成功。
+- `browser=auto` 依次查找 Edge 和 Chrome 的默认安装路径；也可以用 `executablePath` 指定。
+- `extraArguments` 不做白名单，与用户直接在分身里执行 `msedge.exe` 等价；`--user-data-dir` 和 `--remote-debugging-port` 建议只通过 `profileDir`、`port` 参数设置。
+- **调试端口没有认证**：本机任何进程都能控制该浏览器。只在本机使用，用完及时 `desktop_browser_close`，不要把端口转发到局域网；能调用这些工具的 MCP 客户端等同于拥有浏览器控制权。
+- 返回的 `127.0.0.1` 地址要求客户端与 DesktopTwin 在同一台机器上并能访问环回地址。如果客户端只通过网关转发 MCP 请求，它无法直接连接这个端口，需要在客户端侧做转发或改用同机运行。HTTP 客户端访问环回地址时应绕过系统代理；DesktopTwin 自身的启动校验已禁用代理。
+
 ### 窗口与进程
 
 | 工具 | 作用 | 主要参数 |
@@ -387,6 +433,7 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 - **命名管道认证**：管理员权限代理的管道 ACL 只授予 `Administrators` 和 `SYSTEM`，并要求客户端进程是同一用户的高完整性令牌；降级代理保留当前用户 ACL。每次连接还要通过内核报告的同会话校验和 32 字节随机挑战的 HMAC-SHA256 应答，管道名本身也包含随机部分。
 - **资源限制**：HTTP 请求体与主进程到分身的控制请求各最多 8 MiB，管道响应最多 64 MiB；HTTP 请求头最多 32 KiB，请求执行、认证前并发和管道读取也有独立上限，超限请求会被拒绝或断开。
 - **不暴露令牌**：状态栏只显示监听地址和端口，「复制 MCP 客户端配置」才会把令牌写入剪贴板。
+- **浏览器调试端口**：`desktop_browser_launch` 打开的调试端口没有认证，本机任何进程都能控制该浏览器。这些工具不额外限制参数，因为分身内本来就能直接启动 `msedge.exe --remote-debugging-port=...`；请只把 MCP 令牌交给可信客户端，并在用完后 `desktop_browser_close`。
 
 这些措施保护 MCP 端点，但**不是安全沙盒**。MCP 客户端和分身会话仍与主桌面使用同一个 Windows 账户、用户配置文件和文件权限；获得令牌的受信任客户端本来就能在分身里启动程序并访问同一用户的文件。只把令牌配置给可信客户端。
 
@@ -423,6 +470,9 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 | 无法读取 `mcp-token.json` | 令牌文件位于 `%LocalAppData%\DesktopTwin\Secrets\mcp-token.json`；确认当前用户对该文件有读取权限，且 ACL 未被其他安全软件改写 |
 | MCP 提权操作一直弹窗 | 在 MCP 菜单中开启「自动允许MCP提权」，或在授权窗口勾选“不再询问”；内置 Administrator/关闭 UAC 时本就不会弹窗 |
 | 终端返回 `timedOut=true` | 命令超过 `timeoutMs`，进程树已被强制结束；可提高超时或缩短命令 |
+| 浏览器返回 `browser_not_found` | 未找到 Edge/Chrome 默认安装路径；用 `executablePath` 指定可执行文件 |
+| 浏览器返回 `browser_start_failed` | 120 秒内没有等到 `DevToolsActivePort` 或 `/json/version`；查看返回的 `profileDir`，新建 profile 首次启动可能较慢，重试一次通常更快 |
+| 客户端连不上返回的调试地址 | 调试端口只监听 `127.0.0.1`；客户端必须与 DesktopTwin 同机并绕过系统代理，网关转发的 MCP 客户端无法直接访问 |
 | 客户端连不上但地址正确 | 检查客户端是否支持 `type: "http"`；确认没有代理拦截 `127.0.0.1`；确认地址中的令牌没有被截断 |
 | 修改启用状态后工具失效 | DesktopTwin 会同步并可能重启 `SessionAgent`；等待状态恢复为「MCP 已就绪」后重试 |
 | 切回控制模式后主桌面指针被联动 | 这是 RDP 控件在控制模式下的行为，MCP 注入仍在子会话内；需要完全隔离时请保持观看模式 |
@@ -431,6 +481,7 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 
 - `src/DesktopTwin/Services/McpLoopbackServer.cs`
 - `src/DesktopTwin/Services/McpProtocolHandler.cs`
+- `src/DesktopTwin/Services/McpProtocolHandler.Browser.cs`
 - `src/DesktopTwin/Services/McpToolCatalog.cs`
 - `src/DesktopTwin/Services/McpHostController.cs`
 - `src/DesktopTwin/Services/McpTokenStore.cs`

@@ -317,6 +317,12 @@ internal sealed partial class McpProtocolHandler
                 .ConfigureAwait(false);
         }
 
+        if (toolName.StartsWith("desktop_browser_", StringComparison.Ordinal))
+        {
+            return await BrowserToolAsync(id, toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal)
             && ReadInteger(arguments["windowId"]) is > 0
             && !HasAnyRegion(arguments))

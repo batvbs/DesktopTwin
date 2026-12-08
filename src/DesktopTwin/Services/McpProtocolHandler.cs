@@ -76,12 +76,18 @@ internal sealed partial class McpProtocolHandler
         IMcpAgentBridge agentBridge,
         Func<string?> pipeNameProvider,
         IMcpHostController? hostController = null,
-        McpProcedureStore? procedureStore = null)
+        McpProcedureStore? procedureStore = null,
+        string? browserStatePath = null)
     {
         _agentBridge = agentBridge;
         _pipeNameProvider = pipeNameProvider;
         _hostController = hostController;
         _procedureStore = procedureStore ?? new McpProcedureStore();
+        _browserStatePath = browserStatePath
+                            ?? Path.Combine(
+                                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                                "DesktopTwin",
+                                "browsers.json");
     }
 
     public async Task<JsonNode?> HandleAsync(

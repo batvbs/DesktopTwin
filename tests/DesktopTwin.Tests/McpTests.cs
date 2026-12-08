@@ -65,7 +65,7 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(45, tools.Count);
+        Assert.Equal(48, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
@@ -85,6 +85,121 @@ public sealed class McpProtocolHandlerTests
         Assert.False(terminal["annotations"]!["readOnlyHint"]!.GetValue<bool>());
         Assert.True(terminal["annotations"]!["destructiveHint"]!.GetValue<bool>());
         Assert.True(terminal["annotations"]!["openWorldHint"]!.GetValue<bool>());
+
+        var browserList = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_browser_list")!;
+        Assert.True(browserList["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.False(browserList["annotations"]!["destructiveHint"]!.GetValue<bool>());
+
+        var browserLaunch = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_browser_launch")!;
+        Assert.False(browserLaunch["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.True(browserLaunch["annotations"]!["openWorldHint"]!.GetValue<bool>());
+
+        var browserClose = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_browser_close")!;
+        Assert.True(browserClose["annotations"]!["destructiveHint"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task 浏览器启动在没有分身代理时返回明确错误()
+    {
+        var profileDir = Path.Combine(
+            Path.GetTempPath(),
+            "dt-browser-test-" + Guid.NewGuid().ToString("N"));
+        var statePath = Path.Combine(
+            Path.GetTempPath(),
+            "dt-browser-state-" + Guid.NewGuid().ToString("N") + ".json");
+        var handler = new McpProtocolHandler(
+            new RecordingBridge(),
+            () => null,
+            new RecordingHostController(),
+            procedureStore: null,
+            browserStatePath: statePath);
+        try
+        {
+            var arguments = new JsonObject
+            {
+                ["browser"] = "edge",
+                ["executablePath"] = Environment.ProcessPath!,
+                ["profileDir"] = profileDir
+            };
+            var request = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 1,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "desktop_browser_launch",
+                    ["arguments"] = arguments
+                }
+            };
+            var response = await handler.HandleAsync(request, CancellationToken.None);
+
+            Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+            Assert.Equal(
+                "agent_unavailable",
+                response["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+        }
+        finally
+        {
+            if (Directory.Exists(profileDir))
+            {
+                Directory.Delete(profileDir, recursive: true);
+            }
+
+            if (File.Exists(statePath))
+            {
+                File.Delete(statePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task 浏览器列表读取持久化状态并标记已退出实例()
+    {
+        var statePath = Path.Combine(
+            Path.GetTempPath(),
+            "dt-browser-state-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(statePath, """
+            [
+              {
+                "browserId": "br-persisted01",
+                "browser": "edge",
+                "executablePath": "C:\\edge.exe",
+                "profileDir": "C:\\profiles\\persisted01",
+                "pid": 2147483000,
+                "port": 9333,
+                "headless": true,
+                "state": "running",
+                "startedAt": "2026-01-01T00:00:00+00:00"
+              }
+            ]
+            """);
+        try
+        {
+            var handler = new McpProtocolHandler(
+                new RecordingBridge(),
+                () => null,
+                new RecordingHostController(),
+                procedureStore: null,
+                browserStatePath: statePath);
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_browser_list","arguments":{}}}
+                """), CancellationToken.None);
+
+            var payload = response!["result"]!["structuredContent"]!;
+            Assert.Equal(1, payload["count"]!.GetValue<int>());
+            var browser = payload["browsers"]!.AsArray()[0]!;
+            Assert.Equal("br-persisted01", browser["browserId"]!.GetValue<string>());
+            Assert.Equal("exited", browser["state"]!.GetValue<string>());
+            Assert.NotNull(browser["exitedAt"]);
+        }
+        finally
+        {
+            if (File.Exists(statePath))
+            {
+                File.Delete(statePath);
+            }
+        }
     }
 
     [Fact]
@@ -1906,6 +2021,61 @@ public sealed class McpProtocolHandlerTests
             await handler.HandleAsync(JsonNode.Parse(
                 "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_stop\",\"arguments\":{\"operationId\":\""
                 + operationId + "\",\"waitMs\":0}}}"), CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void browser参数默认显示窗口且headless可切换()
+    {
+        var visible = McpProtocolHandler.BuildBrowserArguments(
+            0,
+            @"C:\profile path",
+            headless: false,
+            "1280,720",
+            new[] { "https://example.com/a b" },
+            new[] { "--lang=zh-CN" });
+        Assert.Contains("--remote-debugging-port=0", visible);
+        Assert.Contains(@"--user-data-dir=""C:\profile path""", visible);
+        Assert.DoesNotContain("--headless=new", visible);
+        Assert.Contains("--window-size=1280,720", visible);
+        Assert.Contains(@"""https://example.com/a b""", visible);
+        Assert.Contains("--lang=zh-CN", visible);
+
+        var headless = McpProtocolHandler.BuildBrowserArguments(
+            9222,
+            @"C:\profile",
+            headless: true,
+            null,
+            new[] { "about:blank" },
+            Array.Empty<string>());
+        Assert.Contains("--remote-debugging-port=9222", headless);
+        Assert.Contains("--headless=new", headless);
+    }
+
+    [Fact]
+    public void 浏览器端口文件解析有效端口并忽略损坏内容()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-browser-port-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            Assert.Null(McpProtocolHandler.TryReadDevToolsPort(directory));
+
+            File.WriteAllText(
+                Path.Combine(directory, "DevToolsActivePort"),
+                "57030\n/devtools/browser/e9cba438\n");
+            Assert.Equal(57030, McpProtocolHandler.TryReadDevToolsPort(directory));
+
+            File.WriteAllText(
+                Path.Combine(directory, "DevToolsActivePort"),
+                "not-a-port\n");
+            Assert.Null(McpProtocolHandler.TryReadDevToolsPort(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
         }
     }
 

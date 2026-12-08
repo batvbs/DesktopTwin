@@ -502,6 +502,8 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.LaunchProcess(args);
                 case "desktop_kill_process":
                     return DesktopOperations.KillProcess(args);
+                case "desktop_kill_process_tree":
+                    return DesktopOperations.KillProcessTree(args);
                 case "desktop_clipboard_read":
                     return DesktopOperations.ClipboardRead();
                 case "desktop_clipboard_write":
@@ -2243,6 +2245,103 @@ namespace DesktopTwinSessionAgent
             {
                 throw new AgentOperationException("kill_failed", "结束进程失败: " + exception.Message);
             }
+        }
+
+        public static object KillProcessTree(Dictionary<string, object> args)
+        {
+            var processId = GetInt(args, "processId", 1, Int32.MaxValue);
+            if (processId == Process.GetCurrentProcess().Id)
+            {
+                throw new AgentOperationException("invalid_process", "不能结束后台代理自身。");
+            }
+
+            try
+            {
+                using (var process = Process.GetProcessById(processId))
+                {
+                    if (process.SessionId != Process.GetCurrentProcess().SessionId)
+                    {
+                        throw new AgentOperationException(
+                            "invalid_process",
+                            "只允许结束后台分身会话内的进程。");
+                    }
+                }
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new AgentOperationException(
+                    "invalid_process",
+                    "无法确认目标进程: " + exception.Message);
+            }
+
+            var output = String.Empty;
+            var exitCode = -1;
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = "taskkill.exe",
+                    Arguments = "/PID " + processId + " /T /F",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (var killer = Process.Start(startInfo))
+                {
+                    if (killer != null)
+                    {
+                        output = killer.StandardOutput.ReadToEnd()
+                                 + killer.StandardError.ReadToEnd();
+                        if (!killer.WaitForExit(8000))
+                        {
+                            try
+                            {
+                                killer.Kill();
+                            }
+                            catch (Exception)
+                            {
+                            }
+                        }
+
+                        exitCode = killer.ExitCode;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                output = exception.Message;
+            }
+
+            var alive = true;
+            try
+            {
+                using (var process = Process.GetProcessById(processId))
+                {
+                    alive = !process.HasExited;
+                    if (alive)
+                    {
+                        process.Kill();
+                        alive = !process.WaitForExit(3000);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                alive = false;
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "processId", processId },
+                { "terminated", !alive },
+                { "taskkillExitCode", exitCode },
+                { "output", output }
+            };
         }
 
         public static object ClipboardRead()
