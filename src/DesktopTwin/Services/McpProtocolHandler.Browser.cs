@@ -270,6 +270,14 @@ internal sealed partial class McpProtocolHandler
                 $"profile 已被另一个运行中的浏览器占用：{profileDir}"));
         }
 
+        var pipeName = _pipeNameProvider();
+        if (string.IsNullOrWhiteSpace(pipeName))
+        {
+            return Result(id, ToolError(
+                "agent_unavailable",
+                "分身控制通道尚未启动，无法在分身会话里启动浏览器。"));
+        }
+
         var windowSize = ReadString(arguments["windowSize"]);
         Directory.CreateDirectory(profileDir);
         var activePortFile = Path.Combine(profileDir, "DevToolsActivePort");
@@ -290,13 +298,6 @@ internal sealed partial class McpProtocolHandler
             windowSize,
             urls,
             extraArguments);
-        var pipeName = _pipeNameProvider();
-        if (string.IsNullOrWhiteSpace(pipeName))
-        {
-            return Result(id, ToolError(
-                "agent_unavailable",
-                "分身控制通道尚未启动，无法在分身会话里启动浏览器。"));
-        }
 
         var launch = await ExecuteAgentAsync(
                 pipeName,
@@ -428,14 +429,22 @@ internal sealed partial class McpProtocolHandler
                     .ConfigureAwait(false);
                 if (version is not null)
                 {
+                    if (instance.State != "running"
+                        || !string.Equals(
+                            instance.Version,
+                            version.Value.Version,
+                            StringComparison.Ordinal)
+                        || !string.Equals(
+                            instance.WebSocketDebuggerUrl,
+                            version.Value.WebSocketDebuggerUrl,
+                            StringComparison.Ordinal))
+                    {
+                        changed = true;
+                    }
+
                     instance.State = "running";
                     instance.Version = version.Value.Version;
                     instance.WebSocketDebuggerUrl = version.Value.WebSocketDebuggerUrl;
-                }
-                else if (instance.State != "running")
-                {
-                    instance.State = "running";
-                    changed = true;
                 }
             }
         }
