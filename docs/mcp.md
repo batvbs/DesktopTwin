@@ -60,7 +60,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 38 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 44 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
 
 ### 高层闭环
 
@@ -119,6 +119,51 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 `desktop_doctor` 在同样内容上增加 `version`、`agentApiVersion`、`logDirectory` 和 `metrics`：`lastScreenshot`（宽高、格式、字节数、耗时）、`lastUia`（节点数、是否截断、耗时）和最近 20 次工具调用。它不会修改任何状态。
 
 工具返回的 JSON 会同时写入 `content[type=text]` 和 `structuredContent`；错误结果的 `structuredContent` 至少包含 `code`、`message` 和 `retryable`。只解析文本的客户端仍可照常工作。
+
+### 操作录制与回放
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desktop_procedure_record_start` | 开始录制 | `name`；可选 `description`、`overwrite`、`captureText`、`redactPasswords` |
+| `desktop_procedure_record_stop` | 停止并保存 | 无 |
+| `desktop_procedure_list` | 列出流程 | 无 |
+| `desktop_procedure_get` | 读取流程 JSON | `name` |
+| `desktop_procedure_delete` | 删除流程 | `name` |
+| `desktop_procedure_run` | 执行流程 | `name`；可选 `parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
+
+录制范围（v1）：
+
+- `desktop_launch_process`
+- `desktop_wait`
+- `desktop_focus_window`
+- `desktop_act` 的 click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus
+- 低层鼠标/键盘、终端、会话、观察/截图工具不录制
+
+每个 act 步骤会保存窗口锚点（标题/类名）和 UIA 元素锚点（automationId/name/className/controlType）。回放时重新查找当前窗口和元素；找不到或不唯一会以 `procedure_resolve_failed` 停止，不会猜测。
+
+示例：
+
+```text
+desktop_procedure_record_start {"name":"notepad-smoke","overwrite":true}
+desktop_launch_process {"target":"notepad.exe","waitForWindow":{"className":"Notepad"}}
+desktop_act {"windowId":...,"steps":[
+  {"action":"click","elementId":...},
+  {"action":"type","elementId":...,"text":"hello {{name}}"}
+]}
+desktop_procedure_record_stop {}
+desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
+```
+
+说明：
+
+- 默认 `captureText=full`，明文记录文本，支持 `{{参数}}` 占位符；
+- `captureText=redact` 会记录为 `{{text}}`；
+- 默认不判断密码字段；只有 `redactPasswords=true` 时才读取 UIA `isPassword`，命中时记录为 `{{password}}`；
+- `dryRun=true` 只解析窗口/元素；如果窗口要由前面的 `launch` 创建，后续步骤返回 `deferred=true`；
+- `stopOnUnverified=true`（默认）遇到 `effect=unverified` 会停止；
+- 回放保留每个步骤录制时的 `delivery`，后台操作仍不抢焦点；
+- 流程保存到 `%AppData%\DesktopTwin\procedures\<name>.json`，名称只允许字母、数字、`_`、`-`，最多 64 字符；
+- 单文件最大 1 MiB，最多 200 步。
 
 ### 会话管理
 

@@ -33,7 +33,12 @@ internal sealed partial class McpProtocolHandler
             || launchArguments["waitForWindow"] is not JsonObject windowCondition
             || IsToolError(response))
         {
-            return response;
+            return await CompleteToolAsync(
+                    toolName,
+                    parameters["arguments"] as JsonObject,
+                    response,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var timeoutMs = (int)(ReadInteger(launchArguments["waitTimeoutMs"]) ?? 10000);
@@ -50,14 +55,24 @@ internal sealed partial class McpProtocolHandler
         var payload = TryReadToolPayload(response);
         if (payload is null)
         {
-            return response;
+            return await CompleteToolAsync(
+                    toolName,
+                    launchArguments,
+                    response,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         if (wait.Window is not null)
         {
             payload["window"] = wait.Window.DeepClone();
             payload["waitElapsedMs"] = wait.ElapsedMs;
-            return RebuildToolResponse(response, payload, isError: false, errorText: null);
+            return await CompleteToolAsync(
+                    toolName,
+                    launchArguments,
+                    RebuildToolResponse(response, payload, isError: false, errorText: null),
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         payload["waitTimedOut"] = true;
@@ -66,12 +81,17 @@ internal sealed partial class McpProtocolHandler
             payload["waitError"] = wait.Error;
         }
 
-        return RebuildToolResponse(
-            response,
-            payload,
-            isError: true,
-            errorText: "window_not_found: 程序已启动，但等待窗口超时。"
-                       + (wait.Error is null ? string.Empty : " " + wait.Error));
+        return await CompleteToolAsync(
+                toolName,
+                launchArguments,
+                RebuildToolResponse(
+                    response,
+                    payload,
+                    isError: true,
+                    errorText: "window_not_found: 程序已启动，但等待窗口超时。"
+                               + (wait.Error is null ? string.Empty : " " + wait.Error)),
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task<(JsonObject? Window, long ElapsedMs, string? Error)>
@@ -276,6 +296,12 @@ internal sealed partial class McpProtocolHandler
         if (string.Equals(toolName, "desktop_doctor", StringComparison.Ordinal))
         {
             return await DoctorAsync(id, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (toolName.StartsWith("desktop_procedure_", StringComparison.Ordinal))
+        {
+            return await ProcedureToolAsync(id, toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal)

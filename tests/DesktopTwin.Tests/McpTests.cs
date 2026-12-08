@@ -65,7 +65,7 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(38, tools.Count);
+        Assert.Equal(44, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
@@ -1521,6 +1521,315 @@ public sealed class McpProtocolHandlerTests
         var arguments = bridge.ArgumentsByOperation["desktop_mouse_click"];
         Assert.Equal("background", arguments.GetProperty("delivery").GetString());
         Assert.Equal(5, arguments.GetProperty("windowId").GetInt32());
+    }
+
+    [Fact]
+    public void procedure_store保存列出读取删除()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            var procedure = new McpProcedure
+            {
+                Name = "demo",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "wait",
+                        Arguments = new JsonObject { ["timeoutMs"] = 100 }
+                    }
+                }
+            };
+
+            store.Save(procedure);
+            var list = store.List();
+            Assert.Single(list);
+            Assert.Equal("demo", list[0].Name);
+            Assert.Equal(1, list[0].StepCount);
+            Assert.Single(store.LoadOrThrow("demo").Steps);
+            Assert.True(store.Delete("demo"));
+            Assert.False(store.Exists("demo"));
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure录制act并保存()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new RecordingBridge();
+            ConfigureFocus(bridge, 10);
+            bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new
+                    {
+                        windowId = 10,
+                        processId = 42,
+                        title = "Untitled - Notepad",
+                        className = "Notepad",
+                        visible = true,
+                        bounds = new { left = 0, top = 0, width = 500, height = 400 }
+                    }
+                },
+                count = 1
+            });
+
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(
+                bridge,
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+
+            var start = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_record_start","arguments":{"name":"demo"}}}
+                """), CancellationToken.None);
+            Assert.False(start!["result"]!["isError"]!.GetValue<bool>());
+
+            var act = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"type","text":"hello"}]}}}
+                """), CancellationToken.None);
+            Assert.False(act!["result"]!["isError"]!.GetValue<bool>());
+
+            var stop = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_procedure_record_stop","arguments":{}}}
+                """), CancellationToken.None);
+            Assert.False(stop!["result"]!["isError"]!.GetValue<bool>());
+
+            var procedure = store.LoadOrThrow("demo");
+            Assert.Single(procedure.Steps);
+            var step = procedure.Steps[0];
+            Assert.Equal("act", step.Type);
+            Assert.Equal("type", step.Arguments["action"]!.GetValue<string>());
+            Assert.Equal("hello", step.Arguments["text"]!.GetValue<string>());
+            Assert.Equal("Notepad", step.Window!.ClassName);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure_dryRun解析窗口和元素()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "dry",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "act",
+                        Window = new McpWindowAnchor
+                        {
+                            ClassName = "Notepad",
+                            Title = "Untitled - Notepad"
+                        },
+                        Element = new McpElementAnchor
+                        {
+                            ControlType = "Document",
+                            Name = "Edit"
+                        },
+                        Arguments = new JsonObject { ["action"] = "click" }
+                    }
+                }
+            });
+
+            var bridge = new RecordingBridge();
+            bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new
+                    {
+                        windowId = 10,
+                        processId = 42,
+                        title = "Untitled - Notepad",
+                        className = "Notepad",
+                        visible = true,
+                        bounds = new { left = 0, top = 0, width = 500, height = 400 }
+                    }
+                },
+                count = 1
+            });
+            bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+            {
+                elements = new[] { new { elementId = 7, name = "Edit", controlType = "Document" } },
+                count = 1,
+                truncated = false
+            });
+
+            var handler = new McpProtocolHandler(
+                bridge,
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_run","arguments":{"name":"dry","dryRun":true}}}
+                """), CancellationToken.None);
+
+            Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+            var payload = GetToolPayloadFromResponse(response!);
+            Assert.True(payload["steps"]![0]!["ok"]!.GetValue<bool>());
+            Assert.Contains("elementId=7", payload["steps"]![0]!["resolved"]!.GetValue<string>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure缺少参数时返回工具错误()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "params",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "act",
+                        Arguments = new JsonObject
+                        {
+                            ["action"] = "type",
+                            ["text"] = "{{who}}"
+                        }
+                    }
+                }
+            });
+
+            var handler = new McpProtocolHandler(
+                new RecordingBridge(),
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_run","arguments":{"name":"params"}}}
+                """), CancellationToken.None);
+
+            Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+            Assert.Equal(
+                "procedure_parameter_missing",
+                response["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure默认不判断密码且开启后才转参数()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new RecordingBridge();
+            ConfigureFocus(bridge, 10);
+            bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new
+                    {
+                        windowId = 10,
+                        processId = 42,
+                        title = "Login",
+                        className = "LoginWindow",
+                        visible = true,
+                        bounds = new { left = 0, top = 0, width = 500, height = 400 }
+                    }
+                },
+                count = 1
+            });
+            bridge.Results["desktop_uia_get"] = JsonSerializer.SerializeToElement(new
+            {
+                elementId = 5,
+                automationId = "PasswordBox",
+                name = "Password",
+                className = "Edit",
+                controlType = "Edit",
+                isPassword = true
+            });
+
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(
+                bridge,
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+
+            async Task RecordAsync(string name, bool redactPasswords)
+            {
+                var start = await handler.HandleAsync(JsonNode.Parse(
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_procedure_record_start\",\"arguments\":{\"name\":\""
+                    + name + "\",\"redactPasswords\":" + (redactPasswords ? "true" : "false") + "}}}"),
+                    CancellationToken.None);
+                Assert.False(start!["result"]!["isError"]!.GetValue<bool>());
+                var act = await handler.HandleAsync(JsonNode.Parse("""
+                    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"type","elementId":5,"text":"secret"}]}}}
+                    """), CancellationToken.None);
+                Assert.False(act!["result"]!["isError"]!.GetValue<bool>());
+                var stop = await handler.HandleAsync(JsonNode.Parse("""
+                    {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_procedure_record_stop","arguments":{}}}
+                    """), CancellationToken.None);
+                Assert.False(stop!["result"]!["isError"]!.GetValue<bool>());
+            }
+
+            await RecordAsync("plain", redactPasswords: false);
+            var plain = store.LoadOrThrow("plain");
+            Assert.Equal("secret", plain.Steps[0].Arguments["text"]!.GetValue<string>());
+            Assert.False(plain.Steps[0].Element!.IsPassword);
+
+            await RecordAsync("redacted", redactPasswords: true);
+            var redacted = store.LoadOrThrow("redacted");
+            Assert.Equal("{{password}}", redacted.Steps[0].Arguments["text"]!.GetValue<string>());
+            Assert.True(redacted.Steps[0].Element!.IsPassword);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
     }
 
     private static void ConfigureFocus(RecordingBridge bridge, long foregroundWindowId)

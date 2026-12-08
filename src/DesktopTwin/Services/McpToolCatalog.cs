@@ -63,6 +63,42 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{},"additionalProperties":false}
                 """),
             Tool(
+                "desktop_procedure_record_start",
+                "Start recording successful desktop actions into a reusable procedure. Records launch, wait, focus and act steps with window/element anchors. captureText=full keeps text; redact replaces it with {{text}}. redactPasswords only when enabled replaces text typed into UIA password elements with {{password}}.",
+                """
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"description":{"type":"string","maxLength":500},"overwrite":{"type":"boolean","default":false},"captureText":{"type":"string","enum":["full","redact"],"default":"full"},"redactPasswords":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_procedure_record_stop",
+                "Stop the active procedure recording and save it. Returns the procedure name, step count and any warnings about steps that could not be anchored.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_procedure_list",
+                "List saved procedures with name, description, step count and timestamps.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_procedure_get",
+                "Return the full JSON of a saved procedure.",
+                """
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64}},"required":["name"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_procedure_delete",
+                "Delete a saved procedure file.",
+                """
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64}},"required":["name"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_procedure_run",
+                "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverified step by default. dryRun only resolves anchors without executing.",
+                """
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_session_status",
                 "Get the hosting state of the child desktop: whether it is connected, the Windows session id, whether the session exists, desktop visibility, watch/control mode, audio mute and resolution.",
                 """
@@ -288,7 +324,9 @@ internal sealed class McpToolDefinition
         "desktop_session_status",
         "desktop_status",
         "desktop_doctor",
-        "desktop_wait"
+        "desktop_wait",
+        "desktop_procedure_list",
+        "desktop_procedure_get"
     };
 
     private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)
@@ -296,7 +334,9 @@ internal sealed class McpToolDefinition
         "desktop_close_window",
         "desktop_kill_process",
         "desktop_session_logoff",
-        "desktop_terminal_exec"
+        "desktop_terminal_exec",
+        "desktop_procedure_delete",
+        "desktop_procedure_run"
     };
 
     private static readonly HashSet<string> OpenWorldTools = new(StringComparer.Ordinal)

@@ -180,7 +180,7 @@ dotnet publish src/DesktopTwin -c Release -r win-x64 --self-contained true `
 | 诊断 | 一键复制环境快照、打开日志目录 |
 | 界面语言 | 内置简体中文；同目录放一个 `<程序名>.lng` 即可换成别的语言 |
 
-MCP 的启用方式、客户端配置、38 个工具、隔离边界和排查方法见 [docs/mcp.md](docs/mcp.md)。
+MCP 的启用方式、客户端配置、44 个工具、隔离边界和排查方法见 [docs/mcp.md](docs/mcp.md)。
 
 ---
 

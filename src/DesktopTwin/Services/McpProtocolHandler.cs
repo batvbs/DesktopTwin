@@ -51,6 +51,11 @@ internal sealed partial class McpProtocolHandler
     private JsonObject? _lastScreenshot;
     private JsonObject? _lastUia;
 
+    private readonly McpProcedureStore _procedureStore;
+    private readonly object _procedureLock = new();
+    private McpProcedure? _recording;
+    private bool _replaying;
+
     private sealed class SnapshotState
     {
         public SnapshotState(long? windowId, JsonObject? uia)
@@ -70,11 +75,13 @@ internal sealed partial class McpProtocolHandler
     public McpProtocolHandler(
         IMcpAgentBridge agentBridge,
         Func<string?> pipeNameProvider,
-        IMcpHostController? hostController = null)
+        IMcpHostController? hostController = null,
+        McpProcedureStore? procedureStore = null)
     {
         _agentBridge = agentBridge;
         _pipeNameProvider = pipeNameProvider;
         _hostController = hostController;
+        _procedureStore = procedureStore ?? new McpProcedureStore();
     }
 
     public async Task<JsonNode?> HandleAsync(
