@@ -894,6 +894,8 @@ public partial class MainWindow : FluentWindow
             && DataContext is MainWindowViewModel topmostViewModel)
         {
             _windowTopmost = topmostViewModel.IsTopmost;
+            // 绑定目标 Topmost 可能还没更新，等 DataBind 之后再按实际窗口状态评估。
+            Dispatcher.BeginInvoke(new Action(UpdateWatchModeFeedback), DispatcherPriority.Background);
         }
 
         if (e.PropertyName is nameof(MainWindowViewModel.IsAdaptive)
@@ -1036,6 +1038,8 @@ public partial class MainWindow : FluentWindow
             _windowIsActive = false;
         }
 
+        UpdateWatchModeFeedback();
+
         if (!_isFullscreen)
         {
             return;
@@ -1063,6 +1067,8 @@ public partial class MainWindow : FluentWindow
         {
             _windowIsActive = true;
         }
+
+        UpdateWatchModeFeedback();
 
         if (!_isFullscreen)
         {

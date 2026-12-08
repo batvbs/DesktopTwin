@@ -63,7 +63,12 @@ public partial class MainWindow
         var enabled = ViewModel?.IsWatchModeEnabled == true;
         ApplyWatchModeCursor(enabled);
 
-        if (!enabled || !IsVisible || WindowState == WindowState.Minimized)
+        // 窗口在后台且不置顶时不用轮询：指针不可能落在被盖住的远端画面上。
+        // 全屏单独保留，因为它失焦时会临时放下置顶；窗口模式不是 topmost 时
+        // 只要还是前台仍要继续。
+        var backgroundVisible = IsActive || Topmost || _windowTopmost || _isFullscreen;
+
+        if (!enabled || !IsVisible || WindowState == WindowState.Minimized || !backgroundVisible)
         {
             _watchModeFeedbackTimer?.Stop();
             _watchModePrimaryButtonDown = false;
