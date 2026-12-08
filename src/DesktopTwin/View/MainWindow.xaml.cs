@@ -821,6 +821,36 @@ public partial class MainWindow : FluentWindow
     {
         base.OnDpiChanged(oldDpi, newDpi);
         UpdateViewportContentLimit();
+
+        if (_isFullscreen)
+        {
+            // 可见的 Popup 会忽略 WM_DPICHANGED（WPF Popup.OnDpiChanged 直接 Handled），
+            // HWND 会一直用旧 DPI；全屏窗口的 min/max 也还锁在旧 DPI 的 DIP 尺寸上。
+            // 先收起顶栏，等主窗口按新 DPI 完成布局后重新贴合显示器并以新 DPI 重建。
+            var barWasOpen = false;
+            if (FullscreenBarPopup is { IsOpen: true } bar)
+            {
+                bar.IsOpen = false;
+                barWasOpen = true;
+            }
+
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_isFullscreen)
+                {
+                    return;
+                }
+
+                ApplyFullscreenBounds();
+                UpdateLayout();
+                if (barWasOpen && IsVisible && WindowState != WindowState.Minimized
+                    && (_barPinned || IsActive))
+                {
+                    ShowFullscreenBar(keepOpen: _barPinned);
+                }
+            }), DispatcherPriority.Background);
+        }
+
         // DPI 变化会改变同一 DIP 尺寸对应的物理像素；等布局完成后按新
         // DPI 重新计算自动分辨率目标。
         if (_settings.Current.Session.AutomaticDesktopSize)
@@ -1956,24 +1986,10 @@ public partial class MainWindow : FluentWindow
 
         FullscreenBarPopup.IsOpen = true;
 
-        // Popup 是独立窗口，位置要自己算：水平居中，距顶部 10。
-        // 首次打开时 ActualWidth 可能还是 0，退回 DesiredSize；
-        // 两个都拿不到就按固定宽度估——以前这里一旦取不到宽度就完全不定位，
-        // 结果工具栏停在最小化时的陈旧坐标上，看着像「没显示」。
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (FullscreenBarPopup.Child is FrameworkElement bar)
-            {
-                var barWidth = bar.ActualWidth > 0 ? bar.ActualWidth : bar.DesiredSize.Width;
-                if (barWidth <= 0)
-                {
-                    barWidth = 300;
-                }
-
-                FullscreenBarPopup.HorizontalOffset = Math.Max(0, (ActualWidth - barWidth) / 2);
-                FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
-            }
-        }), DispatcherPriority.Loaded);
+        // 水平居中由 XAML 负责：Popup 宽度绑定 RootGrid.ActualWidth，Border 在弹出窗里居中。
+        // 不再用窗口 ActualWidth 手算 HorizontalOffset——改分辨率/DPI 后那个值可能还是旧的，
+        // 工具栏会停在按旧宽度算出的位置（甚至 0）。这里只固定距顶端的位置。
+        FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
 
         _barAutoHideTimer ??= new DispatcherTimer(DispatcherPriority.Background);
         _barAutoHideTimer.Stop();
