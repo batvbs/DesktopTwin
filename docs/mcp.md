@@ -60,7 +60,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 44 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 45 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
 
 ### 高层闭环
 
@@ -69,7 +69,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_observe` | 一次返回会话信息、前台窗口、焦点元素、窗口列表、UIA 树和截图，并返回 `snapshotId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeUia`、`includeWindows`、`includeFocus`、`diffFromSnapshotId`、`diffOnly`、`maxDepth`、`maxNodes`，以及截图参数 |
 | `desktop_act` | 在分身桌面按顺序执行多个动作，并验证是否生效 | `steps`；可选 `windowId`、`snapshotId`、`focusFirst`、`ensureForeground`、`verify`、`settleMs`、`screenshotAfter` 和截图参数 |
 | `desktop_wait` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId` 限定窗口）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
-| `desktop_status` | 汇总会话状态、代理是否可用、桌面几何和警告 | 无 |
+| `desktop_status` | 汇总会话状态、代理是否可用、桌面几何、后台操作和警告 | 可选 `operationId` |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录、最近截图/UIA 耗时和最近工具调用 | 无 |
 
 `desktop_observe` 是推荐的入口：一次调用同时拿到会话尺寸、前台焦点、窗口、UIA 元素和截图，减少客户端连续调用多个工具。`foregroundWindowId` 和 `focusedElement` 用来说明当前输入会进入哪个窗口/控件。指定 `windowId` 且没有给 `left/top/width/height` 时，截图会裁剪到该窗口的**客户区**（与 `windowId` 输入坐标一致），`coordinateSpace.window` 给出客户区 `left/top/width/height`、实际截图区域 `imageLeft/imageTop/imageWidth/imageHeight`、`client=true` 和是否被屏幕边界裁剪的 `clipped`；窗口超出虚拟屏幕时只截可见部分。截图被 `maxWidth/maxHeight` 缩小后，用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
@@ -303,9 +303,25 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_terminal_exec` | 在分身会话里执行命令并返回合并输出和退出码 | `command`；可选 `workingDirectory`、`timeoutMs`、`elevated` |
+| `desktop_terminal_exec` | 在分身会话里执行命令并返回合并输出和退出码；`async=true` 时后台执行 | `command`；可选 `workingDirectory`、`timeoutMs`、`elevated`、`async` |
+| `desktop_stop` | 取消后台终端操作 | `operationId`；可选 `waitMs`（默认 2000） |
 
 命令通过临时计划任务在目标会话中启动；`elevated=true` 使用最高可用令牌，因此即使分身端代理是普通权限也能执行管理员命令。`elevated=true` 默认需要用户在桌面授权窗口中确认，除非在 MCP 菜单中开启「自动允许MCP提权」；内置 Administrator 或关闭 UAC 时没有普通权限令牌，会直接放行并记录日志。输出按 OEM 代码页解码，单次最多返回 200,000 个字符；超时后会结束整棵进程树。`timedOut=true` 表示命令被超时终止，`exitCode=-1` 表示没有拿到有效退出码。命令是真正的终端执行能力，只应把 MCP 令牌交给可信客户端。
+
+后台执行：
+
+```text
+desktop_terminal_exec {"command":"ping -n 60 127.0.0.1","async":true}
+→ {"operationId":"op-...","state":"running"}
+desktop_status {"operationId":"op-..."}   → running/completed/failed/cancelled + output
+desktop_stop {"operationId":"op-...","waitMs":2000}
+```
+
+- 同时最多 **10 个**后台终端操作；
+- 完成后保留 10 分钟，最多保留 32 个；
+- `desktop_stop` 只取消 `async=true` 启动的终端操作，并请求结束进程树；返回 `cleanup=requested` 或 `pending`，不声称清理已确认；
+- 同步 `desktop_terminal_exec` 没有 operationId，不能从另一个请求停止；
+- 应用退出时无法保证子会话命令已清理，重要任务请使用较短 `timeoutMs` 并主动 `desktop_stop`。
 
 ### 窗口与进程
 

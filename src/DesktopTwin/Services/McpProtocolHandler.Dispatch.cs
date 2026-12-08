@@ -290,7 +290,7 @@ internal sealed partial class McpProtocolHandler
 
         if (string.Equals(toolName, "desktop_status", StringComparison.Ordinal))
         {
-            return await StatusAsync(id, cancellationToken).ConfigureAwait(false);
+            return await StatusAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, "desktop_doctor", StringComparison.Ordinal))
@@ -301,6 +301,19 @@ internal sealed partial class McpProtocolHandler
         if (toolName.StartsWith("desktop_procedure_", StringComparison.Ordinal))
         {
             return await ProcedureToolAsync(id, toolName, arguments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_terminal_exec", StringComparison.Ordinal)
+            && IsAsyncTerminalRequest(arguments))
+        {
+            return await StartTerminalOperationAsync(id, arguments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_stop", StringComparison.Ordinal))
+        {
+            return await StopTerminalOperationAsync(id, arguments, cancellationToken)
                 .ConfigureAwait(false);
         }
 

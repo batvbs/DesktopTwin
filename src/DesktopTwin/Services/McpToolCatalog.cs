@@ -52,9 +52,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_status",
-                "Return one consolidated status object: child-session state, whether the in-session agent is reachable, desktop geometry/cursor/DPI from the agent, plus warnings. Use this when a call fails and you need to decide whether to start, reconnect or retry.",
+                "Return one consolidated status object: child-session state, whether the in-session agent is reachable, desktop geometry/cursor/DPI from the agent, plus warnings. With operationId, return that background operation instead. Use this when a call fails and you need to decide whether to start, reconnect or retry.",
                 """
-                {"type":"object","properties":{},"additionalProperties":false}
+                {"type":"object","properties":{"operationId":{"type":"string","minLength":1}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_doctor",
@@ -150,7 +150,13 @@ internal static class McpToolCatalog
                 "desktop_terminal_exec",
                 "Run a command in the child Windows session and return its combined output and exit code. elevated=true runs it with the highest available token through a temporary scheduled task, so it works even when the child session agent is not elevated; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary.",
                 """
-                {"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":100000},"workingDirectory":{"type":"string"},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"elevated":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false}
+                {"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":100000},"workingDirectory":{"type":"string"},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"elevated":{"type":"boolean","default":false},"async":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_stop",
+                "Cancel a running desktop background operation. Currently only desktop_terminal_exec with async=true is supported. Returns the operation state; process-tree cleanup is requested and may complete asynchronously.",
+                """
+                {"type":"object","properties":{"operationId":{"type":"string","minLength":1},"waitMs":{"type":"integer","minimum":0,"maximum":10000,"default":2000}},"required":["operationId"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_get_info",
@@ -336,7 +342,8 @@ internal sealed class McpToolDefinition
         "desktop_session_logoff",
         "desktop_terminal_exec",
         "desktop_procedure_delete",
-        "desktop_procedure_run"
+        "desktop_procedure_run",
+        "desktop_stop"
     };
 
     private static readonly HashSet<string> OpenWorldTools = new(StringComparer.Ordinal)

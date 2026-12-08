@@ -65,7 +65,7 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(44, tools.Count);
+        Assert.Equal(45, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
@@ -1832,6 +1832,83 @@ public sealed class McpProtocolHandlerTests
         }
     }
 
+    [Fact]
+    public async Task terminal_async可查询并停止()
+    {
+        var host = new RecordingHostController
+        {
+            Executor = async (_, _, token) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return McpHostResult.Success(new JsonObject());
+            }
+        };
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => null, host);
+        var start = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_terminal_exec","arguments":{"command":"ping -n 60 127.0.0.1","async":true}}}
+            """), CancellationToken.None);
+        var startPayload = GetToolPayloadFromResponse(start!);
+        var operationId = startPayload["operationId"]!.GetValue<string>();
+        Assert.Equal("running", startPayload["state"]!.GetValue<string>());
+
+        var status = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_status\",\"arguments\":{\"operationId\":\""
+            + operationId + "\"}}}"), CancellationToken.None);
+        Assert.Equal("running", GetToolPayloadFromResponse(status!)["state"]!.GetValue<string>());
+
+        var stop = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_stop\",\"arguments\":{\"operationId\":\""
+            + operationId + "\",\"waitMs\":1000}}}"), CancellationToken.None);
+        Assert.False(stop!["result"]!["isError"]!.GetValue<bool>());
+        var stopPayload = GetToolPayloadFromResponse(stop!);
+        Assert.True(stopPayload["stopped"]!.GetValue<bool>());
+        Assert.Equal("cancelled", stopPayload["state"]!.GetValue<string>());
+
+        var after = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_status\",\"arguments\":{\"operationId\":\""
+            + operationId + "\"}}}"), CancellationToken.None);
+        Assert.Equal("cancelled", GetToolPayloadFromResponse(after!)["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task terminal_async并发上限为10()
+    {
+        var host = new RecordingHostController
+        {
+            Executor = async (_, _, token) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return McpHostResult.Success(new JsonObject());
+            }
+        };
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => null, host);
+        var operationIds = new List<string>();
+        for (var index = 0; index < 10; index++)
+        {
+            var response = await handler.HandleAsync(JsonNode.Parse(
+                "{\"jsonrpc\":\"2.0\",\"id\":" + (index + 1)
+                + ",\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_terminal_exec\",\"arguments\":{\"command\":\"ping\",\"async\":true}}}"),
+                CancellationToken.None);
+            Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+            operationIds.Add(GetToolPayloadFromResponse(response)["operationId"]!.GetValue<string>());
+        }
+
+        var rejected = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"desktop_terminal_exec","arguments":{"command":"ping","async":true}}}
+            """), CancellationToken.None);
+        Assert.True(rejected!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "operation_limit_reached",
+            rejected["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+
+        foreach (var operationId in operationIds)
+        {
+            await handler.HandleAsync(JsonNode.Parse(
+                "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_stop\",\"arguments\":{\"operationId\":\""
+                + operationId + "\",\"waitMs\":0}}}"), CancellationToken.None);
+        }
+    }
+
     private static void ConfigureFocus(RecordingBridge bridge, long foregroundWindowId)
     {
         bridge.Results["desktop_get_focus_state"] = JsonSerializer.SerializeToElement(new
@@ -1876,6 +1953,8 @@ public sealed class McpProtocolHandlerTests
             ["sessionId"] = 3
         });
 
+        public Func<string, JsonObject, CancellationToken, Task<McpHostResult>>? Executor { get; set; }
+
         public bool Handles(string toolName) =>
             toolName.StartsWith("desktop_session_", StringComparison.Ordinal)
             || McpHostController.ScreenshotTools.Contains(toolName)
@@ -1888,6 +1967,11 @@ public sealed class McpProtocolHandlerTests
         {
             LastToolName = toolName;
             LastArguments = (JsonObject)arguments.DeepClone();
+            if (Executor is not null)
+            {
+                return Executor(toolName, (JsonObject)arguments.DeepClone(), cancellationToken);
+            }
+
             return Task.FromResult(Result);
         }
     }

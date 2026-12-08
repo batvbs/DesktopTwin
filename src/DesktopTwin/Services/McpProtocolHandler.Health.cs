@@ -16,9 +16,20 @@ internal sealed partial class McpProtocolHandler
 {
     private async Task<JsonObject> StatusAsync(
         JsonNode? id,
+        JsonObject arguments,
         CancellationToken cancellationToken)
     {
+        var operationId = ReadString(arguments["operationId"]);
+        if (!string.IsNullOrWhiteSpace(operationId))
+        {
+            var operation = TryGetOperationOrError(id, operationId, out var error);
+            return operation is not null
+                ? Result(id, BuildJsonResult(operation))
+                : error!;
+        }
+
         var payload = await BuildHealthPayloadAsync(cancellationToken).ConfigureAwait(false);
+        payload["operations"] = BuildOperationSummaries();
         return Result(id, BuildJsonResult(payload));
     }
 
