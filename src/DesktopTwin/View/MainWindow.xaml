@@ -476,6 +476,29 @@
             </Grid>
         </Popup>
 
+        <!-- ===== 观看模式点击提示 =====
+             放在独立 Popup 里才能画在 WindowsFormsHost 的远端画面之上。
+             内容尺寸随文案变化，位置由 MainWindow.WatchMode.cs 计算。 -->
+        <Popup x:Name="WatchModeHintPopup"
+               AllowsTransparency="True"
+               Placement="Relative"
+               PlacementTarget="{Binding ElementName=RootGrid}"
+               PopupAnimation="Fade"
+               StaysOpen="True">
+            <Border x:Name="WatchModeHintContent"
+                    Padding="12,7"
+                    Background="White"
+                    BorderBrush="#22000000"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    IsHitTestVisible="False">
+                <TextBlock Foreground="#FF1F1F1F"
+                           FontSize="14"
+                           FontWeight="SemiBold"
+                           Text="{loc:Loc Main.WatchMode.Watch}" />
+            </Border>
+        </Popup>
+
         <!-- ===== 内容区：RDP 画面与连接引导 ===== -->
         <Grid x:Name="DesktopArea"
               Grid.Row="1"

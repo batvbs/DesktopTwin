@@ -176,6 +176,7 @@ public partial class MainWindow : FluentWindow
         RdpHost = replacement;
         RdpFormsHost.Child = RdpHost;
         RdpHost.LoginCompleted += OnDisplayLoginCompleted;
+        ApplyWatchModeCursor();
         // 旧控件的确认计时器对新控件没有意义，登录后重新开始。
         _displayConfirmationTimer.Stop();
         _pendingDisplaySettings = null;
@@ -215,6 +216,7 @@ public partial class MainWindow : FluentWindow
         _windowTopmost = viewModel.IsTopmost;
         RdpFormsHost.Child = RdpHost;
         UpdateViewportContentLimit();
+        InitializeWatchModeFeedback();
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
         RelativeInput = new RelativeInputController(this, settings, childSessionService);
 
@@ -917,6 +919,11 @@ public partial class MainWindow : FluentWindow
 
             UpdateViewportContentLimit();
         }
+
+        if (e.PropertyName is nameof(MainWindowViewModel.IsWatchModeEnabled))
+        {
+            UpdateWatchModeFeedback();
+        }
     }
 
     /// <summary>
@@ -956,6 +963,7 @@ public partial class MainWindow : FluentWindow
 
         // 登录/重连期间主动发现凭据框并拉到前台；不依赖全屏。
         StartCredentialDialogWatch();
+        UpdateWatchModeFeedback();
     }
 
     /// <summary>
@@ -965,6 +973,8 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
+        UpdateWatchModeFeedback();
+
         if (WindowState == WindowState.Minimized)
         {
             _wasMinimized = true;
@@ -1018,6 +1028,8 @@ public partial class MainWindow : FluentWindow
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
+        HideWatchModeHint();
+
         // 轮询线程恢复置顶前会看这个标记：窗口失焦后绝不能再被顶上去盖住别的程序。
         lock (_credentialDialogWatchGate)
         {
@@ -1092,6 +1104,7 @@ public partial class MainWindow : FluentWindow
             ReopenPopupsAfterRestore();
             // 隐藏期间跳过的自动分辨率请求在这里补发。
             QueueDisplayResize();
+            UpdateWatchModeFeedback();
             return;
         }
 
@@ -1110,6 +1123,7 @@ public partial class MainWindow : FluentWindow
         }
 
         NotificationPopup.IsOpen = false;
+        UpdateWatchModeFeedback();
     }
 
     /// <summary>

@@ -84,6 +84,55 @@ internal static class WindowNativeMethods
         }
     }
 
+    /// <summary>把当前系统光标强制设为系统禁止样式（IDC_NO）。</summary>
+    internal static void SetNoCursor()
+    {
+        var cursor = LoadCursor(IntPtr.Zero, 32648); // IDC_NO
+        if (cursor != IntPtr.Zero)
+        {
+            _ = SetCursor(cursor);
+        }
+    }
+
+    /// <summary>
+    /// 主鼠标键当前是否处于按下状态。
+    /// 考虑系统「交换主要和次要鼠标按钮」设置：交换后主键是物理右键。
+    /// </summary>
+    internal static bool IsPrimaryMouseButtonDown()
+    {
+        const int smSwapButton = 23;
+        var virtualKey = GetSystemMetrics(smSwapButton) == 0 ? 0x01 : 0x02;
+        return (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+    }
+
+    /// <summary>取屏幕物理坐标处的窗口句柄。</summary>
+    internal static IntPtr WindowFromPoint(int x, int y)
+    {
+        var point = new NativePoint { X = x, Y = y };
+        return WindowFromPointNative(point);
+    }
+
+    /// <summary>判断窗口是否就是指定父窗口或它的子窗口。</summary>
+    internal static bool IsWindowOrChild(IntPtr parent, IntPtr window) =>
+        window != IntPtr.Zero
+        && (window == parent || IsChild(parent, window));
+
+    /// <summary>
+    /// 让窗口对鼠标完全穿透。用于只做视觉反馈的提示 Popup，避免挡住下面的工具栏。
+    /// </summary>
+    internal static void SetWindowClickThrough(IntPtr window)
+    {
+        if (window == IntPtr.Zero)
+        {
+            return;
+        }
+
+        const int gwlExStyle = -20;
+        const int wsExTransparent = 0x20;
+        var style = GetWindowLong32(window, gwlExStyle);
+        _ = SetWindowLong32(window, gwlExStyle, style | wsExTransparent);
+    }
+
     /// <summary>设置 DWM 窗口边框颜色；旧系统不支持时返回 false。</summary>
     internal static bool SetDwmBorderColor(IntPtr window, uint color) =>
         DwmSetWindowAttribute(window, DwmwaBorderColor, ref color, sizeof(uint)) == 0;
@@ -340,6 +389,18 @@ internal static class WindowNativeMethods
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetCursor(IntPtr cursor);
+
+    [DllImport("user32.dll", EntryPoint = "GetAsyncKeyState")]
+    private static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll", EntryPoint = "WindowFromPoint")]
+    private static extern IntPtr WindowFromPointNative(NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsChild(IntPtr parent, IntPtr child);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
     private static extern int GetWindowLong32(IntPtr window, int index);
