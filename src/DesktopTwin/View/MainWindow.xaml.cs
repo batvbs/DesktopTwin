@@ -1956,24 +1956,10 @@ public partial class MainWindow : FluentWindow
 
         FullscreenBarPopup.IsOpen = true;
 
-        // Popup 是独立窗口，位置要自己算：水平居中，距顶部 10。
-        // 首次打开时 ActualWidth 可能还是 0，退回 DesiredSize；
-        // 两个都拿不到就按固定宽度估——以前这里一旦取不到宽度就完全不定位，
-        // 结果工具栏停在最小化时的陈旧坐标上，看着像「没显示」。
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (FullscreenBarPopup.Child is FrameworkElement bar)
-            {
-                var barWidth = bar.ActualWidth > 0 ? bar.ActualWidth : bar.DesiredSize.Width;
-                if (barWidth <= 0)
-                {
-                    barWidth = 300;
-                }
-
-                FullscreenBarPopup.HorizontalOffset = Math.Max(0, (ActualWidth - barWidth) / 2);
-                FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
-            }
-        }), DispatcherPriority.Loaded);
+        // 水平居中由 XAML 负责：Popup 宽度绑定 RootGrid.ActualWidth，Border 在弹出窗里居中。
+        // 不再用窗口 ActualWidth 手算 HorizontalOffset——改分辨率/DPI 后那个值可能还是旧的，
+        // 工具栏会停在按旧宽度算出的位置（甚至 0）。这里只固定距顶端的位置。
+        FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
 
         _barAutoHideTimer ??= new DispatcherTimer(DispatcherPriority.Background);
         _barAutoHideTimer.Stop();
