@@ -13,6 +13,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private RawMouseNative.Device? _previousRegistration;
     private WindowNativeMethods.NativeRect _clip;
     private bool _ownsClip;
+    private nint _inputWindow;
     private nint _surface;
     private bool _filterAttached;
     private bool _restorePending;
@@ -29,15 +30,20 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
 
     internal bool Observe(nint inputWindow, nint surface)
     {
-        var replaced = Handle != inputWindow;
+        var replaced = _inputWindow != inputWindow;
         if (replaced)
         {
-            // 输入窗口已变化：若还有活动捕获，先让接收端释放按住的
-            // 相对鼠标按键，再解绑旧窗口，避免把拖拽状态带到新控件。
             if (Active) _releasePointer();
             Detach();
-            AssignHandle(inputWindow);
         }
+        else if (!Active && Handle != 0)
+        {
+            // 在下一次同步时解绑，避免在正在分发的原生消息里改动窗口过程。
+            ReleaseHandle();
+            _observedPending = false;
+        }
+
+        _inputWindow = inputWindow;
         _surface = surface;
         if (!_filterAttached)
         {
@@ -48,7 +54,8 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     }
     internal void Start(nint inputWindow, WindowNativeMethods.NativeRect bounds)
     {
-        if (Handle != inputWindow) throw new InvalidOperationException("Observe the RDP surface before capturing it.");
+        if (_inputWindow != inputWindow || inputWindow == 0)
+            throw new InvalidOperationException("Observe the RDP surface before capturing it.");
         if (Active) return;
         // 上一次恢复可能失败，或已由其他组件接管注册；先解决旧状态，
         // 再保存当前注册作为本次捕获的恢复目标。
@@ -64,6 +71,9 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         if (!_restorePending) _previousRegistration = RawMouseNative.RegisteredMouse();
         try
         {
+            // 只有真正处理相对鼠标时才接管原生窗口过程。
+            if (Handle == 0)
+                AssignHandle(inputWindow);
             RawMouseNative.Register(new RawMouseNative.Device { Page = 1, Usage = 2, Window = inputWindow });
             // Register 成功后才记录目标窗口并标记活动；失败时保留旧的
             // _registrationWindow，让 Stop/Detach 仍能回滚原注册。
@@ -176,6 +186,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         Stop();
         if (_filterAttached) Application.RemoveMessageFilter(this);
         _filterAttached = false;
+        _inputWindow = 0;
         _surface = 0;
         _observedPending = false;
         ClearLegacyButtons();
@@ -197,7 +208,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         var consumed = Active && !alt && FilterMouse(message);
         // 未消费的消息还会走到 WndProc；记下它，避免同一条消息被观察两次。
         // 已消费的消息不会进入 WndProc，不能留作待匹配项。
-        _observedPending = !consumed;
+        _observedPending = !consumed && Handle == message.HWnd;
         if (_observedPending)
         {
             _observedHwnd = message.HWnd;

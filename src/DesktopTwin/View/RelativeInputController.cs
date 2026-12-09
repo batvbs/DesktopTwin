@@ -30,6 +30,7 @@ internal sealed class RelativeInputController : IDisposable
     private bool _disposed;
     private bool _foregroundActive;
     private bool _viewportEngaged;
+    private DispatcherOperation? _pendingViewportLock;
     private long _foregroundExchangeWatermark;
     private bool _requiresFreshStatus;
     internal bool Captured => _capture.Active;
@@ -87,20 +88,38 @@ internal sealed class RelativeInputController : IDisposable
         var pressingAlt = (message is 0x100 or 0x104) && (key is 0x12 or 0xA4 or 0xA5);
         if (_gesture.Released || alt || pressingAlt)
         {
-            _viewportEngaged = false;
+            DisengageViewport();
             ReleasePointer();
             return;
         }
 
-        if (!CaptureReleaseGesture.IsCaptureClick(message) || !ViewportLockAvailable() || !IsForeground()
+        if (!CaptureReleaseGesture.IsCaptureClick(message) || !ViewportLockAvailable()
+            || _viewportEngaged || _pendingViewportLock is not null)
+            return;
+
+        // 等 RDP 处理原生按下消息后再锁住光标，保留控件自己的点击和拖拽捕获。
+        _pendingViewportLock = _window.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(EngageViewport));
+    }
+
+    private void EngageViewport()
+    {
+        _pendingViewportLock = null;
+        if (_disposed || !ViewportLockAvailable() || _gesture.Released || RawMouseNative.GetAsyncKeyState(0x12) < 0
+            || !IsForeground() || !ChildSessionNativeMethods.IsRdpInputWindowFocused(_host.Handle)
             || !TryGetViewportBounds(out var bounds) || !CursorInput.TryCursor(out var point)
             || !Contains(bounds, point))
             return;
 
-        // 第一次按键也可能立刻开始拖动，所以在转发这一条 RDP 消息之前就限制区域。
         _viewportEngaged = Captured || _capture.TryConstrainViewport(bounds);
         if (_viewportEngaged)
             _poll.Interval = RelativeInputActivity.CaptureInterval;
+    }
+
+    private void DisengageViewport()
+    {
+        _pendingViewportLock?.Abort();
+        _pendingViewportLock = null;
+        _viewportEngaged = false;
     }
 
     private void Poll(object? sender, EventArgs e) => Synchronize();
@@ -192,19 +211,19 @@ internal sealed class RelativeInputController : IDisposable
             return false;
         }
 
+        var relativeReady = _session?.Ready == true;
         if (_capture.Observe(inputWindow, _host.Handle))
-            _viewportEngaged = false;
+            DisengageViewport();
 
         var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
         _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
         if (alt || _gesture.Released || !ChildSessionNativeMethods.IsRdpInputWindowFocused(_host.Handle))
         {
-            _viewportEngaged = false;
+            DisengageViewport();
             ReleasePointer();
             return true;
         }
 
-        var relativeReady = _session?.Ready == true;
         if (relativeReady && _requiresFreshStatus)
         {
             if (Status is { } fresh && fresh.Exchange > _foregroundExchangeWatermark)
@@ -348,7 +367,7 @@ internal sealed class RelativeInputController : IDisposable
     }
     private void Release()
     {
-        _viewportEngaged = false;
+        DisengageViewport();
         ReleasePointer();
         _capture.ClearLegacyButtons();
         _gesture.ClearModifiers();
