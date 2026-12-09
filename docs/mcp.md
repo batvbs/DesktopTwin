@@ -123,6 +123,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `detectWindows` 默认 `true`：act 开始前记录窗口基线，click/invoke 成功后枚举同进程或 `ownerWindowId` 指向目标窗口的新窗口，写到该步骤的 `newWindowCandidates`（`windowId`/`title`/`className`/`processId`/`ownerWindowId`）。不需要时设 `false`，可少一次窗口枚举。
 
+目标窗口已最小化且 `delivery=background` 时，click/type 仍会尝试，但结果里会带 `warning` 提示可能不生效；需要可靠结果时先 `desktop_focus_window` 或改用 `delivery=foreground`。
+
 `desktop_wait` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找并可用 `valueContains`/`valueEquals` 校验元素文本，`process` 用 `{ processId, absent }` 等待进程出现或退出；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；进程退出时返回 `processAbsent=true` 和 `processId`。超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
 
 `desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理，并给出 `agentCompatible` 和 `requiredAgentApiVersion`。调用返回 `agent_unavailable`、`agent_version_mismatch`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
@@ -140,7 +142,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_procedure_list` | 列出流程 | 无 |
 | `desktop_procedure_get` | 读取流程 JSON | `name` |
 | `desktop_procedure_delete` | 删除流程 | `name` |
-| `desktop_procedure_run` | 执行流程 | `name`；可选 `parameters`、`dryRun`、`speed`、`stopOnUnverified`、`fallback`、`ensureVisible` |
+| `desktop_procedure_run` | 执行流程 | `name`；可选 `parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
 
 录制范围（v1）：
 
@@ -172,8 +174,6 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - 默认不判断密码字段；只有 `redactPasswords=true` 时才读取 UIA `isPassword`，命中时记录为 `{{password}}`；
 - `dryRun=true` 只解析窗口/元素；如果窗口要由前面的 `launch` 创建，后续步骤返回 `deferred=true`；
 - `stopOnUnverified=true`（默认）遇到 `effect=unverified` 或 `unknown` 会停止；
-- 覆盖保存同名流程时，旧文件会存为 `<name>.v<N>.json`，只保留最近两版；`desktop_procedure_list` 返回 `revisionCount`；
-- `desktop_procedure_run` 的 `fallback=true`（默认）只在第 0 步**解析失败**（还没有派发任何动作）时尝试最近两版旧流程，成功时结果带 `usedRevision`；
 - 回放保留每个步骤录制时的 `delivery`，后台操作仍不抢焦点；
 - 流程保存到 `%AppData%\DesktopTwin\procedures\<name>.json`，名称只允许字母、数字、`_`、`-`，最多 64 字符；
 - 单文件最大 1 MiB，最多 200 步。
@@ -390,10 +390,10 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 | `desktop_focus_window` | 聚焦窗口；只有最小化时才还原，不会把最大化窗口退回普通尺寸；`ensureVisible` 可把屏幕外窗口移回可见区域 | `windowId`；可选 `ensureVisible` |
 | `desktop_close_window` | 向窗口发送 `WM_CLOSE` | `windowId` |
 | `desktop_list_processes` | 列出分身会话内的进程 | 可选 `includePath` |
-| `desktop_launch_process` | 在分身会话内直接启动可执行程序，可等待窗口出现 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`waitTimeoutMs` |
+| `desktop_launch_process` | 在分身会话内直接启动可执行程序，可等待窗口出现 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
 | `desktop_kill_process` | 结束分身会话内的进程 | `processId`；可选 `elevated` |
 
-窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。`desktop_launch_process` 可传 `waitForWindow`（`titleContains`/`className`/`processId`）和 `waitTimeoutMs`，启动成功后等待窗口出现并确认稳定（连续两次采样一致，或同一窗口持续 400ms），结果中附带 `window`、`waitElapsedMs` 和 `windowStable`；超时返回 `window_not_found` 并保留启动结果。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
+窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。`desktop_launch_process` 可传 `waitForWindow`（`titleContains`/`className`/`processId`）和 `waitTimeoutMs`，启动成功后等待窗口出现；只有显式传 `stabilityMs>0` 时才要求同一窗口几何持续该毫秒数，默认 0 表示匹配到即返回。结果中附带 `window`、`waitElapsedMs` 和 `windowStable`；超时返回 `window_not_found` 并保留启动结果。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
 
 进程操作的权限由 `elevated` 控制：
 

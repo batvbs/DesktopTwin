@@ -1303,6 +1303,9 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal(10, payload["window"]!["windowId"]!.GetValue<int>());
         Assert.NotNull(payload["waitElapsedMs"]);
         Assert.True(payload["windowStable"]!.GetValue<bool>());
+        Assert.Equal(
+            1,
+            bridge.Operations.Count(operation => operation == "desktop_list_windows"));
     }
 
     [Fact]
@@ -2515,52 +2518,6 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
-    public async Task procedure保存时保留最近两版并可读取()
-    {
-        var directory = Path.Combine(
-            Path.GetTempPath(),
-            "dt-procedure-revisions-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var store = new McpProcedureStore(directory);
-            McpProcedure Make(string description) => new()
-            {
-                Name = "revision-smoke",
-                Description = description,
-                Steps = new List<McpProcedureStep>
-                {
-                    new()
-                    {
-                        Type = "wait",
-                        Arguments = new JsonObject { ["timeoutMs"] = 500 }
-                    }
-                }
-            };
-
-            store.Save(Make("v1"));
-            store.Save(Make("v2"));
-            Assert.Equal(1, store.RevisionCount("revision-smoke"));
-            var previous = store.LoadRevision("revision-smoke", 1);
-            Assert.NotNull(previous);
-            Assert.Equal("v1", previous!.Description);
-
-            store.Save(Make("v3"));
-            store.Save(Make("v4"));
-            Assert.Equal(2, store.RevisionCount("revision-smoke"));
-            Assert.Equal("v3", store.LoadRevision("revision-smoke", 1)!.Description);
-            Assert.Equal("v2", store.LoadRevision("revision-smoke", 2)!.Description);
-            Assert.Null(store.LoadRevision("revision-smoke", 3));
-        }
-        finally
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
-    }
-
-    [Fact]
     public async Task doctor输出工具调用画像()
     {
         var bridge = new RecordingBridge();
@@ -2584,6 +2541,31 @@ public sealed class McpProtocolHandlerTests
         var tools = payload["metrics"]!["tools"]!.AsArray();
         Assert.Contains(tools, node =>
             node!["tool"]!.GetValue<string>() == "desktop_get_info");
+    }
+
+    [Fact]
+    public async Task act转发后台最小化警告()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            action = "click",
+            delivery = "background",
+            ok = true,
+            warning = "目标窗口已最小化，后台点击/输入可能不生效。"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"delivery":"background","steps":[{"action":"click","elementId":5}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response);
+        Assert.Contains(
+            "最小化",
+            payload["steps"]![0]!["warning"]!.GetValue<string>());
     }
 
     private sealed class RecordingHostController : IMcpHostController

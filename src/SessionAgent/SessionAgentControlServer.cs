@@ -1185,6 +1185,13 @@ namespace DesktopTwinSessionAgent
                     { "windowId", target.ToInt64() },
                     { "delivery", "background" }
                 };
+                if (DesktopNative.IsIconic(target))
+                {
+                    backgroundResult["warning"] =
+                        "目标窗口已最小化，后台点击/输入可能不生效；"
+                        + "可先 desktop_focus_window 或改用 foreground。";
+                }
+
                 return backgroundResult;
             }
             long windowId;

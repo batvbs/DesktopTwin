@@ -521,6 +521,11 @@ internal sealed partial class McpProtocolHandler
             if (result.Ok)
             {
                 entry["result"] = JsonNode.Parse(result.Result.GetRawText());
+                if (entry["result"] is JsonObject stepResult
+                    && ReadNullableString(stepResult["warning"]) is { } stepWarning)
+                {
+                    entry["warning"] = stepWarning;
+                }
                 entry["effect"] = "dispatched";
                 if (verifyWarning is not null)
                 {

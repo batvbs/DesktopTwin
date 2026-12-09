@@ -94,9 +94,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_procedure_run",
-                "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverified/unknown step by default. dryRun only resolves anchors without executing. When step 0 fails to resolve, fallback=true retries the two most recent saved revisions; overwriting a procedure keeps the last two as name.vN.json.",
+                "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverified/unknown step by default. dryRun only resolves anchors without executing.",
                 """
-                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"fallback":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_session_status",
@@ -262,9 +262,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_launch_process",
-                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary. waitForWindow optionally waits for a matching window, confirms it is stable, and adds window/windowStable to the result.",
+                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary. waitForWindow optionally waits for a matching window and adds window/windowStable to the result; stabilityMs (default 0) requires the same window geometry to persist before returning.",
                 """
-                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false},"waitForWindow":{"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1}},"additionalProperties":false},"waitTimeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000}},"required":["target"],"additionalProperties":false}
+                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false},"waitForWindow":{"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1}},"additionalProperties":false},"stabilityMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"waitTimeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000}},"required":["target"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_kill_process",

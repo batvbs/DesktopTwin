@@ -47,8 +47,7 @@
 - **同名控件选择**：`desktop_uia_find` 与 act 的 click/invoke/set_value/type 支持 `index`，命中多个时返回 `resolvedElement`/候选表，越界报 `element_index_out_of_range`。
 - **观察投影**：`desktop_observe` 支持 `query` 只返回匹配分支和祖先、`collapse` 折叠同角色兄弟、`includeImage=auto` 控制截图。
 - **帧绑定**：截图和 observe 返回 `frameId`；act 接受 `frameId`，窗口移动/缩放、分辨率变化或帧过期时返回 `frame_stale`/`frame_expired`，帧外坐标返回 `coordinate_outside_frame`。
-- **窗口生命周期**：`launch_process` 等待窗口稳定（`windowStable`）；act 的 click/invoke 返回同进程/owner 链的 `newWindowCandidates`；`list_windows` 带 `ownerWindowId`。
-- **流程版本**：覆盖保存时保留最近两版 `<name>.vN.json`；第 0 步解析失败且 `fallback=true` 时自动回退，结果带 `usedRevision`。
+- **窗口生命周期**：`launch_process` 可选 `stabilityMs`（默认 0，匹配即返回）；act 的 click/invoke 返回同进程/owner 链的 `newWindowCandidates`；`list_windows` 带 `ownerWindowId`。
 - **诊断画像**：doctor 输出 `metrics.tools`/`totals`（调用次数、失败、超时、平均/最慢耗时）。
 - **等待替代 sleep**：`desktop_wait` 可等窗口、UIA 元素（含 value 校验）、进程出现/退出，避免客户端自己轮询。
 - **长操作可查可停**：终端 `async=true` 返回 `operationId`，`desktop_status` 查询、`desktop_stop` 取消，并发 10、完成保留 10 分钟。
@@ -61,7 +60,7 @@
 ### 1.3 仍然偏弱的地方
 
 - 动作证据只采样目标控件附近/局部区域，复杂动效或结果发生在远处时仍可能 `unknown`；没有整窗 diff。
-- procedure 仍缺 `check/extract/allowEmpty/outward/onAlarm`；自动回退只覆盖第 0 步解析失败。
+- procedure 仍缺版本回退、`check/extract/allowEmpty/outward/onAlarm`。
 - act/procedure 还没有长操作 `operationId`；诊断还缺熔断和截图清理。
 - 没有 `desktop_zoom` 网格，没有录制/回看。
 - 浏览器只做生命周期；如果未来做 CDP，元素引用规范尚未定义。
@@ -278,8 +277,8 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 | 项 | 理由 | 验收 | 状态 |
 | --- | --- | --- | --- |
-| 窗口生命周期 | 最小化/弹窗/无标题/替换窗口是 Windows 常见坑 | 启动后稳定确认；最小化自动恢复；点击后返回同进程新窗口候选 | ✅ 2026-12-09（稳定确认、newWindowCandidates、ownerWindowId；UWP 恢复未做） |
-| procedure 增强 | 已有录制，增强成本低 | 支持 `check/extract/allowEmpty/outward`；失败可回退上一版；空结果算失败 | ⚠️ 部分：版本快照与第 0 步解析失败回退已完成；`check/extract/allowEmpty/outward` 待做 |
+| 窗口生命周期 | 最小化/弹窗/无标题/替换窗口是 Windows 常见坑 | 启动后稳定确认；最小化自动恢复；点击后返回同进程新窗口候选 | ✅ 部分 2026-12-09（newWindowCandidates、ownerWindowId；稳定性改为 `stabilityMs` 默认 0；UWP 恢复未做） |
+| procedure 增强 | 已有录制，增强成本低 | 支持 `check/extract/allowEmpty/outward`；失败可回退上一版；空结果算失败 | ❌ 未做（自动回退已回滚；`check/extract/allowEmpty/outward` 均未做） |
 | doctor 调用画像 | 排查和熔断的基础 | 输出 calls/failures/timeouts/avg/max；可选失败熔断；截图目录占用 | ⚠️ 部分：tools/totals 已完成；熔断、截图清理待做 |
 | act 长操作化 | 复杂任务需要 status/stop | act/procedure 超过阈值返回 `operationId`，`status/stop` 支持 | ❌ 未做 |
 
@@ -322,7 +321,7 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 | 2026-12-04 | `dsh-world` | `0.8.8`：桌面模式收敛、急停、浏览器重连、procedure 不盲回退 |
 | 2026-12-05 | 官方 DSH | `0.2.3-alpha.4` |
 | 2026-12-09 | DesktopTwin | P0 完成：act 证据/`unknown`、同名 `index`、observe query/折叠、截图 `frameId` 与帧校验 |
-| 2026-12-09 | DesktopTwin | P1 部分：窗口稳定确认/`newWindowCandidates`、procedure 版本回退、doctor 调用画像 |
+| 2026-12-09 | DesktopTwin | P1 部分：`newWindowCandidates`、`ownerWindowId`、doctor 调用画像；launch 稳定性改为 `stabilityMs` 默认 0 |
 
 ### 7.2 链接
 

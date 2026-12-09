@@ -222,6 +222,23 @@ namespace DesktopTwinSessionAgent
             return windowId;
         }
 
+        private static string GetMinimizedWarning(IntPtr window)
+        {
+            try
+            {
+                if (window != IntPtr.Zero && DesktopNative.IsIconic(window))
+                {
+                    return "目标窗口已最小化，后台点击/输入可能不生效；"
+                           + "可先 desktop_focus_window 或改用 foreground。";
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return null;
+        }
+
         public static object Find(Dictionary<string, object> args)
         {
             var window = ResolveWindow(args);
@@ -630,13 +647,24 @@ namespace DesktopTwinSessionAgent
                 throw MapException(exception, "UIA 操作失败。");
             }
 
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 { "elementId", GetCachedId(element) },
                 { "action", action },
                 { "delivery", background ? "background" : "foreground" },
                 { "ok", true }
             };
+            if (background)
+            {
+                var warning = GetMinimizedWarning(
+                    new IntPtr(GetTopLevelWindowHandle(element)));
+                if (warning != null)
+                {
+                    result["warning"] = warning;
+                }
+            }
+
+            return result;
         }
 
         public static object SetValue(Dictionary<string, object> args)
@@ -1188,6 +1216,8 @@ namespace DesktopTwinSessionAgent
         {
             var element = ResolveElement(args);
             var text = GetString(args, "text", true);
+            var warning = GetMinimizedWarning(
+                new IntPtr(GetTopLevelWindowHandle(element)));
             try
             {
                 ValuePattern value;
@@ -1199,13 +1229,19 @@ namespace DesktopTwinSessionAgent
                     }
 
                     value.SetValue(text);
-                    return new Dictionary<string, object>
+                    var valueResult = new Dictionary<string, object>
                     {
                         { "elementId", GetCachedId(element) },
                         { "delivery", "background" },
                         { "method", "valuePattern" },
                         { "ok", true }
                     };
+                    if (warning != null)
+                    {
+                        valueResult["warning"] = warning;
+                    }
+
+                    return valueResult;
                 }
             }
             catch (AgentOperationException)
@@ -1257,7 +1293,7 @@ namespace DesktopTwinSessionAgent
                 }
             }
 
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 { "elementId", GetCachedId(element) },
                 { "delivery", "background" },
@@ -1265,6 +1301,12 @@ namespace DesktopTwinSessionAgent
                 { "length", text.Length },
                 { "ok", true }
             };
+            if (warning != null)
+            {
+                result["warning"] = warning;
+            }
+
+            return result;
         }
 
         private static bool IsSameOrDescendant(

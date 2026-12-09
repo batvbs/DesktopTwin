@@ -47,9 +47,16 @@ internal sealed partial class McpProtocolHandler
             timeoutMs = 10000;
         }
 
+        var stabilityMs = (int)(ReadInteger(launchArguments["stabilityMs"]) ?? 0);
+        if (stabilityMs is < 0 or > 5000)
+        {
+            stabilityMs = 0;
+        }
+
         var wait = await WaitForLaunchedWindowAsync(
                 windowCondition,
                 timeoutMs,
+                stabilityMs,
                 cancellationToken)
             .ConfigureAwait(false);
         var payload = TryReadToolPayload(response);
@@ -99,6 +106,7 @@ internal sealed partial class McpProtocolHandler
         WaitForLaunchedWindowAsync(
             JsonObject condition,
             int timeoutMs,
+            int stabilityMs,
             CancellationToken cancellationToken)
     {
         var pipeName = _pipeNameProvider();
@@ -114,7 +122,6 @@ internal sealed partial class McpProtocolHandler
         JsonObject? candidate = null;
         string? candidateKey = null;
         long candidateSince = 0;
-        var stableSamples = 0;
 
         while (true)
         {
@@ -149,30 +156,29 @@ internal sealed partial class McpProtocolHandler
             var elapsed = stopwatch.ElapsedMilliseconds;
             if (match is not null)
             {
-                var key = WindowIdentityKey(match);
-                if (string.Equals(candidateKey, key, StringComparison.Ordinal))
+                if (stabilityMs <= 0)
                 {
-                    stableSamples++;
+                    // 默认不做稳定性等待：匹配到即返回，和旧行为一致。
+                    return (match, elapsed, null, true);
                 }
-                else
+
+                var key = WindowIdentityKey(match);
+                if (!string.Equals(candidateKey, key, StringComparison.Ordinal))
                 {
                     candidate = match;
                     candidateKey = key;
                     candidateSince = elapsed;
-                    stableSamples = 0;
                 }
 
-                // 连续两次采样一致，或同一窗口已持续 400ms，视为稳定。
-                if (stableSamples >= 2 || elapsed - candidateSince >= 400)
+                if (elapsed - candidateSince >= stabilityMs)
                 {
-                    return (candidate, elapsed, null, true);
+                    return (candidate ?? match, elapsed, null, true);
                 }
             }
             else
             {
                 candidate = null;
                 candidateKey = null;
-                stableSamples = 0;
             }
 
             if (elapsed >= timeoutMs)
