@@ -82,6 +82,19 @@
                     <b:Interaction.Behaviors>
                         <behaviors:ResponsiveTitleBarBehavior />
                     </b:Interaction.Behaviors>
+                    <Border behaviors:ResponsiveTitleBarBehavior.CollapseOrder="1">
+                        <ui:Button x:Name="WorkspaceResourceButton"
+                                   Height="28"
+                                   Padding="6,0"
+                                   Background="Transparent"
+                                   Appearance="Transparent"
+                                   Click="OnWorkspaceResourcesClicked"
+                                   ToolTip="{loc:Loc Workspace.Resources}"
+                                   Visibility="Collapsed">
+                            <TextBlock x:Name="WorkspaceResourceText" FontSize="11" MaxWidth="435"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </ui:Button>
+                    </Border>
 
                     <ui:Button x:Name="StartHideButton"
                                Width="80"
@@ -206,7 +219,8 @@
                         </ui:DropDownButton.Flyout>
                     </ui:DropDownButton>
 
-                    <ui:DropDownButton Width="108"
+                    <ui:DropDownButton x:Name="ControlCenterButton"
+                                       Width="108"
                                        Height="32"
                                        Background="Transparent"
                                        BorderBrush="Transparent"
@@ -216,6 +230,10 @@
                         <ui:DropDownButton.Flyout>
                             <ContextMenu x:Name="ControlCenterMenu"
                                          Opened="OnControlCenterMenuOpened">
+                                <ui:MenuItem Header="{loc:Loc Workspace.Settings}" Click="OnWorkspaceSettingsClicked"
+                                             Icon="{ui:SymbolIcon Settings24}" />
+                                <ui:MenuItem Header="{loc:Loc Workspace.Resources}" Click="OnWorkspaceResourcesClicked" />
+                                <Separator />
                                 <ui:MenuItem x:Name="SelectTargetMenuItem"
                                              Command="{Binding SelectTargetProgramCommand}"
                                              Header="{loc:Loc Menu.SelectTarget}"
@@ -273,12 +291,14 @@
                                 <ui:MenuItem Header="{loc:Loc Menu.Window}">
                                     <ui:MenuItem Command="{Binding UseAdaptiveCommand}"
                                                  Header="{loc:Loc Menu.Adaptive}"
+                                                 IsEnabled="{Binding IsAutomaticResolution}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding IsAdaptive, Mode=OneWay}" />
                                     <ui:MenuItem Command="{Binding ToggleKeepAspectRatioCommand}"
                                                  Header="{loc:Loc Menu.KeepAspectRatio}"
+                                                 IsEnabled="{Binding IsAutomaticResolution}"
                                                  IsCheckable="True"
-                                                 IsChecked="{Binding KeepAspectRatio, Mode=OneWay}" />
+                                                 IsChecked="{Binding IsKeepAspectRatioSelected, Mode=OneWay}" />
                                     <Separator />
                                     <ui:MenuItem Command="{Binding ToggleLocalGraphicsAccelerationCommand}"
                                                  Header="{loc:Loc Menu.LocalGraphicsAcceleration}"
@@ -639,88 +659,80 @@
 
             <!-- ===== 全屏顶栏 =====
                  必须用 Popup 承载：分身画面是 WindowsFormsHost 里的独立 HWND，
-                 WPF 元素没法画在它上面（airspace 问题）。Popup 是独立窗口，才能真的浮在画面之上。
-
-                 水平居中交给布局：Popup 宽度跟 RootGrid 一致，Border 在弹出窗里
-                 HorizontalAlignment=Center。改分辨率/DPI/窗口尺寸后 WPF 会自动重新居中，
-                 不像用窗口 ActualWidth 手算偏移那样，可能停在按旧宽度算出的位置。 -->
+                 WPF 元素没法画在它上面（airspace 问题）。Popup 是独立窗口，才能真的浮在画面之上。 -->
             <Popup x:Name="FullscreenBarPopup"
-                   Width="{Binding ActualWidth, ElementName=RootGrid}"
                    AllowsTransparency="True"
                    Placement="Relative"
                    PlacementTarget="{Binding ElementName=RootGrid}"
                    PopupAnimation="Fade"
                    StaysOpen="True">
-                <Grid Background="Transparent">
-                    <Border Padding="10,6"
-                            Background="#E61F1F1F"
-                            BorderBrush="#40FFFFFF"
-                            BorderThickness="1"
-                            CornerRadius="8"
-                            HorizontalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <!-- 与非全屏标题栏那个按钮同一个命令：向分身发送 Win+Tab，来回切窗口。
-                                 全屏下标题栏不可见，这里给一个同样的入口，免得为了切窗口先退出全屏。 -->
-                            <ui:Button Width="36"
-                                       Height="30"
-                                       Margin="0,0,6,0"
-                                       Click="OnFullscreenSwitchWindowClicked"
-                                       IsEnabled="{Binding IsSessionInteractionEnabled}"
-                                       ToolTip="{loc:Loc Main.SwitchWindow.ToolTip}">
-                                <ui:Button.Icon>
-                                    <ui:SymbolIcon FontSize="14" Symbol="ArrowSwap24" />
-                                </ui:Button.Icon>
-                            </ui:Button>
-                            <!-- 标题位置换成观看/控制切换按钮：与标题栏那个同一个命令、同一份文案。 -->
-                            <ui:Button MinWidth="88"
-                                       Height="30"
-                                       Margin="6,0,14,0"
-                                       Command="{Binding ToggleWatchModeCommand}"
-                                       Content="{Binding WatchModeButtonText}"
-                                       IsEnabled="{Binding IsSessionInteractionEnabled}"
-                                       ToolTip="{Binding WatchModeButtonToolTip}" />
-                            <ui:Button Width="36"
-                                       Height="30"
-                                       Click="OnFullscreenMinimizeClicked"
-                                       Content="—"
-                                       ToolTip="{loc:Loc Fullscreen.Minimize}" />
-                            <ui:Button Width="52"
-                                       Height="30"
-                                       Margin="6,0,0,0"
-                                       Click="OnFullscreenRestoreClicked"
-                                       Content="{loc:Loc Fullscreen.Restore}"
-                                       ToolTip="{loc:Loc Fullscreen.Restore.ToolTip}" />
-                            <ui:Button Width="36"
-                                       Height="30"
-                                       Margin="6,0,0,0"
-                                       Click="OnFullscreenCloseClicked"
-                                       Content="✕"
-                                       ToolTip="{loc:Loc Common.Close}" />
-                            <Border Width="1"
-                                    Margin="10,4"
-                                    Background="#33FFFFFF" />
-                            <ui:Button x:Name="FullscreenPinOnButton"
-                                       Width="36"
-                                       Height="30"
-                                       Click="OnFullscreenTogglePinClicked"
-                                       ToolTip="{loc:Loc Fullscreen.Pin}">
-                                <ui:Button.Icon>
-                                    <ui:SymbolIcon FontSize="14" Symbol="Pin24" />
-                                </ui:Button.Icon>
-                            </ui:Button>
-                            <ui:Button x:Name="FullscreenPinOffButton"
-                                       Width="36"
-                                       Height="30"
-                                       Click="OnFullscreenTogglePinClicked"
-                                       ToolTip="{loc:Loc Fullscreen.Unpin}"
-                                       Visibility="Collapsed">
-                                <ui:Button.Icon>
-                                    <ui:SymbolIcon FontSize="14" Symbol="PinOff24" />
-                                </ui:Button.Icon>
-                            </ui:Button>
-                        </StackPanel>
-                    </Border>
-                </Grid>
+                <Border Padding="10,6"
+                        Background="#E61F1F1F"
+                        BorderBrush="#40FFFFFF"
+                        BorderThickness="1"
+                        CornerRadius="8">
+                    <StackPanel Orientation="Horizontal">
+                        <!-- 与非全屏标题栏那个按钮同一个命令：向分身发送 Win+Tab，来回切窗口。
+                             全屏下标题栏不可见，这里给一个同样的入口，免得为了切窗口先退出全屏。 -->
+                        <ui:Button Width="36"
+                                   Height="30"
+                                   Margin="0,0,6,0"
+                                   Click="OnFullscreenSwitchWindowClicked"
+                                   IsEnabled="{Binding IsSessionInteractionEnabled}"
+                                   ToolTip="{loc:Loc Main.SwitchWindow.ToolTip}">
+                            <ui:Button.Icon>
+                                <ui:SymbolIcon FontSize="14" Symbol="ArrowSwap24" />
+                            </ui:Button.Icon>
+                        </ui:Button>
+                        <!-- 标题位置换成观看/控制切换按钮：与标题栏那个同一个命令、同一份文案。 -->
+                        <ui:Button MinWidth="88"
+                                   Height="30"
+                                   Margin="6,0,14,0"
+                                   Command="{Binding ToggleWatchModeCommand}"
+                                   Content="{Binding WatchModeButtonText}"
+                                   IsEnabled="{Binding IsSessionInteractionEnabled}"
+                                   ToolTip="{Binding WatchModeButtonToolTip}" />
+                        <ui:Button Width="36"
+                                   Height="30"
+                                   Click="OnFullscreenMinimizeClicked"
+                                   Content="—"
+                                   ToolTip="{loc:Loc Fullscreen.Minimize}" />
+                        <ui:Button Width="52"
+                                   Height="30"
+                                   Margin="6,0,0,0"
+                                   Click="OnFullscreenRestoreClicked"
+                                   Content="{loc:Loc Fullscreen.Restore}"
+                                   ToolTip="{loc:Loc Fullscreen.Restore.ToolTip}" />
+                        <ui:Button Width="36"
+                                   Height="30"
+                                   Margin="6,0,0,0"
+                                   Click="OnFullscreenCloseClicked"
+                                   Content="✕"
+                                   ToolTip="{loc:Loc Common.Close}" />
+                        <Border Width="1"
+                                Margin="10,4"
+                                Background="#33FFFFFF" />
+                        <ui:Button x:Name="FullscreenPinOnButton"
+                                   Width="36"
+                                   Height="30"
+                                   Click="OnFullscreenTogglePinClicked"
+                                   ToolTip="{loc:Loc Fullscreen.Pin}">
+                            <ui:Button.Icon>
+                                <ui:SymbolIcon FontSize="14" Symbol="Pin24" />
+                            </ui:Button.Icon>
+                        </ui:Button>
+                        <ui:Button x:Name="FullscreenPinOffButton"
+                                   Width="36"
+                                   Height="30"
+                                   Click="OnFullscreenTogglePinClicked"
+                                   ToolTip="{loc:Loc Fullscreen.Unpin}"
+                                   Visibility="Collapsed">
+                            <ui:Button.Icon>
+                                <ui:SymbolIcon FontSize="14" Symbol="PinOff24" />
+                            </ui:Button.Icon>
+                        </ui:Button>
+                    </StackPanel>
+                </Border>
             </Popup>
         </Grid>
     </Grid>

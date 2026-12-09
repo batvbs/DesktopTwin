@@ -11,7 +11,7 @@ public sealed class AppSettings
     /// <summary>
     /// 当前设置文件的结构版本。新增需要迁移的默认值变更时递增。
     /// </summary>
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     /// <summary>
     /// 设置文件写入时的结构版本。旧文件里没有这一项，反序列化后为 0。
@@ -32,6 +32,8 @@ public sealed class AppSettings
     /// 窗口外观相关设置。
     /// </summary>
     public WindowSettings Window { get; set; } = new();
+
+    public WorkspaceSettings Workspace { get; set; } = new();
 
     /// <summary>
     /// 与外部工具联动、以及自动登录相关的可选设置。
@@ -176,14 +178,9 @@ public sealed class SessionSettings
     public bool Topmost { get; set; }
 
     /// <summary>
-    /// 是否允许开机自启动项在分身会话里运行。
-    ///
-    /// 默认开启：分身在同一个账户下登录，Windows 会把用户和公共启动项在子会话里再跑一遍；
-    /// 单实例程序还会通过协议 / IPC 把窗口拉回主桌面，用户看到的就是「主桌面又冒出来一堆」。
-    /// 需要隔离时把这一项关掉：连接前临时禁用、断开时按原样恢复（见 <c>StartupSnoozeService</c>）。
-    /// 启动项隔离默认关闭（即本项保持 true），避免升级后行为悄然变化。
+    /// 是否允许 Explorer 在新建分身登录时处理自启动项。默认跳过。
     /// </summary>
-    public bool StartupAppsEnabled { get; set; } = true;
+    public bool StartupAppsEnabled { get; set; }
 }
 
 /// <summary>
@@ -199,6 +196,8 @@ public sealed class LaunchTarget
 
     /// <summary>命令行参数。</summary>
     public string Arguments { get; set; } = string.Empty;
+
+    public string WorkingDirectory { get; set; } = string.Empty;
 
     /// <summary>是否以管理员权限启动。</summary>
     public bool RunAsAdministrator { get; set; }
@@ -376,6 +375,9 @@ public sealed class WindowPosition
     /// 垂直坐标。
     /// </summary>
     public int Top { get; set; }
+    public double? Width { get; set; }
+    public double? Height { get; set; }
+    public string? Monitor { get; set; }
 
     /// <summary>
     /// 判断两个位置是否相同。

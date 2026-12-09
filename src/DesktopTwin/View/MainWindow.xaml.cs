@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -57,7 +57,7 @@ public partial class MainWindow : FluentWindow
 
     private readonly ChildSessionService _childSessionService;
     private readonly SettingsService _settings;
-    private bool _closeRequestInProgress;
+    private bool _exitInProgress;
 
     private volatile bool _isFullscreen;
     private bool _suppressStateChange;
@@ -212,6 +212,7 @@ public partial class MainWindow : FluentWindow
         _barPinned = settings.Current.Window.FullscreenBarPinned;
         DataContext = viewModel;
         InitializeComponent();
+        InitializeWorkspaceView();
         _windowTopmost = viewModel.IsTopmost;
         RdpFormsHost.Child = RdpHost;
         UpdateViewportContentLimit();
@@ -279,6 +280,16 @@ public partial class MainWindow : FluentWindow
 
     internal void RequestAutomaticDesktopSize() => QueueDisplayResize();
 
+    internal DrawingSize? OuterWindowPixelSize =>
+        WindowNativeMethods.TryGetWindowRect(new WindowInteropHelper(this).Handle, out var rect)
+            ? new DrawingSize(rect.Right - rect.Left, rect.Bottom - rect.Top)
+            : null;
+
+    internal DrawingSize? DisplayedClientPixelSize =>
+        IsVisible && WindowState != WindowState.Minimized && RdpViewport.IsVisible && RdpHost.LoginComplete
+            ? RdpHost.ClientSize
+            : null;
+
     /// <summary>
     /// 当前窗口所在显示器（主桌面）的物理分辨率。
     /// 取不到时返回 null，由服务退回上次分辨率或 1920×1080。
@@ -317,7 +328,7 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        if (_isFullscreen || _settings.Current.Session.SmartSizing)
+        if (_isFullscreen || _childSessionService.SmartSizingEnabled)
         {
             RdpViewport.MaxContentWidth = double.PositiveInfinity;
             RdpViewport.MaxContentHeight = double.PositiveInfinity;
@@ -421,13 +432,21 @@ public partial class MainWindow : FluentWindow
 
     private void QueueDisplayResize()
     {
-        var settings = GetWindowDisplaySettings();
-        if (_settings.Current.Session.AutomaticDesktopSize)
-        {
-            RdpHost.UpdatePendingReconnectDesktopSize(settings.DesktopSize);
-        }
-        RdpHost.DesktopScaleFactor = settings.ScaleFactor;
         _displayResizeTimer.Stop();
+        if (!_settings.Current.Session.AutomaticDesktopSize)
+        {
+            _displayConfirmationTimer.Stop();
+            _pendingDisplaySettings = null;
+            _supersededDisplaySettings = null;
+            _displayRetryCount = 0;
+            _displayStateReadFailureCount = 0;
+            _displayRequestRejected = false;
+            return;
+        }
+
+        var settings = GetWindowDisplaySettings();
+        RdpHost.UpdatePendingReconnectDesktopSize(settings.DesktopSize);
+        RdpHost.DesktopScaleFactor = settings.ScaleFactor;
         // 新目标已经明确不同，旧目标的兜底确认立即作废；
         // 目标未变时保留原确认窗口。
         if (_pendingDisplaySettings is { } pending && pending != settings)
@@ -439,12 +458,8 @@ public partial class MainWindow : FluentWindow
             _displayStateReadFailureCount = 0;
             _displayRequestRejected = false;
         }
-        if (_settings.Current.Session.AutomaticDesktopSize)
-        {
-            TrackAutomaticResolutionTarget(settings.DesktopSize);
-        }
-        if (_settings.Current.Session.AutomaticDesktopSize
-            && !_automaticResolutionGaveUp
+        TrackAutomaticResolutionTarget(settings.DesktopSize);
+        if (!_automaticResolutionGaveUp
             && IsVisible
             && WindowState != WindowState.Minimized)
         {
@@ -821,36 +836,6 @@ public partial class MainWindow : FluentWindow
     {
         base.OnDpiChanged(oldDpi, newDpi);
         UpdateViewportContentLimit();
-
-        if (_isFullscreen)
-        {
-            // 可见的 Popup 会忽略 WM_DPICHANGED（WPF Popup.OnDpiChanged 直接 Handled），
-            // HWND 会一直用旧 DPI；全屏窗口的 min/max 也还锁在旧 DPI 的 DIP 尺寸上。
-            // 先收起顶栏，等主窗口按新 DPI 完成布局后重新贴合显示器并以新 DPI 重建。
-            var barWasOpen = false;
-            if (FullscreenBarPopup is { IsOpen: true } bar)
-            {
-                bar.IsOpen = false;
-                barWasOpen = true;
-            }
-
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (!_isFullscreen)
-                {
-                    return;
-                }
-
-                ApplyFullscreenBounds();
-                UpdateLayout();
-                if (barWasOpen && IsVisible && WindowState != WindowState.Minimized
-                    && (_barPinned || IsActive))
-                {
-                    ShowFullscreenBar(keepOpen: _barPinned);
-                }
-            }), DispatcherPriority.Background);
-        }
-
         // DPI 变化会改变同一 DIP 尺寸对应的物理像素；等布局完成后按新
         // DPI 重新计算自动分辨率目标。
         if (_settings.Current.Session.AutomaticDesktopSize)
@@ -871,16 +856,10 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        // 关闭动作要等用户确认，而 Closing 是同步事件，因此先取消关闭再异步询问。
+        // 取消关闭后再隐藏，保留承载 RDP 的原窗口与系统托盘。
         e.Cancel = true;
         base.OnClosing(e);
-
-        if (_closeRequestInProgress)
-        {
-            return;
-        }
-
-        _ = ConfirmAndLogoffAsync();
+        _ = Dispatcher.BeginInvoke(new Action(_childSessionService.HideWindow));
     }
 
     /// <inheritdoc />
@@ -1003,6 +982,8 @@ public partial class MainWindow : FluentWindow
         {
             _wasMinimized = false;
             ReopenPopupsAfterRestore();
+            if (RdpHost.LoginComplete)
+                RdpHost.RefreshVisiblePicture();
             // 最小化期间跳过的自动分辨率请求在这里补发。
             QueueDisplayResize();
         }
@@ -1120,6 +1101,8 @@ public partial class MainWindow : FluentWindow
             }
 
             ReopenPopupsAfterRestore();
+            if (RdpHost.LoginComplete)
+                RdpHost.RefreshVisiblePicture();
             // 隐藏期间跳过的自动分辨率请求在这里补发。
             QueueDisplayResize();
             return;
@@ -1380,8 +1363,7 @@ public partial class MainWindow : FluentWindow
             RdpViewport.ForceNoAspectRatio = false;
             var effectiveKeepAspectRatio = DataContext is MainWindowViewModel viewModel
                 ? viewModel.EffectiveKeepAspectRatio
-                : _settings.Current.Session.KeepAspectRatio
-                  && !_settings.Current.Session.AutomaticDesktopSize;
+                : !_settings.Current.Session.AutomaticDesktopSize;
             RdpViewport.SetCurrentValue(
                 DesktopViewport.KeepAspectRatioProperty,
                 effectiveKeepAspectRatio);
@@ -1562,6 +1544,15 @@ public partial class MainWindow : FluentWindow
                 : new DrawingSize(session.DesktopWidth, session.DesktopHeight));
         var desktopWidth = desktopSize.Width;
         var desktopHeight = desktopSize.Height;
+        if (!session.AutomaticDesktopSize)
+        {
+            var fixedDpi = VisualTreeHelper.GetDpi(this);
+            _childSessionService.SetSmartSizing(true, persist: false);
+            ApplyLetterbox(monitorWidth / fixedDpi.DpiScaleX, monitorHeight / fixedDpi.DpiScaleY,
+                (double)desktopWidth / desktopHeight);
+            return;
+        }
+
         var client = RdpHost.ClientSize;
         // 刚进全屏时控件还没重新布局，ClientSize 仍是窗口模式的大小；
         // 这时先用显示器尺寸判断，布局完成后再用真实客户区复核。
@@ -1986,10 +1977,24 @@ public partial class MainWindow : FluentWindow
 
         FullscreenBarPopup.IsOpen = true;
 
-        // 水平居中由 XAML 负责：Popup 宽度绑定 RootGrid.ActualWidth，Border 在弹出窗里居中。
-        // 不再用窗口 ActualWidth 手算 HorizontalOffset——改分辨率/DPI 后那个值可能还是旧的，
-        // 工具栏会停在按旧宽度算出的位置（甚至 0）。这里只固定距顶端的位置。
-        FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
+        // Popup 是独立窗口，位置要自己算：水平居中，距顶部 10。
+        // 首次打开时 ActualWidth 可能还是 0，退回 DesiredSize；
+        // 两个都拿不到就按固定宽度估——以前这里一旦取不到宽度就完全不定位，
+        // 结果工具栏停在最小化时的陈旧坐标上，看着像「没显示」。
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (FullscreenBarPopup.Child is FrameworkElement bar)
+            {
+                var barWidth = bar.ActualWidth > 0 ? bar.ActualWidth : bar.DesiredSize.Width;
+                if (barWidth <= 0)
+                {
+                    barWidth = 300;
+                }
+
+                FullscreenBarPopup.HorizontalOffset = Math.Max(0, (ActualWidth - barWidth) / 2);
+                FullscreenBarPopup.VerticalOffset = FullscreenBarTopOffset;
+            }
+        }), DispatcherPriority.Loaded);
 
         _barAutoHideTimer ??= new DispatcherTimer(DispatcherPriority.Background);
         _barAutoHideTimer.Stop();
@@ -2414,41 +2419,6 @@ public partial class MainWindow : FluentWindow
         viewModel.NotifyFullscreenResolution(monitor.Right - monitor.Left, monitor.Bottom - monitor.Top);
     }
 
-    private async Task ConfirmAndLogoffAsync()    {
-        _closeRequestInProgress = true;
-        try
-        {
-            if (!_childSessionService.HasActiveChildSession())
-            {
-                ExitApplication();
-                return;
-            }
-
-            var confirmed = await Dialogs.ConfirmAsync(
-                Locale.Get("Main.ConfirmClose.Message"),
-                Locale.Get("Main.ConfirmClose.Title"));
-            if (!confirmed)
-            {
-                return;
-            }
-
-            if (DataContext is MainWindowViewModel viewModel)
-            {
-                await viewModel.LogoffAndHideAsync();
-            }
-            else
-            {
-                await _childSessionService.LogoffAndHideAsync();
-            }
-
-            ExitApplication();
-        }
-        finally
-        {
-            _closeRequestInProgress = false;
-        }
-    }
-
     /// <summary>
     /// 立即退出，不弹确认框。供托盘「退出」使用。
     ///
@@ -2457,6 +2427,12 @@ public partial class MainWindow : FluentWindow
     /// </summary>
     internal async Task ExitImmediatelyAsync()
     {
+        if (_exitInProgress)
+        {
+            return;
+        }
+
+        _exitInProgress = true;
         AllowClose = true;
 
         try
@@ -2479,26 +2455,12 @@ public partial class MainWindow : FluentWindow
         Close();
     }
 
-    /// <summary>
-    /// 结束进程。
-    ///
-    /// 这里必须是「退出」而不是「隐藏」：单实例互斥体还握在手上，
-    /// 只隐藏窗口的话用户再次双击只会看到「已经在运行了」，
-    /// 而任务栏里又没有这个窗口——只能靠托盘图标或再启动一次唤回。
-    /// 点 X 的语义就是退出，不该把进程留在后台。
-    /// </summary>
-    private void ExitApplication()
+    internal void OpenControlCenter()
     {
-        // 放行 OnClosing 里的拦截，否则 Shutdown 关闭窗口时又会被当成用户点 X，再次弹确认框。
-        AllowClose = true;
-
-        if (Application.Current is { } application)
-        {
-            application.Shutdown();
-            return;
-        }
-
-        Close();
+        ControlCenterMenu.DataContext = DataContext;
+        ControlCenterMenu.PlacementTarget = ControlCenterButton.IsVisible ? ControlCenterButton : this;
+        ControlCenterMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        ControlCenterMenu.IsOpen = true;
     }
 
     /// <summary>

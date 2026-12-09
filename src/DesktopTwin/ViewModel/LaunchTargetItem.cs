@@ -21,12 +21,14 @@ public sealed partial class LaunchTargetItem : ObservableObject
         _changed = changed;
         _editPath = model.Path;
         _editArguments = model.Arguments;
+        _editWorkingDirectory = model.WorkingDirectory;
     }
 
     /// <summary>底层设置对象。</summary>
     public LaunchTarget Model => _model;
 
     public string Path => _model.Path;
+    public string WorkingDirectory => _model.WorkingDirectory;
 
     /// <summary>只显示文件名；完整路径在编辑态里显示。</summary>
     public string FileName => System.IO.Path.GetFileName(_model.Path);
@@ -100,11 +102,15 @@ public sealed partial class LaunchTargetItem : ObservableObject
     [ObservableProperty]
     private string _editArguments;
 
+    [ObservableProperty]
+    private string _editWorkingDirectory;
+
     /// <summary>进入原位编辑：显示完整路径和参数。</summary>
     public void BeginEdit()
     {
         EditPath = _model.Path;
         EditArguments = _model.Arguments;
+        EditWorkingDirectory = _model.WorkingDirectory;
         IsEditing = true;
     }
 
@@ -141,11 +147,24 @@ public sealed partial class LaunchTargetItem : ObservableObject
     /// </summary>
     public bool TryCommitEdit(string fullPath, out string error)
     {
+        var directory = EditWorkingDirectory?.Trim() ?? string.Empty;
+        if (directory.Length != 0)
+        {
+            try { directory = ChildSessionProcessLauncher.ValidateWorkingDirectory(directory); }
+            catch (ArgumentException exception)
+            {
+                error = exception.Message;
+                return false;
+            }
+        }
+
         var changed = !string.Equals(_model.Path, fullPath, StringComparison.OrdinalIgnoreCase)
-                      || !string.Equals(_model.Arguments, EditArguments, StringComparison.Ordinal);
+                      || !string.Equals(_model.Arguments, EditArguments, StringComparison.Ordinal)
+                      || !string.Equals(_model.WorkingDirectory, directory, StringComparison.OrdinalIgnoreCase);
 
         _model.Path = fullPath;
         _model.Arguments = EditArguments;
+        _model.WorkingDirectory = directory;
         if (changed)
         {
             // 路径/参数变了，原来的提权授权随之失效。

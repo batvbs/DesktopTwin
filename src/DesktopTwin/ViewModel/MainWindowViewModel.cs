@@ -30,7 +30,6 @@ public partial class MainWindowViewModel : ObservableObject
 {
     private const double DefaultWindowWidth = 1280d;
     private const double SmallWindowWidth = 500d;
-    private const long SessionAgentStartupReconcileIntervalMs = 10_000;
     private static readonly TimeSpan McpElevationConsentTimeout = TimeSpan.FromSeconds(60);
 
     private readonly ChildSessionService _childSessionService;
@@ -43,10 +42,7 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly McpEnablementCoordinator _mcpEnablementCoordinator;
     private readonly object _sessionAgentSyncGate = new();
     private long _lastAgentStartTicks;
-    private long _lastSessionAgentStartupReconcileTicks;
-    private volatile bool _sessionAgentStartupNeedsReconcile;
     private int _sessionAgentHealthProbeInProgress;
-    private int _sessionAgentStartupReconcileInProgress;
     private int _sessionAgentOnlineSnapshot;
     private int _sessionAgentOnlineSessionId = -1;
     private GlobalHotkeyService? _globalHotkey;
@@ -111,6 +107,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
+    [NotifyPropertyChangedFor(nameof(IsKeepAspectRatioSelected))]
     private bool _keepAspectRatio = true;
 
     [ObservableProperty]
@@ -501,10 +498,7 @@ public partial class MainWindowViewModel : ObservableObject
     {
         get
         {
-            var session = _settings.Current.Session;
-            var size = session.AutomaticDesktopSize
-                ? _childSessionService.RenderedDesktopSize
-                : new System.Drawing.Size(session.DesktopWidth, session.DesktopHeight);
+            var size = _childSessionService.RenderedDesktopSize;
             return size.Height > 0
                 ? (double)size.Width / size.Height
                 : 16d / 9d;
@@ -516,8 +510,10 @@ public partial class MainWindowViewModel : ObservableObject
     /// 自动跟随窗口时，视口必须能跟着窗口任意变大/变小，不能被旧桌面比例限制；
     /// 自动（全屏）和固定分辨率仍保留等比行为。
     /// </summary>
+    public bool IsKeepAspectRatioSelected => IsFixedResolution || KeepAspectRatio;
+
     public bool EffectiveKeepAspectRatio =>
-        KeepAspectRatio && IsAdaptive && !IsAutomaticWindowResolution;
+        IsFixedResolution || (KeepAspectRatio && IsAdaptive && !IsAutomaticWindowResolution);
 
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
@@ -657,17 +653,18 @@ public partial class MainWindowViewModel : ObservableObject
         if (ElevatedLaunchConsent.IsValid(
                 item.Model.ElevatedLaunchConsent,
                 item.Path,
-                item.Arguments))
+                item.Arguments, item.WorkingDirectory))
         {
             return true;
         }
 
         var confirmedPath = item.Path;
         var confirmedArguments = item.Arguments;
+        var confirmedDirectory = item.WorkingDirectory;
         var confirmed = await Dialogs.ConfirmAsync(
             Locale.Format(
                 "Startup.ElevatedConfirm.Message",
-                confirmedPath,
+                string.IsNullOrWhiteSpace(confirmedDirectory) ? confirmedPath : $"{confirmedPath}\n{Locale.Get("Workspace.WorkingDirectory")} {confirmedDirectory}",
                 string.IsNullOrWhiteSpace(confirmedArguments)
                     ? string.Empty
                     : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedArguments)),
@@ -681,14 +678,15 @@ public partial class MainWindowViewModel : ObservableObject
         // 确认框是非模态的：确认期间条目可能被修改。授权必须绑定用户
         // 实际确认的那份路径/参数，变化后要求重新确认。
         if (!string.Equals(item.Path, confirmedPath, StringComparison.Ordinal)
-            || !string.Equals(item.Arguments, confirmedArguments, StringComparison.Ordinal))
+            || !string.Equals(item.Arguments, confirmedArguments, StringComparison.Ordinal)
+            || !string.Equals(item.WorkingDirectory, confirmedDirectory, StringComparison.Ordinal))
         {
             return false;
         }
 
         item.Model.ElevatedLaunchConsent = ElevatedLaunchConsent.Issue(
             confirmedPath,
-            confirmedArguments);
+            confirmedArguments, confirmedDirectory);
         OnLaunchTargetsChanged();
         AppLog.Info($"已授权「自动以管理员权限启动」：{confirmedPath}");
         return true;
@@ -697,11 +695,6 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>启动管理窗口：确认「管理员 + 自动启动」授权。</summary>
     internal Task<bool> ConfirmTargetLaunchOptionsAsync(LaunchTargetItem item) =>
         EnsureElevatedLaunchConsentAsync(item);
-
-    /// <summary>启动管理窗口：只读预览将禁用的启动项。</summary>
-    internal Task<StartupIsolationPreview> LoadStartupIsolationPreviewAsync(
-        CancellationToken cancellationToken = default) =>
-        _childSessionService.PreviewStartupIsolationAsync(cancellationToken);
 
     /// <summary>启动管理窗口：删除一条目标程序。</summary>
     internal void RemoveLaunchTarget(LaunchTargetItem item)
@@ -774,7 +767,7 @@ public partial class MainWindowViewModel : ObservableObject
         {
             Path = path,
             RunAsAdministrator = runAsAdministrator,
-            LaunchOnConnect = true
+            LaunchOnConnect = false
         };
         var item = new LaunchTargetItem(target, OnLaunchTargetsChanged);
         LaunchTargets.Add(item);
@@ -1083,6 +1076,7 @@ public partial class MainWindowViewModel : ObservableObject
             {
                 Path = item.Path,
                 Arguments = item.Arguments,
+                WorkingDirectory = item.WorkingDirectory,
                 RunAsAdministrator = true,
                 LaunchOnConnect = item.LaunchOnConnect,
                 ElevatedLaunchConsent = item.Model.ElevatedLaunchConsent
@@ -1091,7 +1085,8 @@ public partial class MainWindowViewModel : ObservableObject
             var confirmed = await Dialogs.ConfirmAsync(
                 Locale.Format(
                     "Startup.ElevatedLaunch.Message",
-                    confirmedTarget.Path,
+                    string.IsNullOrWhiteSpace(confirmedTarget.WorkingDirectory) ? confirmedTarget.Path
+                        : $"{confirmedTarget.Path}\n{Locale.Get("Workspace.WorkingDirectory")} {confirmedTarget.WorkingDirectory}",
                     string.IsNullOrWhiteSpace(confirmedTarget.Arguments)
                         ? string.Empty
                         : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedTarget.Arguments)),
@@ -1727,7 +1722,7 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var window = new DiagnosticsWindow(showAll, startupFailure, credentialHint);
+        var window = new DiagnosticsWindow(showAll, startupFailure, credentialHint, GetDisplayDiagnosticsAsync);
         window.PasswordSetupRequested += OnPasswordSetupRequested;
         window.Closed += (_, _) => _diagnosticsWindow = null;
         _diagnosticsWindow = window;
@@ -2082,28 +2077,12 @@ public partial class MainWindowViewModel : ObservableObject
                 ? _settings.Current.Mcp.PipeName
                 : null;
 
-            // 子会话开着或关停日志尚未恢复时，HKCU Run 可能正被隔离。
-            // 这时只更新内存参数；若 Run 仍精确指向旧版 AppData 代理，可安全
-            // 原地改成新路径，但绝不新建 Run 值或重新启用被隔离的启动项。
-            var deferStartupMutation = _childSessionService.ShouldDeferSessionAgentStartupMutation();
-            if (deferStartupMutation)
-            {
-                // 子会话结束或隔离日志恢复后必须再同步一次。Uninstall(false)
-                // 会刻意保留登录任务和代理文件，否则隔离恢复会失去原启动项。
-                _sessionAgentStartupNeedsReconcile = true;
-            }
-
             if (string.IsNullOrWhiteSpace(hotkey) && string.IsNullOrWhiteSpace(controlPipe))
             {
-                if (!_sessionAgent.Uninstall(removeStartupEntry: !deferStartupMutation))
+                if (!_sessionAgent.Uninstall(removeStartupEntry: false))
                 {
-                    AppLog.Warn("分身端卸载未完成，登录任务或旧版自启项仍然存在。");
+                    AppLog.Warn("未能停止当前分身会话的代理。");
                     return false;
-                }
-
-                if (!deferStartupMutation)
-                {
-                    _sessionAgentStartupNeedsReconcile = false;
                 }
 
                 return true;
@@ -2113,15 +2092,10 @@ public partial class MainWindowViewModel : ObservableObject
                     hotkey,
                     controlPipe,
                     out var error,
-                    updateStartupEntry: !deferStartupMutation))
+                    updateStartupEntry: false))
             {
                 AppLog.Warn($"分身端安装失败：{error}");
                 return false;
-            }
-
-            if (!deferStartupMutation)
-            {
-                _sessionAgentStartupNeedsReconcile = false;
             }
 
             // 自启项只在下次登录时生效；当前分身已经在运行时立刻补拉一份。
@@ -2533,6 +2507,8 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsAutomaticFullscreenResolution));
         OnPropertyChanged(nameof(IsAutomaticWindowResolution));
         OnPropertyChanged(nameof(IsFixedResolution));
+        OnPropertyChanged(nameof(IsKeepAspectRatioSelected));
+        IsAdaptive = _childSessionService.SmartSizingEnabled;
         OnPropertyChanged(nameof(IsDefaultResolutionSelected));
         OnPropertyChanged(nameof(IsQuadHdResolutionSelected));
         OnPropertyChanged(nameof(IsHdPlusResolutionSelected));
@@ -2751,8 +2727,7 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void ToggleStartupApps()
     {
-        // 只改设置，真正的关停/恢复发生在下一次连接和断开时：
-        // 会话正开着的时候改这个开关，不能悄悄把用户已经在用的启动项砍掉。
+        // 下次新建分身时生效。
         StartupAppsEnabled = !StartupAppsEnabled;
     }
 
@@ -3093,7 +3068,6 @@ public partial class MainWindowViewModel : ObservableObject
         if (Application.Current.Dispatcher.CheckAccess())
         {
             UpdateConnectionStatus();
-            ReconcileDeferredSessionAgentStartup();
             EnsureSessionAgentRunning();
             return;
         }
@@ -3101,97 +3075,14 @@ public partial class MainWindowViewModel : ObservableObject
         _ = Application.Current.Dispatcher.BeginInvoke(() =>
         {
             UpdateConnectionStatus();
-            ReconcileDeferredSessionAgentStartup();
             EnsureSessionAgentRunning();
         });
     }
 
     /// <summary>
-    /// 子会话结束后补做隔离期间推迟的登录任务或 Run 自启项同步。
-    ///
-    /// 子会话存在或启动项隔离日志尚未恢复时，<see cref="SyncSessionAgent"/> 只更新
-    /// 当前代理，不会新建、改写或删除登录任务和 Run 值。状态轮询会持续触发本方法，
-    /// 但只有 WTS 明确确认没有子会话且日志已清空后才重试，并限制失败重试频率。
-    /// </summary>
-    private void ReconcileDeferredSessionAgentStartup()
-    {
-        if (_hotkeyWindow is null
-            || Interlocked.CompareExchange(
-                ref _sessionAgentStartupReconcileInProgress,
-                1,
-                0) != 0)
-        {
-            return;
-        }
-
-        var now = Environment.TickCount64;
-        if (!ShouldAttemptDeferredSessionAgentStartupReconcile(
-                _sessionAgentStartupNeedsReconcile,
-                deferStartupMutation: false,
-                now,
-                Interlocked.Read(ref _lastSessionAgentStartupReconcileTicks),
-                SessionAgentStartupReconcileIntervalMs))
-        {
-            Volatile.Write(ref _sessionAgentStartupReconcileInProgress, 0);
-            return;
-        }
-
-        Interlocked.Exchange(ref _lastSessionAgentStartupReconcileTicks, now);
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                // WTS 查询、文件替换、ACL 和登录任务注册都可能被安全软件扫描数秒。
-                // 状态轮询只负责排队；这些工作不能占着 UI 线程。
-                var deferStartupMutation =
-                    _childSessionService.ShouldDeferSessionAgentStartupMutation();
-                if (deferStartupMutation || !_sessionAgentStartupNeedsReconcile)
-                {
-                    return;
-                }
-
-                if (SyncSessionAgent(startInChildSession: false))
-                {
-                    AppLog.Info("分身会话已结束，已补做登录自启项同步。");
-                }
-                else
-                {
-                    AppLog.Warn("分身会话已结束，但补做登录自启项同步失败；稍后重试。");
-                }
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException
-                                                  and not StackOverflowException)
-            {
-                AppLog.Warn("后台补做登录自启项同步失败；稍后重试。", exception);
-            }
-            finally
-            {
-                Volatile.Write(ref _sessionAgentStartupReconcileInProgress, 0);
-            }
-        });
-    }
-
-    /// <summary>
-    /// 外部热键输入（主窗口和分身端代理）只有在功能开启时才允许发起切换。
-    /// 关闭动作与代理同步之间可能存在短暂竞态，迟到的消息必须直接丢弃。
+    /// 外部热键输入只在 UU 视角切换开启时生效。
     /// </summary>
     internal static bool ShouldAcceptUuSwitchInput(bool enabled) => enabled;
-
-    internal static bool ShouldAttemptDeferredSessionAgentStartupReconcile(
-        bool needsReconcile,
-        bool deferStartupMutation,
-        long nowTicks,
-        long lastAttemptTicks,
-        long retryIntervalMs)
-    {
-        if (!needsReconcile || deferStartupMutation)
-        {
-            return false;
-        }
-
-        return lastAttemptTicks == 0
-               || nowTicks - lastAttemptTicks >= retryIntervalMs;
-    }
 
     /// <summary>
     /// 分身连上时确保热键代理在跑。
@@ -3347,6 +3238,55 @@ public partial class MainWindowViewModel : ObservableObject
     /// 「密码可能不正确」这条结论只有用户把密码重设一次才算处理掉，
     /// 所以成功之后要一并作废推断，让面板上的那条跟着消失。
     /// </summary>
+    private async Task<string> GetDisplayDiagnosticsAsync(CancellationToken cancellationToken)
+    {
+        ChildSessionDisplay? display = null;
+        try
+        {
+            display = await ChildSessionDisplay.ReadAsync(cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            AppLog.Warn("读取分身显示诊断失败。", error);
+        }
+
+        var window = _childSessionService.DesktopWindow;
+        var unavailable = Locale.Get("Diag.Display.Unavailable");
+        string FormatSize(System.Drawing.Size? size) =>
+            size is { Width: > 0, Height: > 0 } pixels ? $"{pixels.Width} × {pixels.Height}" : unavailable;
+        string Line(string key, string value) => $"{Locale.Get(key)}：{value}";
+
+        return string.Join(Environment.NewLine,
+            Line("Diag.Display.Mode", IsFixedResolution ? Locale.Get("Diag.Display.Fixed") : CurrentResolutionText),
+            Line("Diag.Display.Target", FormatSize(_childSessionService.DesktopSize)),
+            Line("Diag.Display.Physical", FormatSize(display?.PhysicalSize)),
+            Line("Diag.Display.Logical", FormatSize(display?.LogicalSize)),
+            Line("Diag.Display.Window", FormatSize(window?.OuterWindowPixelSize)),
+            Line("Diag.Display.Viewport", FormatSize(window?.DisplayedClientPixelSize)),
+            Line("Diag.Display.Dpi", display is null ? unavailable : $"{display.Dpi / 96d:P0}"),
+            string.Empty,
+            await GetWorkspaceDiagnosticAsync(cancellationToken));
+    }
+
+    private async Task<string> GetWorkspaceDiagnosticAsync(CancellationToken cancellationToken)
+    {
+        var id = _childSessionService.ChildSessionId;
+        var sample = await _childSessionService.ResourceMonitor.ReadAsync(id);
+        cancellationToken.ThrowIfCancellationRequested();
+        var child = id == _childSessionService.ChildSessionId
+            ? MainWindow.FormatWorkspaceUsage(sample.Session) : Locale.Get("Workspace.ResourceUnavailable");
+        var history = string.Join(Environment.NewLine, _childSessionService.WorkspaceHistory);
+        return string.Join(Environment.NewLine,
+            _childSessionService.StatusText,
+            _childSessionService.DescribeWorkspaceTransport(),
+            $"{Locale.Get("Workspace.SessionResources")}  {child}",
+            $"{Locale.Get("Workspace.ClientResources")}  {MainWindow.FormatWorkspaceUsage(sample.Client)}",
+            Locale.Get("Workspace.ResourceScope"),
+            sample.Partial ? Locale.Get("Workspace.ResourcePartial") : string.Empty,
+            Locale.Get("Workspace.RecoveryHistory"),
+            history);
+    }
+
     private async void OnPasswordSetupRequested(object? sender, EventArgs e)
     {
         if (!await TrySaveAndVerifyPasswordAsync())

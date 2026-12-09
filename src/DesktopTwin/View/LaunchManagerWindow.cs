@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using DesktopTwin.Localization;
-using DesktopTwin.Services;
 using DesktopTwin.ViewModel;
 using Wpf.Ui.Controls;
 
@@ -18,7 +16,7 @@ using TextBlock = System.Windows.Controls.TextBlock;
 namespace DesktopTwin.View;
 
 /// <summary>
-/// 启动管理：配置分身内启动的程序、阻止启动项，并预览会被禁用的项目。
+/// 启动管理：配置分身内启动的程序和 Explorer 自启动行为。
 ///
 /// 目标列表只显示文件名；双击文件名原地切换为编辑框，显示完整路径并允许
 /// 追加命令行参数。阻止开关对应 <c>Session.StartupAppsEnabled</c> 的取反。
@@ -29,8 +27,6 @@ internal sealed class LaunchManagerWindow : FluentWindow
     private readonly StackPanel _targetPanel = new();
     private readonly CheckBox _blockToggle;
     private readonly TextBlock _previewStatus = new();
-    private readonly StackPanel _previewPanel = new();
-    private CancellationTokenSource? _previewCancellation;
 
     private LaunchManagerWindow(MainWindowViewModel viewModel)
     {
@@ -55,7 +51,7 @@ internal sealed class LaunchManagerWindow : FluentWindow
         _blockToggle.Click += (_, _) =>
         {
             _viewModel.StartupAppsEnabled = _blockToggle.IsChecked != true;
-            _ = RefreshPreviewAsync();
+            UpdateStartupHint();
         };
 
         _previewStatus.TextWrapping = TextWrapping.Wrap;
@@ -108,14 +104,6 @@ internal sealed class LaunchManagerWindow : FluentWindow
             Margin = new Thickness(0, 8, 0, 0)
         };
 
-        var previewScroll = new ScrollViewer
-        {
-            Content = _previewPanel,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            MaxHeight = 220,
-            Margin = new Thickness(0, 6, 0, 0)
-        };
-
         var panel = new StackPanel { Margin = new Thickness(24, 18, 24, 20) };
         panel.Children.Add(introRow);
         panel.Children.Add(headerRow);
@@ -129,17 +117,10 @@ internal sealed class LaunchManagerWindow : FluentWindow
         panel.Children.Add(targetScroll);
         panel.Children.Add(_blockToggle);
         panel.Children.Add(_previewStatus);
-        panel.Children.Add(previewScroll);
         Content = panel;
 
         RefreshTargets();
-        Loaded += (_, _) => _ = RefreshPreviewAsync();
-        Closed += (_, _) =>
-        {
-            _previewCancellation?.Cancel();
-            _previewCancellation?.Dispose();
-            _previewCancellation = null;
-        };
+        UpdateStartupHint();
     }
 
     internal static LaunchManagerWindow Create(MainWindowViewModel viewModel) => new(viewModel);
@@ -282,6 +263,13 @@ internal sealed class LaunchManagerWindow : FluentWindow
                 Margin = new Thickness(0, 6, 0, 0)
             };
             argumentsBox.TextChanged += (_, _) => item.EditArguments = argumentsBox.Text;
+            var directoryBox = new Wpf.Ui.Controls.TextBox
+            {
+                Text = item.EditWorkingDirectory,
+                PlaceholderText = Locale.Get("Workspace.WorkingDirectory"),
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            directoryBox.TextChanged += (_, _) => item.EditWorkingDirectory = directoryBox.Text;
 
             var error = new TextBlock
             {
@@ -338,6 +326,7 @@ internal sealed class LaunchManagerWindow : FluentWindow
 
             row.Children.Add(pathBox);
             row.Children.Add(argumentsBox);
+            row.Children.Add(directoryBox);
             row.Children.Add(error);
             row.Children.Add(actions);
         }
@@ -345,105 +334,10 @@ internal sealed class LaunchManagerWindow : FluentWindow
         return row;
     }
 
-    private async Task RefreshPreviewAsync()
+    private void UpdateStartupHint()
     {
-        _previewCancellation?.Cancel();
-        _previewCancellation?.Dispose();
-        _previewCancellation = null;
-
-        _previewPanel.Children.Clear();
-        if (_blockToggle.IsChecked != true)
-        {
-            _previewStatus.Text = Locale.Get("LaunchManager.PreviewDisabledHint");
-            return;
-        }
-
-        _previewStatus.Text = Locale.Get("LaunchManager.PreviewLoading");
-        var cancellation = new CancellationTokenSource();
-        _previewCancellation = cancellation;
-
-        StartupIsolationPreview preview;
-        try
-        {
-            preview = await _viewModel.LoadStartupIsolationPreviewAsync(cancellation.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        catch (Exception exception)
-        {
-            // 关闭开关后取消的旧请求可能以普通异常返回，不能覆盖当前提示。
-            if (cancellation.IsCancellationRequested)
-            {
-                return;
-            }
-
-            _previewStatus.Text = Locale.Format(
-                "LaunchManager.PreviewFailed",
-                exception.GetBaseException().Message);
-            return;
-        }
-
-        if (cancellation.IsCancellationRequested)
-        {
-            return;
-        }
-
-        if (preview.Items.Count == 0)
-        {
-            _previewStatus.Text = Locale.Get("LaunchManager.PreviewEmpty");
-            AppendPreviewWarnings(preview);
-            return;
-        }
-
-        var breakdown = string.Join(
-            "，",
-            preview.Items
-                .GroupBy(item => item.Category)
-                .Select(group => group.Key + " " + group.Count()));
-        _previewStatus.Text = Locale.Format(
-            "LaunchManager.PreviewCount",
-            preview.Items.Count,
-            breakdown);
-        foreach (var group in preview.Items.GroupBy(item => item.Category))
-        {
-            _previewPanel.Children.Add(new TextBlock
-            {
-                Text = group.Key + "（" + group.Count() + "）",
-                FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 8, 0, 2)
-            });
-
-            foreach (var item in group)
-            {
-                var detail = string.IsNullOrWhiteSpace(item.Detail)
-                    ? item.Name
-                    : item.Name + "  —  " + item.Detail;
-                _previewPanel.Children.Add(new TextBlock
-                {
-                    Text = detail,
-                    TextWrapping = TextWrapping.Wrap,
-                    Opacity = 0.85,
-                    Margin = new Thickness(10, 1, 0, 1)
-                });
-            }
-        }
-
-        AppendPreviewWarnings(preview);
-    }
-
-    private void AppendPreviewWarnings(StartupIsolationPreview preview)
-    {
-        foreach (var warning in preview.Warnings)
-        {
-            _previewPanel.Children.Add(new TextBlock
-            {
-                Text = warning,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x3D)),
-                Margin = new Thickness(0, 6, 0, 0)
-            });
-        }
+        _previewStatus.Text = Locale.Get(_blockToggle.IsChecked == true
+            ? "LaunchManager.PreviewDisabledHint"
+            : "LaunchManager.PreviewAllowedHint");
     }
 }

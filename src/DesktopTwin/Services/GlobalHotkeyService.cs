@@ -17,7 +17,8 @@ namespace DesktopTwin.Services;
 internal sealed class GlobalHotkeyService : IDisposable
 {
     private const int WmHotkey = 0x0312;
-    private const int HotkeyId = 0x4454;
+    private static int _nextHotkeyId = 0x4453;
+    private readonly int _hotkeyId = System.Threading.Interlocked.Increment(ref _nextHotkeyId);
 
     private const uint ModAlt = 0x0001;
     private const uint ModControl = 0x0002;
@@ -141,7 +142,7 @@ internal sealed class GlobalHotkeyService : IDisposable
 
         _source.AddHook(WndProc);
 
-        if (!RegisterHotKey(handle, HotkeyId, modifiers.Value | ModNoRepeat, virtualKey))
+        if (!RegisterHotKey(handle, _hotkeyId, modifiers.Value | ModNoRepeat, virtualKey))
         {
             var code = Marshal.GetLastPInvokeError();
             _source.RemoveHook(WndProc);
@@ -169,7 +170,7 @@ internal sealed class GlobalHotkeyService : IDisposable
         var handle = _source?.Handle ?? IntPtr.Zero;
         if (handle != IntPtr.Zero)
         {
-            _ = UnregisterHotKey(handle, HotkeyId);
+            _ = UnregisterHotKey(handle, _hotkeyId);
         }
 
         _source?.RemoveHook(WndProc);
@@ -362,7 +363,7 @@ internal sealed class GlobalHotkeyService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (message == WmHotkey && wParam.ToInt32() == HotkeyId)
+        if (message == WmHotkey && wParam.ToInt32() == _hotkeyId)
         {
             handled = true;
             Pressed?.Invoke(this, EventArgs.Empty);

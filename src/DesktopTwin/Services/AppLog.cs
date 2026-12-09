@@ -1,6 +1,8 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Text;
 
 namespace DesktopTwin.Services;
@@ -12,6 +14,11 @@ namespace DesktopTwin.Services;
 public static class AppLog
 {
     private const int RetainedDays = 14;
+    private const int MaxLogBytes = 4 * 1024 * 1024;
+    private static string? _lastLogDay;
+    private static readonly Regex Secret = new(
+        @"(?ix) (bearer\s+)[\w.+/=_-]+ | ((?:password|passwd|pwd|secret|token|api[-_]?key|authorization)\s*[""']?\s*(?:=|:)\s*)(?:bearer\s+)?(?:""[^""]*""|'[^']*'|[^\s,;}]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly object SyncRoot = new();
     private static string? _logDirectory;
 
@@ -56,7 +63,9 @@ public static class AppLog
             line.AppendLine().Append(exception);
         }
 
-        var text = line.ToString();
+        var text = Redact(line.ToString());
+        if (text.Length > 16384)
+            text = text[..16384];
         System.Diagnostics.Debug.WriteLine(text);
 
         try
@@ -64,9 +73,17 @@ public static class AppLog
             lock (SyncRoot)
             {
                 var directory = LogDirectory;
-                var file = Path.Combine(
-                    directory,
-                    $"desktop-twin-{DateTime.Now:yyyyMMdd}.log");
+                var day = DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+                if (day != _lastLogDay)
+                {
+                    CleanupOldFiles(directory);
+                    _lastLogDay = day;
+                }
+
+                var file = Path.Combine(directory, $"desktop-twin-{day}.log");
+                if (new FileInfo(file) is { Exists: true, Length: >= MaxLogBytes })
+                    File.Move(file, Path.ChangeExtension(file, "previous.log"), overwrite: true);
+
                 File.AppendAllText(file, text + Environment.NewLine, Encoding.UTF8);
             }
         }
@@ -76,6 +93,26 @@ public static class AppLog
             // 日志写不进去不应影响功能，直接放弃这一条。
         }
     }
+
+    internal static string ReadRecent()
+    {
+        lock (SyncRoot)
+        {
+            var file = Directory.EnumerateFiles(LogDirectory, "desktop-twin-*.log")
+                .MaxBy(File.GetLastWriteTimeUtc);
+            if (file is null)
+                return string.Empty;
+
+            using var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            stream.Position = Math.Max(0, stream.Length - 256 * 1024);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            if (stream.Position > 0)
+                _ = reader.ReadLine();
+            return Redact(reader.ReadToEnd());
+        }
+    }
+
+    private static string Redact(string text) => Secret.Replace(text, "$1$2[redacted]");
 
     private static string EnsureDirectory()
     {

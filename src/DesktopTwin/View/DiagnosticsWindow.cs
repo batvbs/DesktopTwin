@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -58,6 +58,10 @@ internal sealed class DiagnosticsWindow : FluentWindow
     private readonly StackPanel _pendingBanner;
 
     private readonly TextBlock _statusText;
+    private readonly Func<CancellationToken, Task<string>>? _readDisplay;
+    private readonly CancellationTokenSource _displayLifetime = new();
+    private readonly TextBlock _displayText = new() { TextWrapping = TextWrapping.Wrap };
+    private bool _displayReading;
     private readonly DispatcherTimer _refreshTimer;
     private readonly AsyncSnapshotRefresh<DiagnosticSnapshot> _refresh;
 
@@ -103,8 +107,10 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// true 时补一条「密码可能不正确」的运行时结论。只有「刚连接失败」的现场才该带上：
     /// 它描述的是上一次尝试，不属于环境状态。
     /// </param>
-    public DiagnosticsWindow(bool showAll, bool startupFailure = false, bool credentialHint = false)
+    public DiagnosticsWindow(bool showAll, bool startupFailure = false, bool credentialHint = false,
+        Func<CancellationToken, Task<string>>? readDisplay = null)
     {
+        _readDisplay = readDisplay;
         _showAll = showAll;
         _credentialHint = credentialHint;
 
@@ -207,7 +213,11 @@ internal sealed class DiagnosticsWindow : FluentWindow
         _refreshTimer.Tick += (_, _) => _ = _refresh.PollAsync();
         _refreshTimer.Start();
 
-        Loaded += (_, _) => Refresh();
+        Loaded += (_, _) =>
+        {
+            Refresh();
+            _ = RefreshDisplayAsync();
+        };
 
         // Esc 关闭：这是个非模态面板，用户随手按 Esc 走人才符合直觉。
         PreviewKeyDown += (_, e) =>
@@ -222,6 +232,8 @@ internal sealed class DiagnosticsWindow : FluentWindow
         Closed += (_, _) =>
         {
             _closed = true;
+            _displayLifetime.Cancel();
+            _displayLifetime.Dispose();
             _refreshTimer.Stop();
             _refresh.Dispose();
         };
@@ -230,7 +242,11 @@ internal sealed class DiagnosticsWindow : FluentWindow
     /// <summary>
     /// 让面板刷新一次。修复完成后由调用方触发。
     /// </summary>
-    internal void RefreshNow() => Refresh();
+    internal void RefreshNow()
+    {
+        Refresh();
+        _ = RefreshDisplayAsync();
+    }
 
     /// <summary>
     /// 把已打开的面板标成「启动失败」：显示顶部横幅并置前。
@@ -299,6 +315,18 @@ internal sealed class DiagnosticsWindow : FluentWindow
         };
 
         var sections = new StackPanel();
+        if (_readDisplay is not null)
+        {
+            sections.Children.Add(BuildSectionHeader(Locale.Get("Diag.Display.Title"), NoticeColor));
+            sections.Children.Add(_displayText);
+            var refreshDisplay = new Wpf.Ui.Controls.Button
+            {
+                Content = Locale.Get("Diag.Display.Refresh"),
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            refreshDisplay.Click += (_, _) => _ = RefreshDisplayAsync();
+            sections.Children.Add(refreshDisplay);
+        }
         sections.Children.Add(BuildSectionHeader(Locale.Get("Diag.Section.Warning"), WarningColor));
         sections.Children.Add(_warningSection);
         sections.Children.Add(BuildSectionHeader(Locale.Get("Diag.Section.Notice"), NoticeColor));
@@ -412,6 +440,26 @@ internal sealed class DiagnosticsWindow : FluentWindow
         }
 
         _ = _refresh.RequestAsync();
+    }
+
+    private async Task RefreshDisplayAsync()
+    {
+        if (_readDisplay is null || _displayReading || _closed)
+            return;
+
+        _displayReading = true;
+        _displayText.Text = Locale.Get("Diag.Checking");
+        try
+        {
+            _displayText.Text = await _readDisplay(_displayLifetime.Token);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+        }
+        finally
+        {
+            _displayReading = false;
+        }
     }
 
     private Task<DiagnosticSnapshot> CollectSnapshotAsync()

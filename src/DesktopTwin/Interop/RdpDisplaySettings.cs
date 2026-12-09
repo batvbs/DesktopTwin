@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using DesktopTwin.Models;
 
@@ -6,6 +6,9 @@ namespace DesktopTwin.Interop;
 
 internal readonly record struct RdpDisplaySettings(Size DesktopSize, uint ScaleFactor)
 {
+    internal static RdpDisplaySettings FromFixedSize(int width, int height) =>
+        FromPixels(width, height, 1);
+
     internal static RdpDisplaySettings FromViewport(double width, double height, double dpiScale)
     {
         if (!double.IsFinite(dpiScale) || dpiScale <= 0) dpiScale = 1;

@@ -53,8 +53,7 @@ public sealed class SettingsServiceTests : IDisposable
         // 全屏顶栏默认不固定：只在鼠标到顶端时出现
         Assert.False(settings.Window.FullscreenBarPinned);
 
-        // 开机自启动项隔离默认不启用：允许启动项照常在分身里运行，避免升级后行为悄然变化
-        Assert.True(settings.Session.StartupAppsEnabled);
+        Assert.False(settings.Session.StartupAppsEnabled);
         Assert.False(settings.Session.Topmost);
     }
 
@@ -253,20 +252,20 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public void 旧设置升级后启动项隔离默认不启用()
+    public void 旧默认值升级后跳过分身Explorer自启动()
     {
         File.WriteAllText(
             Path.Combine(_directory, "settings.json"),
             """
             {
-              "SettingsVersion": 1,
-              "Session": { "StartupAppsEnabled": false }
+              "SettingsVersion": 3,
+              "Session": { "StartupAppsEnabled": true }
             }
             """);
 
         using var service = new SettingsService(_directory);
 
-        Assert.True(service.Current.Session.StartupAppsEnabled);
+        Assert.False(service.Current.Session.StartupAppsEnabled);
     }
 
     [Fact]
@@ -310,6 +309,10 @@ public sealed class SettingsServiceTests : IDisposable
         // 换程序或换参数，授权立即失效——不能靠改 settings.json 让别的程序被提权执行
         Assert.False(ElevatedLaunchConsent.IsValid(consent, @"C:\Games\other.exe", "--windowed"));
         Assert.False(ElevatedLaunchConsent.IsValid(consent, path, "--fullscreen"));
+        Assert.False(ElevatedLaunchConsent.IsValid(consent, path, "--windowed", @"C:\GameWork"));
+        var directoryConsent = ElevatedLaunchConsent.Issue(path, "--windowed", @"C:\GameWork");
+        Assert.True(ElevatedLaunchConsent.IsValid(directoryConsent, path, "--windowed", @"C:\GameWork"));
+        Assert.False(ElevatedLaunchConsent.IsValid(directoryConsent, path, "--windowed", @"C:\OtherWork"));
         Assert.False(ElevatedLaunchConsent.IsValid(null, path, "--windowed"));
     }
 
