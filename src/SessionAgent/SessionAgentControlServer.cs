@@ -522,6 +522,8 @@ namespace DesktopTwinSessionAgent
                     return RunUiaWithTimeout(() => UiaOperations.SetValue(args));
                 case "desktop_uia_get_text":
                     return RunUiaWithTimeout(() => UiaOperations.GetText(args));
+                case "desktop_uia_state":
+                    return RunUiaWithTimeout(() => UiaOperations.State(args));
                 case "desktop_get_focus_state":
                 {
                     var info = DesktopOperations.GetInfo();
@@ -663,7 +665,7 @@ namespace DesktopTwinSessionAgent
     /// </summary>
     internal static class DesktopOperations
     {
-        public const int ApiVersion = 2;
+        public const int ApiVersion = 3;
         private const int MaxClipboardTextCharacters = 1000000;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();

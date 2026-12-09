@@ -323,17 +323,19 @@ internal sealed partial class McpProtocolHandler
                 .ConfigureAwait(false);
         }
 
+        JsonObject? screenshotWindowSpace = null;
         if (string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal)
             && ReadInteger(arguments["windowId"]) is > 0
             && !HasAnyRegion(arguments))
         {
-            var windowError = await ApplyScreenshotWindowRegionAsync(
+            var windowResult = await ApplyScreenshotWindowRegionAsync(
                     arguments,
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (windowError is not null)
+            screenshotWindowSpace = windowResult.WindowSpace;
+            if (windowResult.Error is not null)
             {
-                return Result(id, windowError);
+                return Result(id, windowResult.Error);
             }
         }
 
@@ -414,7 +416,7 @@ internal sealed partial class McpProtocolHandler
                     return Result(
                         id,
                         screenshotTool
-                            ? BuildScreenshotResult(fallback.Payload)
+                            ? BuildScreenshotResponse(fallback.Payload, arguments, screenshotWindowSpace)
                             : BuildJsonResult(fallback.Payload));
                 }
 
@@ -445,7 +447,7 @@ internal sealed partial class McpProtocolHandler
                 .ConfigureAwait(false);
             if (fallback.Ok)
             {
-                return Result(id, BuildScreenshotResult(fallback.Payload));
+                return Result(id, BuildScreenshotResponse(fallback.Payload, arguments, screenshotWindowSpace));
             }
 
             AppLog.Warn(
@@ -453,11 +455,19 @@ internal sealed partial class McpProtocolHandler
                 + (fallback.ErrorMessage ?? "未知原因"));
         }
 
-        return Result(
-            id,
-            screenshotTool
-                ? BuildScreenshotResult(agentResult.Result)
-                : BuildJsonResult(agentResult.Result));
+        if (screenshotTool)
+        {
+            if (JsonNode.Parse(agentResult.Result.GetRawText()) is not JsonObject screenshotPayload)
+            {
+                return Result(id, ToolError(
+                    "invalid_agent_response",
+                    "分身代理返回的截图结果不是 JSON 对象。"));
+            }
+
+            return Result(id, BuildScreenshotResponse(screenshotPayload, arguments, screenshotWindowSpace));
+        }
+
+        return Result(id, BuildJsonResult(agentResult.Result));
     }
 
 }

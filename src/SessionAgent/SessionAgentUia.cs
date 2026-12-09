@@ -253,6 +253,12 @@ namespace DesktopTwinSessionAgent
             }
 
             var maxResults = GetInt(args, "maxResults", 1, 100, DefaultMaxResults);
+            var hasIndex = HasValue(args, "index");
+            var index = hasIndex ? GetInt(args, "index", 0, 99, 0) : 0;
+            if (hasIndex && maxResults < index + 1)
+            {
+                maxResults = Math.Min(100, index + 1);
+            }
 
             // 不用 FindAll：它会先物化全部后代再按 maxResults 截断，
             // 大文档上会长时间占住唯一的控制线程。这里做有界深度优先遍历，
@@ -305,12 +311,77 @@ namespace DesktopTwinSessionAgent
                 }
             }
 
-            return new Dictionary<string, object>
+            if (hasIndex)
+            {
+                if (results.Count == 0)
+                {
+                    throw new AgentOperationException(
+                        "element_not_found",
+                        "没有匹配的元素；请放宽名称或控件类型。");
+                }
+
+                if (index >= results.Count)
+                {
+                    throw new AgentOperationException(
+                        "element_index_out_of_range",
+                        "index=" + index + " 超出匹配数量 " + results.Count
+                        + "。候选：" + DescribeCandidates(results, 5));
+                }
+            }
+
+            var payload = new Dictionary<string, object>
             {
                 { "elements", results },
                 { "count", results.Count },
                 { "truncated", truncated }
             };
+            if (hasIndex)
+            {
+                payload["selectedIndex"] = index;
+                payload["selected"] = results[index];
+                payload["candidateCount"] = results.Count;
+            }
+
+            return payload;
+        }
+
+        private static string DescribeCandidates(List<object> results, int limit)
+        {
+            var parts = new List<string>();
+            var count = Math.Min(limit, results.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var item = results[i] as Dictionary<string, object>;
+                if (item == null)
+                {
+                    continue;
+                }
+
+                string name = item.ContainsKey("name")
+                    ? Convert.ToString(item["name"])
+                    : String.Empty;
+                string controlType = item.ContainsKey("controlType")
+                    ? Convert.ToString(item["controlType"])
+                    : String.Empty;
+                var bounds = item.ContainsKey("bounds")
+                    ? item["bounds"] as Dictionary<string, object>
+                    : null;
+                var rect = String.Empty;
+                if (bounds != null)
+                {
+                    rect = " (" + bounds["left"] + "," + bounds["top"]
+                           + "," + bounds["width"] + "x" + bounds["height"] + ")";
+                }
+
+                parts.Add("#" + i + " " + controlType + " \"" + Truncate(name, 40) + "\"" + rect);
+            }
+
+            if (results.Count > limit)
+            {
+                parts.Add("... 共 " + results.Count + " 个");
+            }
+
+            return String.Join("; ", parts.ToArray());
         }
 
         private static void FindMatches(
@@ -644,6 +715,131 @@ namespace DesktopTwinSessionAgent
             catch (Exception exception)
             {
                 throw MapException(exception, "读取元素文本失败。");
+            }
+        }
+
+        public static object State(Dictionary<string, object> args)
+        {
+            var element = ResolveElement(args);
+            try
+            {
+                var information = element.Current;
+                var bounds = information.BoundingRectangle;
+                var state = new Dictionary<string, object>
+                {
+                    { "elementId", GetCachedId(element) },
+                    { "name", information.Name ?? String.Empty },
+                    { "automationId", information.AutomationId ?? String.Empty },
+                    { "className", information.ClassName ?? String.Empty },
+                    { "controlType", StripControlTypePrefix(
+                        information.ControlType == null
+                            ? String.Empty
+                            : information.ControlType.ProgrammaticName) },
+                    { "isEnabled", information.IsEnabled },
+                    { "isOffscreen", information.IsOffscreen },
+                    { "hasKeyboardFocus", information.HasKeyboardFocus },
+                    {
+                        "bounds",
+                        new Dictionary<string, object>
+                        {
+                            { "left", bounds.IsEmpty ? 0 : (int)bounds.Left },
+                            { "top", bounds.IsEmpty ? 0 : (int)bounds.Top },
+                            { "width", bounds.IsEmpty ? 0 : (int)bounds.Width },
+                            { "height", bounds.IsEmpty ? 0 : (int)bounds.Height }
+                        }
+                    }
+                };
+
+                var patterns = new List<string>();
+                try
+                {
+                    foreach (var pattern in element.GetSupportedPatterns())
+                    {
+                        patterns.Add(StripPatternPrefix(pattern.ProgrammaticName));
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                state["patterns"] = patterns;
+                var comparable = false;
+
+                try
+                {
+                    ValuePattern valuePattern;
+                    if (TryGetPattern(element, ValuePattern.Pattern, out valuePattern))
+                    {
+                        state["value"] = valuePattern.Current.Value ?? String.Empty;
+                        comparable = true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                try
+                {
+                    TogglePattern togglePattern;
+                    if (TryGetPattern(element, TogglePattern.Pattern, out togglePattern))
+                    {
+                        state["toggleState"] = togglePattern.Current.ToggleState.ToString();
+                        comparable = true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                try
+                {
+                    SelectionItemPattern selectionItem;
+                    if (TryGetPattern(element, SelectionItemPattern.Pattern, out selectionItem))
+                    {
+                        state["selected"] = selectionItem.Current.IsSelected;
+                        comparable = true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                try
+                {
+                    ExpandCollapsePattern expandCollapse;
+                    if (TryGetPattern(element, ExpandCollapsePattern.Pattern, out expandCollapse))
+                    {
+                        state["expandState"] = expandCollapse.Current.ExpandCollapseState.ToString();
+                        comparable = true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                try
+                {
+                    RangeValuePattern rangeValue;
+                    if (TryGetPattern(element, RangeValuePattern.Pattern, out rangeValue))
+                    {
+                        state["rangeValue"] = rangeValue.Current.Value;
+                        comparable = true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                state["hasComparableState"] = comparable;
+                return state;
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw MapException(exception, "读取元素状态失败。");
             }
         }
 

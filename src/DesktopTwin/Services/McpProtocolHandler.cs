@@ -38,7 +38,7 @@ internal sealed partial class McpProtocolHandler
         WriteIndented = true
     };
 
-    internal const int RequiredAgentApiVersion = 2;
+    internal const int RequiredAgentApiVersion = 3;
 
     private readonly object _snapshotLock = new();
     private readonly Dictionary<string, SnapshotState> _snapshots = new(StringComparer.Ordinal);
@@ -529,7 +529,7 @@ internal sealed partial class McpProtocolHandler
         return Result(
             id,
             toolName == "desktop_screenshot"
-                ? BuildScreenshotResult(hostResult.Payload)
+                ? BuildScreenshotResponse(hostResult.Payload, arguments)
                 : BuildJsonResult(hostResult.Payload));
     }
 
@@ -964,7 +964,10 @@ internal sealed partial class McpProtocolHandler
         return response;
     }
 
-    private static JsonObject ToolError(string code, string message)
+    private static JsonObject ToolError(
+        string code,
+        string message,
+        JsonObject? details = null)
     {
         var retryable = code is "agent_unavailable"
             or "agent_timeout"
@@ -973,10 +976,31 @@ internal sealed partial class McpProtocolHandler
             or "window_not_found"
             or "wait_timeout"
             or "snapshot_expired"
+            or "frame_expired"
+            or "frame_stale"
+            or "frame_window_gone"
+            or "frame_window_mismatch"
             or "focus_lost"
             or "invalid_coordinates"
             or "element_not_found"
             or "screenshot_failed";
+        var structured = new JsonObject
+        {
+            ["code"] = code,
+            ["message"] = message,
+            ["retryable"] = retryable
+        };
+        if (details is not null)
+        {
+            foreach (var pair in details)
+            {
+                if (!structured.ContainsKey(pair.Key))
+                {
+                    structured[pair.Key] = pair.Value?.DeepClone();
+                }
+            }
+        }
+
         return new JsonObject
         {
             ["content"] = new JsonArray
@@ -987,12 +1011,7 @@ internal sealed partial class McpProtocolHandler
                     ["text"] = $"{code}: {message}"
                 }
             },
-            ["structuredContent"] = new JsonObject
-            {
-                ["code"] = code,
-                ["message"] = message,
-                ["retryable"] = retryable
-            },
+            ["structuredContent"] = structured,
             ["isError"] = true
         };
     }

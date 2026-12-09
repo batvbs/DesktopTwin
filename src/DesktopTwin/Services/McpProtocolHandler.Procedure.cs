@@ -437,15 +437,16 @@ internal sealed partial class McpProtocolHandler
                 }
 
                 if (stopOnUnverified
-                    && string.Equals(effect, "unverified", StringComparison.Ordinal))
+                    && effect is "unverified" or "unknown")
                 {
+                    var unknown = string.Equals(effect, "unknown", StringComparison.Ordinal);
                     return ProcedureRunFailure(
                         id,
                         procedure.Name,
                         stepResults,
                         index,
-                        "procedure_step_unverified",
-                        "步骤未能验证为生效。",
+                        unknown ? "procedure_step_unknown" : "procedure_step_unverified",
+                        unknown ? "步骤结果不确定。" : "步骤未能验证为生效。",
                         started.ElapsedMilliseconds);
                 }
 

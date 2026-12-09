@@ -1135,7 +1135,7 @@ public sealed class McpProtocolHandlerTests
         var bridge = new RecordingBridge();
         bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
         {
-            apiVersion = 2,
+            apiVersion = 3,
             sessionId = 3,
             foregroundWindowId = 10
         });
@@ -1160,7 +1160,7 @@ public sealed class McpProtocolHandlerTests
         Assert.True(payload["session"]!["connected"]!.GetValue<bool>());
         Assert.True(payload["agentAvailable"]!.GetValue<bool>());
         Assert.True(payload["agentCompatible"]!.GetValue<bool>());
-        Assert.Equal(2, payload["requiredAgentApiVersion"]!.GetValue<int>());
+        Assert.Equal(3, payload["requiredAgentApiVersion"]!.GetValue<int>());
     }
 
     [Fact]
@@ -2111,6 +2111,330 @@ public sealed class McpProtocolHandlerTests
         return new McpProtocolHandler(new RecordingBridge(), () => null);
     }
 
+    [Fact]
+    public async Task observe的query只返回匹配分支和祖先()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10,
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            nodes = new[]
+            {
+                new { elementId = 1, depth = 0, name = "窗口", controlType = "Window" },
+                new { elementId = 2, depth = 1, name = "确定", controlType = "Button" },
+                new { elementId = 3, depth = 2, name = "无关", controlType = "Text" },
+                new { elementId = 4, depth = 1, name = "取消", controlType = "Button" }
+            },
+            count = 4,
+            truncated = false
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"includeScreenshot":false,"includeWindows":false,"includeFocus":false,"query":"确定"}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response);
+        Assert.Equal(2, payload["uia"]!["count"]!.GetValue<int>());
+        Assert.Equal(1, payload["uia"]!["matched"]!.GetValue<int>());
+        Assert.Equal(
+            new[] { "窗口", "确定" },
+            payload["uia"]!["nodes"]!.AsArray()
+                .Select(node => node!["name"]!.GetValue<string>())
+                .ToArray());
+    }
+
+    [Fact]
+    public async Task observe的collapse折叠同角色兄弟()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10,
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            nodes = new object[]
+            {
+                new { elementId = 1, depth = 0, name = "列表", controlType = "List" }
+            }.Concat(Enumerable.Range(0, 15).Select(i => (object)new
+            {
+                elementId = 10 + i,
+                depth = 1,
+                name = "项" + i,
+                controlType = "ListItem"
+            })).ToArray(),
+            count = 16,
+            truncated = false
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"includeScreenshot":false,"includeWindows":false,"includeFocus":false}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response);
+        Assert.Equal(13, payload["uia"]!["count"]!.GetValue<int>());
+        Assert.Equal(16, payload["uia"]!["totalCount"]!.GetValue<int>());
+        Assert.Equal(3, payload["uia"]!["collapsedSiblings"]!.GetValue<int>());
+        Assert.Equal(
+            15,
+            payload["uia"]!["nodes"]![0]!["collapsed"]![0]!["total"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task act支持按名称和index选择同名控件()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+        {
+            elements = new[]
+            {
+                new
+                {
+                    elementId = 5,
+                    name = "确定",
+                    controlType = "Button",
+                    bounds = new { left = 0, top = 0, width = 40, height = 20 }
+                },
+                new
+                {
+                    elementId = 9,
+                    name = "确定",
+                    controlType = "Button",
+                    bounds = new { left = 0, top = 30, width = 40, height = 20 }
+                }
+            },
+            count = 2,
+            truncated = false
+        });
+        bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 9,
+            action = "click",
+            ok = true
+        });
+        bridge.Results["desktop_get_focus_state"] = JsonSerializer.SerializeToElement(new
+        {
+            info = new
+            {
+                foregroundWindowId = 10,
+                virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+            },
+            focus = new { found = false }
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"click","name":"确定","index":1}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var invokeArguments = bridge.ArgumentsByOperation["desktop_uia_invoke"];
+        Assert.Equal(9, invokeArguments.GetProperty("elementId").GetInt32());
+        var payload = GetToolPayloadFromResponse(response);
+        Assert.Equal(9, payload["steps"]![0]!["resolvedElement"]!["elementId"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task act同名控件index越界返回候选()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+        {
+            elements = new[]
+            {
+                new { elementId = 5, name = "确定", controlType = "Button" },
+                new { elementId = 9, name = "确定", controlType = "Button" }
+            },
+            count = 2,
+            truncated = false
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"click","name":"确定","index":3}]}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "element_index_out_of_range",
+            response["result"]!["structuredContent"]!["errorCode"]!.GetValue<string>());
+        Assert.Equal(
+            2,
+            response["result"]!["structuredContent"]!["candidates"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task 截图返回frameId且act拒绝陈旧帧()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    title = "测试",
+                    bounds = new { left = 0, top = 0, width = 500, height = 400 },
+                    clientBounds = new { left = 5, top = 30, width = 480, height = 350 }
+                }
+            },
+            count = 1
+        });
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 480,
+            height = 350,
+            left = 5,
+            top = 30,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var shot = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"windowId":10}}}
+            """), CancellationToken.None);
+        Assert.False(shot!["result"]!["isError"]!.GetValue<bool>());
+        var frameId = shot["result"]!["structuredContent"]!["frameId"]!.GetValue<string>();
+        Assert.StartsWith("fr-", frameId);
+
+        bridge.Results["desktop_list_windows"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    title = "测试",
+                    bounds = new { left = 20, top = 50, width = 500, height = 400 },
+                    clientBounds = new { left = 25, top = 80, width = 480, height = 350 }
+                }
+            },
+            count = 1
+        });
+
+        var act = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_act\",\"arguments\":{\"frameId\":\""
+            + frameId
+            + "\",\"steps\":[{\"action\":\"wait\",\"milliseconds\":1}]}}}"), CancellationToken.None);
+
+        Assert.True(act!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "frame_stale",
+            act["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task 区域截图帧拒绝帧外坐标()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 100,
+            height = 100,
+            left = 0,
+            top = 0,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var shot = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"left":0,"top":0,"width":100,"height":100}}}
+            """), CancellationToken.None);
+        var frameId = shot!["result"]!["structuredContent"]!["frameId"]!.GetValue<string>();
+        Assert.False(
+            shot["result"]!["structuredContent"]!["clickable"]!.GetValue<bool>());
+
+        var act = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_act\",\"arguments\":{\"frameId\":\""
+            + frameId
+            + "\",\"steps\":[{\"action\":\"click\",\"x\":500,\"y\":500}]}}}"), CancellationToken.None);
+
+        Assert.True(act!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "coordinate_outside_frame",
+            act["result"]!["structuredContent"]!["errorCode"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task act证据读回控件状态变化()
+    {
+        var bridge = new RecordingBridge();
+        bridge.ResultQueues["desktop_uia_state"] = new Queue<JsonElement>(new[]
+        {
+            JsonSerializer.SerializeToElement(new
+            {
+                elementId = 5,
+                name = "开关",
+                controlType = "Button",
+                hasComparableState = true,
+                toggleState = "Off",
+                isEnabled = true,
+                bounds = new { left = 10, top = 10, width = 40, height = 20 }
+            }),
+            JsonSerializer.SerializeToElement(new
+            {
+                elementId = 5,
+                name = "开关",
+                controlType = "Button",
+                hasComparableState = true,
+                toggleState = "On",
+                isEnabled = true,
+                bounds = new { left = 10, top = 10, width = 40, height = 20 }
+            })
+        });
+        bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            action = "click",
+            ok = true
+        });
+        bridge.Results["desktop_get_focus_state"] = JsonSerializer.SerializeToElement(new
+        {
+            info = new
+            {
+                foregroundWindowId = 10,
+                virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+            },
+            focus = new { found = false }
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"click","elementId":5}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response);
+        var step = payload["steps"]![0]!;
+        Assert.Equal("verified", step["effect"]!.GetValue<string>());
+        Assert.Equal(
+            new[] { "toggleState" },
+            step["evidence"]!["element"]!["changed"]!.AsArray()
+                .Select(node => node!.GetValue<string>())
+                .ToArray());
+        Assert.Equal(
+            2,
+            bridge.Operations.Count(operation => operation == "desktop_uia_state"));
+    }
+
     private sealed class RecordingHostController : IMcpHostController
     {
         public string? LastToolName { get; private set; }
@@ -2158,6 +2482,9 @@ public sealed class McpProtocolHandlerTests
 
         public Dictionary<string, JsonElement> Results { get; } = new(StringComparer.Ordinal);
 
+        public Dictionary<string, Queue<JsonElement>> ResultQueues { get; } =
+            new(StringComparer.Ordinal);
+
         public Dictionary<string, JsonElement> ArgumentsByOperation { get; } = new(StringComparer.Ordinal);
 
         public string? FailureCode { get; set; }
@@ -2175,6 +2502,11 @@ public sealed class McpProtocolHandlerTests
             LastArguments = arguments.Clone();
             Operations.Add(operation);
             ArgumentsByOperation[operation] = arguments.Clone();
+            if (ResultQueues.TryGetValue(operation, out var queue) && queue.Count > 0)
+            {
+                return Task.FromResult(McpAgentResult.Success(queue.Dequeue()));
+            }
+
             if (Results.TryGetValue(operation, out var configured))
             {
                 return Task.FromResult(McpAgentResult.Success(configured));

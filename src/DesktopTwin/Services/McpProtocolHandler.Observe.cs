@@ -25,8 +25,6 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
-        var includeScreenshot = arguments["includeScreenshot"] is null
-                                || ReadBoolean(arguments["includeScreenshot"]);
         var includeUia = arguments["includeUia"] is null
                          || ReadBoolean(arguments["includeUia"]);
         var includeWindows = arguments["includeWindows"] is null
@@ -36,6 +34,49 @@ internal sealed partial class McpProtocolHandler
         var diffFromSnapshotId = ReadString(arguments["diffFromSnapshotId"]);
         var diffOnly = arguments["diffOnly"] is null
                        || ReadBoolean(arguments["diffOnly"]);
+        var query = ReadString(arguments["query"]);
+        if (query is { Length: > 200 })
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "query 最多 200 个字符。"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(query)
+            && !string.IsNullOrWhiteSpace(diffFromSnapshotId))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "query 和 diffFromSnapshotId 不能同时使用。"));
+        }
+
+        var collapse = arguments["collapse"] is null || ReadBoolean(arguments["collapse"]);
+        var collapseThreshold = (int)(ReadInteger(arguments["collapseThreshold"]) ?? 12);
+        if (collapseThreshold is < 2 or > 50)
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "collapseThreshold 必须在 2–50 之间。"));
+        }
+
+        var includeImage = ReadString(arguments["includeImage"])?.ToLowerInvariant();
+        if (includeImage is not (null or "auto" or "always" or "never"))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "includeImage 必须是 auto、always 或 never。"));
+        }
+
+        var includeScreenshot = arguments["includeScreenshot"] is null
+            ? includeImage switch
+            {
+                "never" => false,
+                "always" => true,
+                "auto" => string.IsNullOrWhiteSpace(diffFromSnapshotId)
+                          && string.IsNullOrWhiteSpace(query),
+                _ => true
+            }
+            : ReadBoolean(arguments["includeScreenshot"]);
         var warnings = new JsonArray();
 
         JsonNode? infoNode;
@@ -198,8 +239,21 @@ internal sealed partial class McpProtocolHandler
                 currentUia = JsonNode.Parse(uia.Result.GetRawText()) as JsonObject;
                 if (currentUia is not null)
                 {
-                    payload["uia"] = currentUia.DeepClone();
-                    RecordUia(currentUia, uiaElapsedMs);
+                    var displayedUia = currentUia;
+                    if (!string.IsNullOrWhiteSpace(query))
+                    {
+                        displayedUia = ApplyUiaQuery(currentUia, query!, out _);
+                    }
+                    else if (collapse && string.IsNullOrWhiteSpace(diffFromSnapshotId))
+                    {
+                        displayedUia = ApplyUiaCollapse(
+                            currentUia,
+                            collapseThreshold,
+                            out _);
+                    }
+
+                    payload["uia"] = displayedUia.DeepClone();
+                    RecordUia(displayedUia, uiaElapsedMs);
                 }
             }
             else
@@ -390,6 +444,44 @@ internal sealed partial class McpProtocolHandler
                         coordinateSpace["window"] = windowSpace;
                     }
 
+                    var hasRegion = HasAnyRegion(arguments);
+                    var frameClickable = !hasRegion;
+                    string? frameNote = null;
+                    if (hasRegion)
+                    {
+                        frameNote = "该截图是显式区域，图像坐标只覆盖该区域；act 仍按屏幕坐标执行。";
+                    }
+                    else if (windowSpace?["clipped"] is JsonValue clippedValue
+                             && clippedValue.TryGetValue<bool>(out var clipped)
+                             && clipped)
+                    {
+                        frameNote = "窗口部分位于屏幕外，截图只包含可见部分。";
+                    }
+
+                    if (frameClickable && windowSpace is not null)
+                    {
+                        windowSpace["clickable"] = true;
+                    }
+
+                    var frameId = RememberFrame(
+                        explicitWindowId,
+                        metadata,
+                        infoNode as JsonObject,
+                        frameClickable,
+                        frameNote,
+                        windowSpace);
+                    if (!string.IsNullOrWhiteSpace(frameId))
+                    {
+                        payload["frameId"] = frameId;
+                        payload["frameTtlMs"] = (long)SnapshotLifetime.TotalMilliseconds;
+                        payload["clickable"] = frameClickable;
+                        coordinateSpace["clickable"] = frameClickable;
+                        if (frameNote is not null)
+                        {
+                            payload["note"] = frameNote;
+                        }
+                    }
+
                     payload["coordinateSpace"] = coordinateSpace;
                 }
             }
@@ -414,20 +506,22 @@ internal sealed partial class McpProtocolHandler
             screenshotHeight));
     }
 
-    private async Task<JsonObject?> ApplyScreenshotWindowRegionAsync(
-        JsonObject arguments,
-        CancellationToken cancellationToken)
+    private async Task<(JsonObject? Error, JsonObject? WindowSpace)>
+        ApplyScreenshotWindowRegionAsync(
+            JsonObject arguments,
+            CancellationToken cancellationToken)
     {
+        JsonObject? windowSpace = null;
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
-            return ToolError("agent_unavailable", "分身控制通道尚未启动。");
+            return (ToolError("agent_unavailable", "分身控制通道尚未启动。"), null);
         }
 
         var windowId = ReadInteger(arguments["windowId"]);
         if (windowId is not > 0)
         {
-            return null;
+            return (null, null);
         }
 
         var windowsResult = await ExecuteAgentAsync(
@@ -442,9 +536,9 @@ internal sealed partial class McpProtocolHandler
             .ConfigureAwait(false);
         if (!windowsResult.Ok)
         {
-            return ToolError(
+            return (ToolError(
                 windowsResult.ErrorCode ?? "agent_error",
-                windowsResult.ErrorMessage ?? "读取分身窗口列表失败。");
+                windowsResult.ErrorMessage ?? "读取分身窗口列表失败。"), null);
         }
 
         var windowsPayload = JsonNode.Parse(windowsResult.Result.GetRawText()) as JsonObject;
@@ -457,8 +551,14 @@ internal sealed partial class McpProtocolHandler
                 out var width,
                 out var height))
         {
-            return ToolError("invalid_window", $"找不到窗口 {windowId.Value} 的客户区。");
+            return (ToolError("invalid_window", $"找不到窗口 {windowId.Value} 的客户区。"), null);
         }
+
+        var clientLeft = left;
+        var clientTop = top;
+        var clientWidth = width;
+        var clientHeight = height;
+        var clipped = false;
 
         var infoResult = await ExecuteAgentAsync(
                 pipeName,
@@ -474,25 +574,44 @@ internal sealed partial class McpProtocolHandler
         {
             var right = Math.Min(left + width, screenLeft + screenWidth);
             var bottom = Math.Min(top + height, screenTop + screenHeight);
-            left = Math.Max(left, screenLeft);
-            top = Math.Max(top, screenTop);
+            var clampedLeft = Math.Max(left, screenLeft);
+            var clampedTop = Math.Max(top, screenTop);
+            clipped = clampedLeft != left
+                      || clampedTop != top
+                      || right != left + width
+                      || bottom != top + height;
+            left = clampedLeft;
+            top = clampedTop;
             width = right - left;
             height = bottom - top;
         }
 
         if (width <= 0 || height <= 0)
         {
-            return ToolError(
+            return (ToolError(
                 "window_offscreen",
                 "窗口客户区完全位于分身虚拟屏幕之外。"
-                + "可先调用 desktop_focus_window(ensureVisible=true) 把它移回可见区域。");
+                + "可先调用 desktop_focus_window(ensureVisible=true) 把它移回可见区域。"), null);
         }
 
+        windowSpace = new JsonObject
+        {
+            ["windowId"] = windowId.Value,
+            ["left"] = clientLeft,
+            ["top"] = clientTop,
+            ["width"] = clientWidth,
+            ["height"] = clientHeight,
+            ["clipped"] = clipped,
+            ["imageLeft"] = left,
+            ["imageTop"] = top,
+            ["imageWidth"] = width,
+            ["imageHeight"] = height
+        };
         arguments["left"] = left;
         arguments["top"] = top;
         arguments["width"] = width;
         arguments["height"] = height;
-        return null;
+        return (null, windowSpace);
     }
 
 }

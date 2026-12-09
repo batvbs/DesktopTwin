@@ -66,8 +66,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_observe` | 一次返回会话信息、前台窗口、焦点元素、窗口列表、UIA 树和截图，并返回 `snapshotId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeUia`、`includeWindows`、`includeFocus`、`diffFromSnapshotId`、`diffOnly`、`maxDepth`、`maxNodes`，以及截图参数 |
-| `desktop_act` | 在分身桌面按顺序执行多个动作，并验证是否生效 | `steps`；可选 `windowId`、`snapshotId`、`focusFirst`、`ensureForeground`、`verify`、`settleMs`、`screenshotAfter` 和截图参数 |
+| `desktop_observe` | 一次返回会话信息、前台窗口、焦点元素、窗口列表、UIA 树和截图，并返回 `snapshotId`、`frameId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeImage`、`includeUia`、`includeWindows`、`includeFocus`、`diffFromSnapshotId`、`diffOnly`、`query`、`collapse`、`collapseThreshold`、`maxDepth`、`maxNodes`，以及截图参数 |
+| `desktop_act` | 在分身桌面按顺序执行多个动作，并验证是否生效 | `steps`；可选 `windowId`、`snapshotId`、`frameId`、`focusFirst`、`ensureForeground`、`verify`、`evidence`、`settleMs`、`screenshotAfter` 和截图参数 |
 | `desktop_wait` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId` 限定窗口）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话状态、代理是否可用、桌面几何、后台操作和警告 | 可选 `operationId` |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录、最近截图/UIA 耗时和最近工具调用 | 无 |
@@ -76,13 +76,17 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `snapshotId` 默认缓存 5 分钟。带 `diffFromSnapshotId` 时只返回新增/变化/删除的 UIA 元素：`uia.diff=true`，`uiaDiff.added/changed/removed` 给出增量，`uia.nodes` 省略；基础快照过期或不在缓存时返回完整 `uia` 并附带 `warnings`。`diffOnly=false` 可同时返回完整树和增量。
 
+`query` 只保留名称、AutomationId、类名或控件类型包含该子串的元素及其祖先，`uia.matched` 给出命中数；`query` 与 `diffFromSnapshotId` 不能同时使用。`collapse` 默认 `true`，同层同控件类型超过 `collapseThreshold`（默认 12）时只保留前若干个，并在父节点写 `collapsed:[{controlType,total,kept}]`，`uia.collapsedSiblings` 给出被折叠数量；需要完整树时传 `collapse:false`。`includeImage=auto` 只在没有 `query`/`diffFromSnapshotId` 时附带截图，`always`/`never` 可显式控制。
+
+截图成功后返回 `frameId` 和 `frameTtlMs`（默认 5 分钟）。`frameId` 绑定截图时的窗口客户区和桌面几何；把它传给 `desktop_act` 时，如果窗口移动/缩放、分辨率变化或帧过期，会返回 `frame_expired`/`frame_stale`，而不是继续用旧坐标。`clickable=false` 表示这是显式区域截图，图像坐标只覆盖该区域。
+
 `desktop_act` 的 `steps` 每项是带 `action` 的对象：
 
 | 动作 | 参数 |
 | --- | --- |
 | `click` | `x`、`y`，或 `elementId`；可选 `button`、`clicks`、`holdMs` |
 | `type` | `text`；可选 `mode`、`elementId` |
-| `key` | `key`；可选 `action`、`repeat`、`holdMs` |
+| `key` | `key`；可选 `keyAction`（press/down/up）、`repeat`、`holdMs` |
 | `hotkey` | `keys`；可选 `holdMs` |
 | `scroll` | `x`、`y`、`delta`；可选 `horizontal` |
 | `drag` | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`steps`、`holdMs` |
@@ -99,6 +103,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `verified` | 读回值、焦点或前台窗口确实发生变化 |
 | `unverified` | 动作已发送，但没有观察到预期变化，或读不到用于验证的状态 |
 | `dispatched` | 已发送且无法通用验证；不要把它当成“已经确认生效” |
+| `unknown` | 动作已发送，但目标状态和局部画面都没有变化；结果可能发生在采样范围之外 |
 | `failed` | 代理明确报错（步骤失败时使用） |
 
 `verify` 默认 `auto`：
@@ -107,10 +112,14 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 - 带 `windowId` 的 `type` 会比较动作前后的焦点元素文本；
 - `click` 比较前台窗口和焦点元素是否变化；
 - `key`/`hotkey` 只能确认前台窗口没有丢失，通常返回 `dispatched`；
-- `strict` 模式下 `unverified` 会作为失败并停止后续步骤；
+- `strict` 模式下 `unverified`/`unknown` 会作为失败并停止后续步骤；
 - `none` 关闭额外读取，只返回 `dispatched`/`completed`。
 
 带 `windowId` 且 `focusFirst=true`（默认）时，先激活窗口；每个键盘步骤前还会确认目标窗口仍是前台。`ensureForeground=false` 且目标窗口不是前台时返回 `focus_lost`，不会把文本打进当前焦点窗口。`settleMs` 会轮询前台窗口、焦点元素和文本，连续两次采样一致才继续验证（最多等待指定毫秒数）。`ensureVisible=true` 会在聚焦前把完全或部分在屏幕外的窗口移回可见区域；窗口比桌面还大时改为最大化。带 `snapshotId` 时会校验快照是否过期，并在未给 `windowId` 时复用快照记录的窗口。`screenshotAfter=true` 会在动作序列结束后附带截图，并支持与 `desktop_screenshot` 相同的 `format/quality/maxWidth/maxHeight/includeCursor` 参数。
+
+`evidence` 默认 `auto`：只对 `click`/`invoke` 读回目标控件状态，必要时再截一张局部图对比；`full` 对所有带元素或坐标的动作收集证据；`none` 关闭。返回 `evidence.element`（前后状态、`changed`、`verified`）和 `evidence.visual`（区域、前后哈希、`changed`、`changedRatio`）。目标状态或局部画面发生变化时会把 `dispatched`/`unverified` 提升为 `verified`；都没有变化时返回 `unknown` 并给出 `unknownReason`。`delivery=background` 或 `verify=none` 时默认不收集证据。
+
+`click`/`invoke`/`set_value`/`type` 还可以不传 `elementId`，改用 `name`、`automationId`、`className`、`controlType` 加可选 `index`（0 起）现场查找；命中多个时返回 `resolvedElement`，越界返回 `element_index_out_of_range` 和 `candidates`。`desktop_uia_find` 本身也支持 `index`，并在返回中带 `selected`/`candidateCount`。
 
 `desktop_wait` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找并可用 `valueContains`/`valueEquals` 校验元素文本，`process` 用 `{ processId, absent }` 等待进程出现或退出；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；进程退出时返回 `processAbsent=true` 和 `processId`。超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
 
@@ -160,7 +169,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - `captureText=redact` 会记录为 `{{text}}`；
 - 默认不判断密码字段；只有 `redactPasswords=true` 时才读取 UIA `isPassword`，命中时记录为 `{{password}}`；
 - `dryRun=true` 只解析窗口/元素；如果窗口要由前面的 `launch` 创建，后续步骤返回 `deferred=true`；
-- `stopOnUnverified=true`（默认）遇到 `effect=unverified` 会停止；
+- `stopOnUnverified=true`（默认）遇到 `effect=unverified` 或 `unknown` 会停止；
 - 回放保留每个步骤录制时的 `delivery`，后台操作仍不抢焦点；
 - 流程保存到 `%AppData%\DesktopTwin\procedures\<name>.json`，名称只允许字母、数字、`_`、`-`，最多 64 字符；
 - 单文件最大 1 MiB，最多 200 步。
@@ -187,7 +196,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `desktop_get_info` | 获取分身桌面尺寸、虚拟屏幕边界、光标位置、DPI 和会话 ID | 无 |
 | `desktop_screenshot` | 截取整个分身桌面、指定区域或某个窗口的客户区，返回 PNG 或 JPEG | `windowId` 或 `left`/`top`/`width`/`height`；可选 `format`、`quality`、`maxWidth`、`maxHeight`、`includeCursor`、`transport`、`scale` |
 
-`desktop_screenshot` 的 MCP 结果是 `image` 内容，同时附带宽高和截图元数据的文字说明。区域必须完整落在分身虚拟屏幕内。
+`desktop_screenshot` 的 MCP 结果是 `image` 内容，同时附带宽高和截图元数据的文字说明。区域必须完整落在分身虚拟屏幕内。返回的 `structuredContent` 包含 `frameId`、`frameTtlMs`、`clickable` 和 `coordinateSpace`（图像矩形、坐标换算比例、捕获区域；窗口截图还带窗口客户区）。`clickable=false` 表示这是显式区域截图，图像坐标只覆盖该区域，不代表整窗可点击。
 
 截图格式和尺寸：
 
@@ -291,7 +300,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_uia_tree` | 读取窗口的 UIA 树 | 可选 `windowId`、`maxDepth`、`maxNodes` |
-| `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找元素 | 至少一个条件；可选 `windowId`、`maxResults` |
+| `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找元素；可用 `index`（0 起）选同名项 | 至少一个条件；可选 `windowId`、`index`、`maxResults` |
 | `desktop_uia_get` | 读取元素属性、屏幕区域和支持的模式 | `elementId` |
 | `desktop_uia_invoke` | 执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click | `elementId`；可选 `action`、`delivery` |
 | `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
