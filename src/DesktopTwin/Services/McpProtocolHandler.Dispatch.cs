@@ -67,6 +67,7 @@ internal sealed partial class McpProtocolHandler
         {
             payload["window"] = wait.Window.DeepClone();
             payload["waitElapsedMs"] = wait.ElapsedMs;
+            payload["windowStable"] = wait.Stable;
             return await CompleteToolAsync(
                     toolName,
                     launchArguments,
@@ -94,7 +95,7 @@ internal sealed partial class McpProtocolHandler
             .ConfigureAwait(false);
     }
 
-    private async Task<(JsonObject? Window, long ElapsedMs, string? Error)>
+    private async Task<(JsonObject? Window, long ElapsedMs, string? Error, bool Stable)>
         WaitForLaunchedWindowAsync(
             JsonObject condition,
             int timeoutMs,
@@ -103,13 +104,17 @@ internal sealed partial class McpProtocolHandler
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
-            return (null, 0, "agent_unavailable: 分身控制通道尚未启动。");
+            return (null, 0, "agent_unavailable: 分身控制通道尚未启动。", false);
         }
 
         var titleContains = ReadString(condition["titleContains"]);
         var className = ReadString(condition["className"]);
         var processId = ReadInteger(condition["processId"]);
         var stopwatch = Stopwatch.StartNew();
+        JsonObject? candidate = null;
+        string? candidateKey = null;
+        long candidateSince = 0;
+        var stableSamples = 0;
 
         while (true)
         {
@@ -122,9 +127,10 @@ internal sealed partial class McpProtocolHandler
             if (!windowsResult.Ok)
             {
                 return (null, stopwatch.ElapsedMilliseconds,
-                    DescribeAgentError("desktop_list_windows", windowsResult));
+                    DescribeAgentError("desktop_list_windows", windowsResult), false);
             }
 
+            JsonObject? match = null;
             var windowsNode = JsonNode.Parse(windowsResult.Result.GetRawText());
             if (windowsNode is JsonObject windowsObject
                 && windowsObject["windows"] is JsonArray windows)
@@ -134,24 +140,60 @@ internal sealed partial class McpProtocolHandler
                     if (windowNode is JsonObject window
                         && MatchesWindow(window, titleContains, className, processId))
                     {
-                        return ((JsonObject)window.DeepClone(),
-                            stopwatch.ElapsedMilliseconds,
-                            null);
+                        match = (JsonObject)window.DeepClone();
+                        break;
                     }
                 }
             }
 
-            if (stopwatch.ElapsedMilliseconds >= timeoutMs)
+            var elapsed = stopwatch.ElapsedMilliseconds;
+            if (match is not null)
             {
-                return (null, stopwatch.ElapsedMilliseconds, null);
+                var key = WindowIdentityKey(match);
+                if (string.Equals(candidateKey, key, StringComparison.Ordinal))
+                {
+                    stableSamples++;
+                }
+                else
+                {
+                    candidate = match;
+                    candidateKey = key;
+                    candidateSince = elapsed;
+                    stableSamples = 0;
+                }
+
+                // 连续两次采样一致，或同一窗口已持续 400ms，视为稳定。
+                if (stableSamples >= 2 || elapsed - candidateSince >= 400)
+                {
+                    return (candidate, elapsed, null, true);
+                }
+            }
+            else
+            {
+                candidate = null;
+                candidateKey = null;
+                stableSamples = 0;
             }
 
-            var remaining = Math.Max(
-                1,
-                timeoutMs - (int)stopwatch.ElapsedMilliseconds);
-            await Task.Delay(Math.Min(250, remaining), cancellationToken)
+            if (elapsed >= timeoutMs)
+            {
+                return (candidate, elapsed, null, false);
+            }
+
+            var remaining = Math.Max(1, timeoutMs - (int)elapsed);
+            await Task.Delay(Math.Min(150, remaining), cancellationToken)
                 .ConfigureAwait(false);
         }
+    }
+
+    private static string WindowIdentityKey(JsonObject window)
+    {
+        var windowId = ReadInteger(window["windowId"]) ?? 0;
+        var bounds = window["bounds"] is JsonObject rect
+            ? ReadInteger(rect["left"]) + ":" + ReadInteger(rect["top"])
+              + ":" + ReadInteger(rect["width"]) + ":" + ReadInteger(rect["height"])
+            : string.Empty;
+        return windowId + "|" + bounds;
     }
 
     private static bool IsToolError(JsonObject response) =>
@@ -227,18 +269,49 @@ internal sealed partial class McpProtocolHandler
 
     private void RecordToolCall(string toolName, long elapsedMs, JsonObject response)
     {
+        var failed = IsToolError(response);
+        var errorCode = response["result"] is JsonObject result
+                        && result["structuredContent"] is JsonObject structured
+            ? ReadNullableString(structured["code"])
+            : null;
+        var timedOut = errorCode is not null
+                       && errorCode.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0;
         var entry = new JsonObject
         {
             ["tool"] = toolName,
             ["elapsedMs"] = elapsedMs,
-            ["ok"] = !IsToolError(response)
+            ["ok"] = !failed
         };
+        if (errorCode is not null)
+        {
+            entry["errorCode"] = errorCode;
+        }
+
         lock (_metricsLock)
         {
             _recentCalls.Enqueue(entry);
             while (_recentCalls.Count > 20)
             {
                 _recentCalls.Dequeue();
+            }
+
+            if (!_toolStats.TryGetValue(toolName, out var stat))
+            {
+                stat = new ToolStat();
+                _toolStats[toolName] = stat;
+            }
+
+            stat.Count++;
+            stat.TotalMs += Math.Max(0, elapsedMs);
+            stat.MaxMs = Math.Max(stat.MaxMs, elapsedMs);
+            if (failed)
+            {
+                stat.Failures++;
+            }
+
+            if (timedOut)
+            {
+                stat.Timeouts++;
             }
         }
     }

@@ -30,6 +30,10 @@ internal sealed class McpProcedureStore
         "^[A-Za-z0-9_-]{1,64}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex RevisionPattern = new(
+        @"\.v(\d+)\.json$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -80,7 +84,8 @@ internal sealed class McpProcedureStore
                     CreatedAt = procedure.CreatedAt,
                     UpdatedAt = procedure.UpdatedAt,
                     StepCount = procedure.Steps.Count,
-                    WarningCount = procedure.Warnings.Count
+                    WarningCount = procedure.Warnings.Count,
+                    RevisionCount = RevisionIndexes(procedure.Name).Count
                 });
             }
             catch (Exception)
@@ -177,6 +182,18 @@ internal sealed class McpProcedureStore
         var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
+            if (File.Exists(path))
+            {
+                try
+                {
+                    SaveRevisionSnapshot(procedure.Name, File.ReadAllText(path));
+                }
+                catch (Exception)
+                {
+                    // 版本快照失败不阻止保存最新流程。
+                }
+            }
+
             File.WriteAllText(temporary, json);
             File.Move(temporary, path, overwrite: true);
         }
@@ -200,14 +217,121 @@ internal sealed class McpProcedureStore
     {
         ValidateName(name);
         var path = PathFor(name);
-        if (!File.Exists(path))
+        var deleted = false;
+        if (File.Exists(path))
         {
-            return false;
+            File.Delete(path);
+            deleted = true;
         }
 
-        File.Delete(path);
-        return true;
+        foreach (var revision in RevisionIndexes(name))
+        {
+            try
+            {
+                File.Delete(RevisionPath(name, revision));
+            }
+            catch (Exception)
+            {
+                // 单个版本删除失败不影响主文件删除结果。
+            }
+        }
+
+        return deleted;
     }
+
+    public int RevisionCount(string name) => RevisionIndexes(name).Count;
+
+    /// <summary>offset=1 表示最近一版旧版本，offset=2 表示再前一版。</summary>
+    public McpProcedure? LoadRevision(string name, int offset)
+    {
+        ValidateName(name);
+        if (offset <= 0)
+        {
+            return null;
+        }
+
+        var revisions = RevisionIndexes(name);
+        if (offset > revisions.Count)
+        {
+            return null;
+        }
+
+        var path = RevisionPath(name, revisions[offset - 1]);
+        if (!File.Exists(path) || new FileInfo(path).Length > MaxFileBytes)
+        {
+            return null;
+        }
+
+        try
+        {
+            var procedure = JsonSerializer.Deserialize<McpProcedure>(
+                File.ReadAllText(path),
+                JsonOptions);
+            return procedure is not null
+                   && string.Equals(procedure.Name, name, StringComparison.Ordinal)
+                ? procedure
+                : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private void SaveRevisionSnapshot(string name, string json)
+    {
+        var revisions = RevisionIndexes(name);
+        var next = revisions.Count == 0 ? 1 : revisions.Max() + 1;
+        Directory.CreateDirectory(DirectoryPath);
+        File.WriteAllText(RevisionPath(name, next), json);
+
+        // 只保留最近两版，避免目录无限增长。
+        var all = RevisionIndexes(name);
+        foreach (var revision in all.Skip(2))
+        {
+            try
+            {
+                File.Delete(RevisionPath(name, revision));
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    private List<int> RevisionIndexes(string name)
+    {
+        var revisions = new List<int>();
+        if (!Directory.Exists(DirectoryPath))
+        {
+            return revisions;
+        }
+
+        var prefix = name + ".v";
+        foreach (var path in Directory.EnumerateFiles(DirectoryPath, name + ".v*.json"))
+        {
+            var fileName = Path.GetFileName(path);
+            if (!fileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var match = RevisionPattern.Match(fileName);
+            if (match.Success
+                && int.TryParse(match.Groups[1].Value, out var revision)
+                && revision > 0)
+            {
+                revisions.Add(revision);
+            }
+        }
+
+        revisions.Sort();
+        revisions.Reverse();
+        return revisions;
+    }
+
+    private string RevisionPath(string name, int revision) =>
+        Path.Combine(DirectoryPath, name + ".v" + revision + ".json");
 
     public bool Exists(string name)
     {

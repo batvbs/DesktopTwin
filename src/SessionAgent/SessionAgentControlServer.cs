@@ -1750,6 +1750,8 @@ namespace DesktopTwinSessionAgent
                     { "className", className },
                     { "visible", DesktopNative.IsWindowVisible(window) }
                 };
+                var owner = DesktopNative.GetWindow(window, 4);
+                item["ownerWindowId"] = owner == IntPtr.Zero ? 0L : owner.ToInt64();
 
                 if (hasRect)
                 {

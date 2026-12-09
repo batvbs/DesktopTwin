@@ -48,8 +48,22 @@ internal sealed partial class McpProtocolHandler
 
     private readonly object _metricsLock = new();
     private readonly Queue<JsonObject> _recentCalls = new();
+    private readonly Dictionary<string, ToolStat> _toolStats = new(StringComparer.Ordinal);
     private JsonObject? _lastScreenshot;
     private JsonObject? _lastUia;
+
+    private sealed class ToolStat
+    {
+        public long Count { get; set; }
+
+        public long Failures { get; set; }
+
+        public long Timeouts { get; set; }
+
+        public long TotalMs { get; set; }
+
+        public long MaxMs { get; set; }
+    }
 
     private readonly McpProcedureStore _procedureStore;
     private readonly object _procedureLock = new();

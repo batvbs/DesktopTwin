@@ -85,4 +85,6 @@ internal sealed class McpProcedureSummary
     public int StepCount { get; set; }
 
     public int WarningCount { get; set; }
+
+    public int RevisionCount { get; set; }
 }

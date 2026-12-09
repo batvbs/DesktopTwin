@@ -68,6 +68,48 @@ internal sealed partial class McpProtocolHandler
         }
 
         metrics["recentCalls"] = recentCalls;
+
+        var toolStats = new JsonArray();
+        long totalCount = 0;
+        long totalFailures = 0;
+        long totalTimeouts = 0;
+        long totalMs = 0;
+        long maxMs = 0;
+        lock (_metricsLock)
+        {
+            foreach (var pair in _toolStats
+                         .OrderByDescending(item => item.Value.Count)
+                         .ThenBy(item => item.Key, StringComparer.Ordinal))
+            {
+                var stat = pair.Value;
+                toolStats.Add(new JsonObject
+                {
+                    ["tool"] = pair.Key,
+                    ["count"] = stat.Count,
+                    ["failures"] = stat.Failures,
+                    ["timeouts"] = stat.Timeouts,
+                    ["avgMs"] = stat.Count == 0
+                        ? 0
+                        : Math.Round((double)stat.TotalMs / stat.Count, 1),
+                    ["maxMs"] = stat.MaxMs
+                });
+                totalCount += stat.Count;
+                totalFailures += stat.Failures;
+                totalTimeouts += stat.Timeouts;
+                totalMs += stat.TotalMs;
+                maxMs = Math.Max(maxMs, stat.MaxMs);
+            }
+        }
+
+        metrics["tools"] = toolStats;
+        metrics["totals"] = new JsonObject
+        {
+            ["count"] = totalCount,
+            ["failures"] = totalFailures,
+            ["timeouts"] = totalTimeouts,
+            ["avgMs"] = totalCount == 0 ? 0 : Math.Round((double)totalMs / totalCount, 1),
+            ["maxMs"] = maxMs
+        };
         payload["metrics"] = metrics;
         return Result(id, BuildJsonResult(payload));
     }

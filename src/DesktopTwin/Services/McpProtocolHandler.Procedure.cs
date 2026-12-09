@@ -91,7 +91,7 @@ internal sealed partial class McpProtocolHandler
                 case "desktop_procedure_delete":
                     return ProcedureDelete(id, arguments);
                 case "desktop_procedure_run":
-                    return await ProcedureRunAsync(id, arguments, cancellationToken)
+                    return await ProcedureRunWithFallbackAsync(id, arguments, cancellationToken)
                         .ConfigureAwait(false);
                 default:
                     return Result(id, ToolError("unknown_operation", "未知的流程工具：" + toolName));
@@ -218,7 +218,8 @@ internal sealed partial class McpProtocolHandler
                 ["createdAt"] = summary.CreatedAt,
                 ["updatedAt"] = summary.UpdatedAt,
                 ["stepCount"] = summary.StepCount,
-                ["warningCount"] = summary.WarningCount
+                ["warningCount"] = summary.WarningCount,
+                ["revisionCount"] = summary.RevisionCount
             });
         }
 
@@ -262,10 +263,75 @@ internal sealed partial class McpProtocolHandler
         }));
     }
 
-    private async Task<JsonObject> ProcedureRunAsync(
+    private async Task<JsonObject> ProcedureRunWithFallbackAsync(
         JsonNode? id,
         JsonObject arguments,
         CancellationToken cancellationToken)
+    {
+        var primary = await ProcedureRunAsync(id, arguments, cancellationToken)
+            .ConfigureAwait(false);
+        var fallback = arguments["fallback"] is null || ReadBoolean(arguments["fallback"]);
+        if (!fallback || !IsToolError(primary))
+        {
+            return primary;
+        }
+
+        var payload = TryReadToolPayload(primary);
+        if (payload is null
+            || ReadInteger(payload["failedStep"]) != 0
+            || !string.Equals(
+                ReadNullableString(payload["errorCode"]),
+                "procedure_resolve_failed",
+                StringComparison.Ordinal))
+        {
+            // 只在第 0 步解析失败时回退：此时还没有派发任何动作，重试是安全的。
+            return primary;
+        }
+
+        var name = ReadString(arguments["name"]);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return primary;
+        }
+
+        for (var revision = 1; revision <= 2; revision++)
+        {
+            var previous = _procedureStore.LoadRevision(name!, revision);
+            if (previous is null)
+            {
+                break;
+            }
+
+            var response = await ProcedureRunAsync(
+                    id,
+                    arguments,
+                    cancellationToken,
+                    previous)
+                .ConfigureAwait(false);
+            if (IsToolError(response))
+            {
+                continue;
+            }
+
+            var responsePayload = TryReadToolPayload(response);
+            if (responsePayload is not null)
+            {
+                responsePayload["usedRevision"] = revision;
+                responsePayload["fallbackFrom"] = name;
+                return RebuildToolResponse(response, responsePayload, false, null);
+            }
+
+            return response;
+        }
+
+        return primary;
+    }
+
+    private async Task<JsonObject> ProcedureRunAsync(
+        JsonNode? id,
+        JsonObject arguments,
+        CancellationToken cancellationToken,
+        McpProcedure? procedureOverride = null)
     {
         var name = ReadString(arguments["name"]);
         if (string.IsNullOrWhiteSpace(name))
@@ -273,7 +339,7 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
         }
 
-        var procedure = _procedureStore.LoadOrThrow(name);
+        var procedure = procedureOverride ?? _procedureStore.LoadOrThrow(name);
         if (procedure.Version != 1)
         {
             return Result(id, ToolError(

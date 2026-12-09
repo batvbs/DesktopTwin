@@ -129,6 +129,44 @@ internal sealed partial class McpProtocolHandler
 
         var stepResults = new JsonArray();
 
+        var detectWindows = arguments["detectWindows"] is null
+                            || ReadBoolean(arguments["detectWindows"]);
+        HashSet<long>? knownWindows = null;
+        long? targetProcessId = null;
+        if (detectWindows
+            && evidenceMode != "none"
+            && targetWindowId is > 0
+            && HasWindowAction(steps))
+        {
+            var baseline = await ExecuteAgentAsync(
+                    pipeName,
+                    "desktop_list_windows",
+                    new JsonObject { ["includeHidden"] = false },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (baseline.Ok
+                && JsonNode.Parse(baseline.Result.GetRawText()) is JsonObject baselinePayload
+                && baselinePayload["windows"] is JsonArray baselineWindows)
+            {
+                knownWindows = new HashSet<long>();
+                foreach (var node in baselineWindows)
+                {
+                    if (node is not JsonObject window
+                        || ReadInteger(window["windowId"]) is not { } windowId)
+                    {
+                        continue;
+                    }
+
+                    knownWindows.Add(windowId);
+                    if (windowId == targetWindowId.Value
+                        && ReadInteger(window["processId"]) is { } processId)
+                    {
+                        targetProcessId = processId;
+                    }
+                }
+            }
+        }
+
         JsonObject? evidenceScreen = null;
 
         if (targetWindowId is > 0 && focusFirst)
@@ -662,6 +700,23 @@ internal sealed partial class McpProtocolHandler
                             : $"step_unverified: 第 {index} 个动作未能验证为生效。"));
                 }
 
+                if (knownWindows is not null
+                    && targetProcessId is > 0
+                    && action is "click" or "invoke")
+                {
+                    var candidates = await CollectNewWindowCandidatesAsync(
+                            pipeName,
+                            targetWindowId,
+                            targetProcessId.Value,
+                            knownWindows,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (candidates.Count > 0)
+                    {
+                        entry["newWindowCandidates"] = candidates;
+                    }
+                }
+
                 stepResults.Add(entry);
                 continue;
             }
@@ -963,6 +1018,76 @@ internal sealed partial class McpProtocolHandler
             default:
                 return (null, null, $"不支持的动作：{action}。");
         }
+    }
+
+    private static bool HasWindowAction(JsonArray steps)
+    {
+        foreach (var node in steps)
+        {
+            if (node is JsonObject step
+                && ReadString(step["action"]) is "click" or "invoke")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<JsonArray> CollectNewWindowCandidatesAsync(
+        string pipeName,
+        long? targetWindowId,
+        long targetProcessId,
+        HashSet<long> knownWindows,
+        CancellationToken cancellationToken)
+    {
+        var candidates = new JsonArray();
+        var result = await ExecuteAgentAsync(
+                pipeName,
+                "desktop_list_windows",
+                new JsonObject { ["includeHidden"] = false },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Ok
+            || JsonNode.Parse(result.Result.GetRawText()) is not JsonObject payload
+            || payload["windows"] is not JsonArray windows)
+        {
+            return candidates;
+        }
+
+        foreach (var node in windows)
+        {
+            if (node is not JsonObject window
+                || ReadInteger(window["windowId"]) is not { } windowId)
+            {
+                continue;
+            }
+
+            if (knownWindows.Contains(windowId))
+            {
+                continue;
+            }
+
+            knownWindows.Add(windowId);
+            var processId = ReadInteger(window["processId"]) ?? 0;
+            var ownerWindowId = ReadInteger(window["ownerWindowId"]) ?? 0;
+            if (processId != targetProcessId
+                && (targetWindowId is not > 0 || ownerWindowId != targetWindowId.Value))
+            {
+                continue;
+            }
+
+            candidates.Add(new JsonObject
+            {
+                ["windowId"] = windowId,
+                ["title"] = window["title"]?.DeepClone(),
+                ["className"] = window["className"]?.DeepClone(),
+                ["processId"] = processId,
+                ["ownerWindowId"] = ownerWindowId
+            });
+        }
+
+        return candidates;
     }
 
     private sealed class InlineElementResolution

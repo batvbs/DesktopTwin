@@ -1302,6 +1302,7 @@ public sealed class McpProtocolHandlerTests
         var payload = GetToolPayloadFromResponse(response);
         Assert.Equal(10, payload["window"]!["windowId"]!.GetValue<int>());
         Assert.NotNull(payload["waitElapsedMs"]);
+        Assert.True(payload["windowStable"]!.GetValue<bool>());
     }
 
     [Fact]
@@ -2433,6 +2434,156 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal(
             2,
             bridge.Operations.Count(operation => operation == "desktop_uia_state"));
+    }
+
+    [Fact]
+    public async Task act点击后返回同进程新窗口候选()
+    {
+        var bridge = new RecordingBridge();
+        bridge.ResultQueues["desktop_list_windows"] = new Queue<JsonElement>(new[]
+        {
+            JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new
+                    {
+                        windowId = 10,
+                        processId = 42,
+                        title = "主窗口",
+                        className = "Main",
+                        visible = true,
+                        bounds = new { left = 0, top = 0, width = 400, height = 300 }
+                    }
+                },
+                count = 1
+            }),
+            JsonSerializer.SerializeToElement(new
+            {
+                windows = new object[]
+                {
+                    new
+                    {
+                        windowId = 10,
+                        processId = 42,
+                        title = "主窗口",
+                        className = "Main",
+                        visible = true,
+                        bounds = new { left = 0, top = 0, width = 400, height = 300 }
+                    },
+                    new
+                    {
+                        windowId = 11,
+                        processId = 42,
+                        ownerWindowId = 10,
+                        title = "弹窗",
+                        className = "Popup",
+                        visible = true,
+                        bounds = new { left = 50, top = 50, width = 200, height = 100 }
+                    }
+                },
+                count = 2
+            })
+        });
+        bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            action = "click",
+            ok = true
+        });
+        bridge.Results["desktop_get_focus_state"] = JsonSerializer.SerializeToElement(new
+        {
+            info = new
+            {
+                foregroundWindowId = 10,
+                virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+            },
+            focus = new { found = false }
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"click","elementId":5}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response);
+        var candidates = payload["steps"]![0]!["newWindowCandidates"]!.AsArray();
+        Assert.Single(candidates);
+        Assert.Equal(11, candidates[0]!["windowId"]!.GetValue<int>());
+        Assert.Equal(10, candidates[0]!["ownerWindowId"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task procedure保存时保留最近两版并可读取()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-procedure-revisions-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            McpProcedure Make(string description) => new()
+            {
+                Name = "revision-smoke",
+                Description = description,
+                Steps = new List<McpProcedureStep>
+                {
+                    new()
+                    {
+                        Type = "wait",
+                        Arguments = new JsonObject { ["timeoutMs"] = 500 }
+                    }
+                }
+            };
+
+            store.Save(Make("v1"));
+            store.Save(Make("v2"));
+            Assert.Equal(1, store.RevisionCount("revision-smoke"));
+            var previous = store.LoadRevision("revision-smoke", 1);
+            Assert.NotNull(previous);
+            Assert.Equal("v1", previous!.Description);
+
+            store.Save(Make("v3"));
+            store.Save(Make("v4"));
+            Assert.Equal(2, store.RevisionCount("revision-smoke"));
+            Assert.Equal("v3", store.LoadRevision("revision-smoke", 1)!.Description);
+            Assert.Equal("v2", store.LoadRevision("revision-smoke", 2)!.Description);
+            Assert.Null(store.LoadRevision("revision-smoke", 3));
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task doctor输出工具调用画像()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            sessionId = 3,
+            foregroundWindowId = 10,
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_get_info","arguments":{}}}
+            """), CancellationToken.None);
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_doctor","arguments":{}}}
+            """), CancellationToken.None);
+
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.True(payload["metrics"]!["totals"]!["count"]!.GetValue<long>() >= 1);
+        var tools = payload["metrics"]!["tools"]!.AsArray();
+        Assert.Contains(tools, node =>
+            node!["tool"]!.GetValue<string>() == "desktop_get_info");
     }
 
     private sealed class RecordingHostController : IMcpHostController
