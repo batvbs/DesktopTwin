@@ -45,3 +45,14 @@ Desktop.ini
 # 例外是 Localization/ 下随仓库分发的成品译文，见该目录的 README。
 *.lng
 !Localization/*.lng
+# 忽略编译生成的文件
+*.exe
+*.msi
+
+# 忽略构建产物
+artifacts/
+**/bin/
+**/obj/
+
+# 忽略备份文件
+*.bak
