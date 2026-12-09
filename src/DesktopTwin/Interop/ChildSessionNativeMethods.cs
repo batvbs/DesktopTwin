@@ -957,6 +957,13 @@ internal static class ChildSessionNativeMethods
         return inputWindow != IntPtr.Zero && GetFocus() == inputWindow;
     }
 
+    internal static bool HasRdpClientFocus(IntPtr rdpHostWindow)
+    {
+        var focus = GetFocus();
+        return rdpHostWindow != IntPtr.Zero && focus != IntPtr.Zero
+            && (focus == rdpHostWindow || IsChild(rdpHostWindow, focus));
+    }
+
     internal static IntPtr GetRdpInputWindow(IntPtr rdpHostWindow) =>
         FindRdpInputWindow(rdpHostWindow, out _);
 

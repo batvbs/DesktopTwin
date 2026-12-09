@@ -205,7 +205,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         }
 
         ObserveMessage(message, alt);
-        var consumed = Active && !alt && FilterMouse(message);
+        var consumed = Active && !alt && TryHandleRelativeMouse(message);
         // 未消费的消息还会走到 WndProc；记下它，避免同一条消息被观察两次。
         // 已消费的消息不会进入 WndProc，不能留作待匹配项。
         _observedPending = !consumed && Handle == message.HWnd;
@@ -242,11 +242,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 _legacyButtons = ((uint)message.WParam & 3) | (((uint)message.WParam & 0x70) >> 2);
             var button = ButtonNumber(message);
             if (button != 0)
-            {
-                var bit = 1u << (button - 1);
-                if (IsButtonUp(message.Msg)) _legacyButtons &= ~bit;
-                else _legacyButtons |= bit;
-            }
+                TrackNativeButton(1u << (button - 1), IsButtonUp(message.Msg));
         }
         if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105 || CaptureReleaseGesture.IsCaptureClick(message.Msg))
             observe(message.Msg, (int)message.WParam, alt);
@@ -264,7 +260,8 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
 
         // 经过消息过滤器的消息已在 PreFilterMessage 观察过；只有没经过
         // 过滤器的消息（例如同步 SendMessage）才在这里补观察。
-        if (!ConsumePendingObservation(message)) ObserveMessage(message, alt);
+        var passedFilter = ConsumePendingObservation(message);
+        if (!passedFilter) ObserveMessage(message, alt);
         if (!Active) { base.WndProc(ref message); return; }
         if (alt)
         {
@@ -281,30 +278,51 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 var area = (packet.Mouse.Flags & 2) != 0 ? SystemInformation.VirtualScreen : Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
                 var delta = _deltas.Read(packet.Header.Device, packet.Mouse.Flags,
                     packet.Mouse.X, packet.Mouse.Y, area.Width, area.Height);
-                if (delta != (0, 0)) send(new InputPacket(InputOperation.Move, delta.X, delta.Y));
+                if (delta != (0, 0)) SendOrStop(new InputPacket(InputOperation.Move, delta.X, delta.Y));
             }
             message.Result = RawMouseNative.DefWindowProc(message.HWnd, (uint)message.Msg, message.WParam, message.LParam);
             return;
         }
-        if (!alt && FilterMouse(message))
+        if (!passedFilter && !alt && TryHandleRelativeMouse(message))
         {
             message.Result = message.Msg is 0x20B or 0x20C or 0x20D ? new IntPtr(1) : IntPtr.Zero;
             return;
         }
         base.WndProc(ref message);
     }
-    private bool FilterMouse(Message message)
+    internal bool TryHandleRelativeMouse(Message message)
     {
         if (message.Msg == 0x200) return true;
         if (message.Msg is 0x20A or 0x20E)
         {
-            send(new InputPacket(InputOperation.Wheel, message.Msg == 0x20A ? 0 : 1, (short)((long)message.WParam >> 16)));
-            return true;
+            return SendOrStop(new InputPacket(InputOperation.Wheel, message.Msg == 0x20A ? 0 : 1,
+                (short)((long)message.WParam >> 16)));
         }
+
         var button = ButtonNumber(message);
         if (button == 0) return false;
-        send(new InputPacket(InputOperation.Button, button, IsButtonUp(message.Msg) ? 0 : 1));
-        return true;
+        var bit = 1u << (button - 1);
+        var up = IsButtonUp(message.Msg);
+        // 开始拖动后才隐藏光标时，原生 RDP 仍负责这次按键的抬起。
+        if ((_legacyButtons & bit) == 0 && SendOrStop(new InputPacket(InputOperation.Button, button, up ? 0 : 1)))
+            return true;
+
+        TrackNativeButton(bit, up);
+        return false;
+    }
+
+    private bool SendOrStop(InputPacket packet)
+    {
+        if (send(packet)) return true;
+        _releasePointer();
+        Stop();
+        return false;
+    }
+
+    private void TrackNativeButton(uint bit, bool up)
+    {
+        if (up) _legacyButtons &= ~bit;
+        else _legacyButtons |= bit;
     }
     private static bool IsButtonUp(int message) => message is 0x202 or 0x205 or 0x208 or 0x20C;
     private static int ButtonNumber(Message message) => message.Msg switch

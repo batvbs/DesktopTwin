@@ -94,25 +94,25 @@ internal sealed class RelativeInputController : IDisposable
         }
 
         if (!CaptureReleaseGesture.IsCaptureClick(message) || !ViewportLockAvailable()
-            || _viewportEngaged || _pendingViewportLock is not null)
+            || _viewportEngaged || _pendingViewportLock is not null || !IsForeground())
             return;
 
         // 等 RDP 处理原生按下消息后再锁住光标，保留控件自己的点击和拖拽捕获。
-        _pendingViewportLock = _window.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(EngageViewport));
+        _pendingViewportLock = _window.Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(EngageViewport));
     }
 
     private void EngageViewport()
     {
         _pendingViewportLock = null;
         if (_disposed || !ViewportLockAvailable() || _gesture.Released || RawMouseNative.GetAsyncKeyState(0x12) < 0
-            || !IsForeground() || !ChildSessionNativeMethods.IsRdpInputWindowFocused(_host.Handle)
-            || !TryGetViewportBounds(out var bounds) || !CursorInput.TryCursor(out var point)
-            || !Contains(bounds, point))
+            || !IsForeground() || !TryGetViewportBounds(out var bounds))
             return;
 
-        _viewportEngaged = Captured || _capture.TryConstrainViewport(bounds);
-        if (_viewportEngaged)
-            _poll.Interval = RelativeInputActivity.CaptureInterval;
+        // 到这里时指针可能已越过窗口边缘。按下事件来自 RDP 画面，仍应完成锁定。
+        _viewportEngaged = true;
+        if (!Captured)
+            _capture.TryConstrainViewport(bounds);
+        _poll.Interval = RelativeInputActivity.CaptureInterval;
     }
 
     private void DisengageViewport()
@@ -160,18 +160,17 @@ internal sealed class RelativeInputController : IDisposable
             Failure = null;
         }
 
-        if ((!relativeEnabled && !viewportEnabled) || _service.ChildSessionId is not { } id)
+        if (!relativeEnabled && !viewportEnabled)
         {
             StopSession();
             return;
         }
 
-        if (_sessionId != id && (_session is not null || _starting is not null))
-            StopSession();
-        if (!relativeEnabled && (_session is not null || _starting is not null))
+        var id = _service.ChildSessionId;
+        if ((!relativeEnabled || _sessionId != id) && (_session is not null || _starting is not null))
             StopRelativeSession();
-        if (relativeEnabled && _session is null && _starting is null && !_failed)
-            _ = StartSessionAsync(id);
+        if (relativeEnabled && id is { } sessionId && _session is null && _starting is null && !_failed)
+            _ = StartSessionAsync(sessionId);
 
         if (_session?.Failure is { } failure)
             Fail(new InvalidOperationException(failure));
@@ -217,7 +216,7 @@ internal sealed class RelativeInputController : IDisposable
 
         var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
         _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
-        if (alt || _gesture.Released || !ChildSessionNativeMethods.IsRdpInputWindowFocused(_host.Handle))
+        if (alt || _gesture.Released)
         {
             DisengageViewport();
             ReleasePointer();
@@ -233,8 +232,8 @@ internal sealed class RelativeInputController : IDisposable
         }
 
         var relativeCapture = relativeReady && !_requiresFreshStatus && Status?.CursorVisible == false
-            && Contains(bounds, CursorInput.Cursor())
-            && (Captured || (!_capture.HasLegacyButtons && !AnyMouseButtonDown()));
+            && ChildSessionNativeMethods.HasRdpClientFocus(_host.Handle)
+            && (Captured || (Contains(bounds, CursorInput.Cursor()) && (_capture.HasLegacyButtons || !AnyMouseButtonDown())));
         if (relativeCapture)
         {
             _viewportEngaged = viewportEnabled;
@@ -244,7 +243,7 @@ internal sealed class RelativeInputController : IDisposable
         else if (viewportEnabled && _viewportEngaged)
         {
             if (Captured) ReleasePointer();
-            _viewportEngaged = _capture.TryConstrainViewport(bounds);
+            _capture.TryConstrainViewport(bounds);
         }
         else
         {

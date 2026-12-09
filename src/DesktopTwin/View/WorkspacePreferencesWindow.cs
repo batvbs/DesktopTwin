@@ -32,6 +32,7 @@ internal sealed class WorkspacePreferencesWindow : FluentWindow
         _session = session;
         _settings = settings;
         Title = Locale.Get("Workspace.Settings");
+        ExtendsContentIntoTitleBar = true;
         Width = 580;
         Height = 650;
         MinWidth = 470;
@@ -113,7 +114,12 @@ internal sealed class WorkspacePreferencesWindow : FluentWindow
             path => File.WriteAllText(path, AppLog.ReadRecent())));
         _panel.Children.Add(logs);
         _panel.Children.Add(_status);
-        Content = new ScrollViewer { Content = _panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var titleBar = new TitleBar { Title = Title, ShowClose = true, ShowMinimize = false, ShowMaximize = false };
+        var layout = new DockPanel();
+        DockPanel.SetDock(titleBar, Dock.Top);
+        layout.Children.Add(titleBar);
+        layout.Children.Add(new ScrollViewer { Content = _panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Content = layout;
     }
 
     private void SaveFile(string filter, string fileName, Action<string> save)

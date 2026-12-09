@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using DesktopTwin.Input;
 using DesktopTwin.Interop;
 
 namespace DesktopTwin.Tests;
@@ -12,6 +13,46 @@ public sealed class RdpCaptureGestureTests
 
     [Fact]
     public void MessageFilterObservesNestedRdpMouseWindowsBeforeNativePreprocessing() => RunOnSta(CheckNestedFilter);
+
+    [Fact]
+    public void SwitchingToRelativeMotionDuringDragLeavesTheNativeButtonReleaseIntact() => RunOnSta(() =>
+    {
+        var window = new MouseWindow();
+        window.CreateHandle(new System.Windows.Forms.CreateParams { Parent = (nint)(-3) });
+        try
+        {
+            var relayed = new List<InputPacket>();
+            using var capture = new RelativeMouseCapture(packet => { relayed.Add(packet); return true; }, (_, _, _) => { });
+            capture.Observe(window.Handle, window.Handle);
+            Dispatch(window.Handle, 0x204, 2, 0);
+
+            Assert.True(capture.HasLegacyButtons);
+            Assert.True(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(window.Handle, 0x200, 2, 0)));
+            var rightUp = System.Windows.Forms.Message.Create(window.Handle, 0x205, 0, 0);
+            Assert.False(capture.TryHandleRelativeMouse(rightUp));
+            SendMessage(window.Handle, rightUp.Msg, rightUp.WParam, rightUp.LParam);
+            Assert.Equal(new[] { 0x204, 0x205 }, window.MouseMessages.Select(message => message.Item1));
+            Assert.Empty(relayed);
+            Assert.False(capture.HasLegacyButtons);
+
+            Assert.True(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(window.Handle, 0x201, 1, 0)));
+            Assert.True(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(window.Handle, 0x202, 0, 0)));
+            Assert.Equal(new[] { new InputPacket(InputOperation.Button, 1, 1), new InputPacket(InputOperation.Button, 1, 0) }, relayed);
+        }
+        finally { window.DestroyHandle(); }
+    });
+
+    [Fact]
+    public void RejectedRelativeClickFallsThroughToTheNativeWindow() => RunOnSta(() =>
+    {
+        var released = false;
+        using var capture = new RelativeMouseCapture(_ => false, (_, _, _) => { }, () => released = true);
+        Assert.False(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(0, 0x201, 1, 0)));
+        Assert.True(released);
+        Assert.True(capture.HasLegacyButtons);
+        Assert.False(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(0, 0x202, 0, 0)));
+        Assert.False(capture.HasLegacyButtons);
+    });
 
     [Fact]
     public void RegisteredMouseSizeQueryIsNotTreatedAsFailure()
