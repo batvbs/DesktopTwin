@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 
 namespace DesktopTwin.Input;
 
@@ -43,8 +43,11 @@ internal sealed class CaptureReleaseGesture
 
             if (AltHeld && ControlHeld) Released = true;
         }
-        if ((message is 0x201 or 0x203) && !AltHeld && !physicalAlt) Released = false;
+        if (IsCaptureClick(message) && !AltHeld && !physicalAlt) Released = false;
     }
+
+    internal static bool IsCaptureClick(int message) =>
+        message is 0x201 or 0x203 or 0x204 or 0x206 or 0x207 or 0x209 or 0x20B or 0x20D;
 
     internal void ClearModifiers()
     {

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -29,6 +29,7 @@ internal sealed class RelativeInputController : IDisposable
     private bool _failed;
     private bool _disposed;
     private bool _foregroundActive;
+    private bool _viewportEngaged;
     private long _foregroundExchangeWatermark;
     private bool _requiresFreshStatus;
     internal bool Captured => _capture.Active;
@@ -55,6 +56,8 @@ internal sealed class RelativeInputController : IDisposable
         window.Activated += OnActivityChanged;
         window.Deactivated += OnActivityChanged;
         window.StateChanged += OnActivityChanged;
+        window.LocationChanged += OnActivityChanged;
+        window.SizeChanged += OnActivityChanged;
         window.IsVisibleChanged += OnVisibility;
     }
     /// <summary>
@@ -80,8 +83,24 @@ internal sealed class RelativeInputController : IDisposable
 
     private void ObserveGesture(int message, int key, bool alt)
     {
-        _gesture.ObserveMessage(message, key, alt || Status?.CursorVisible == true);
-        if (_gesture.Released) ReleasePointer();
+        _gesture.ObserveMessage(message, key, alt);
+        var pressingAlt = (message is 0x100 or 0x104) && (key is 0x12 or 0xA4 or 0xA5);
+        if (_gesture.Released || alt || pressingAlt)
+        {
+            _viewportEngaged = false;
+            ReleasePointer();
+            return;
+        }
+
+        if (!CaptureReleaseGesture.IsCaptureClick(message) || !ViewportLockAvailable() || !IsForeground()
+            || !TryGetViewportBounds(out var bounds) || !CursorInput.TryCursor(out var point)
+            || !Contains(bounds, point))
+            return;
+
+        // 第一次按键也可能立刻开始拖动，所以在转发这一条 RDP 消息之前就限制区域。
+        _viewportEngaged = Captured || _capture.TryConstrainViewport(bounds);
+        if (_viewportEngaged)
+            _poll.Interval = RelativeInputActivity.CaptureInterval;
     }
 
     private void Poll(object? sender, EventArgs e) => Synchronize();
@@ -99,105 +118,138 @@ internal sealed class RelativeInputController : IDisposable
         bool connected) =>
         enabled && !watchMode && loginComplete && connected;
 
+    private bool IsForeground()
+    {
+        var handle = new WindowInteropHelper(_window).Handle;
+        return handle != 0 && _window.IsVisible && _window.WindowState != WindowState.Minimized
+            && ChildSessionNativeMethods.GetForegroundWindow() == handle;
+    }
+
+    private bool ViewportLockAvailable() => ShouldRun(
+        _settings.Current.Session.ConfinePointerToViewport, _settings.Current.Session.WatchMode,
+        _service.IsLoginComplete, _service.ConnectedState == 1);
+
     private void Update()
     {
-        var enabled = _settings.Current.Session.RelativeMouseMode;
-        var watchMode = _settings.Current.Session.WatchMode;
-        if (!ShouldRun(enabled, watchMode, _service.IsLoginComplete, _service.ConnectedState == 1))
+        var settings = _settings.Current.Session;
+        var relativeEnabled = ShouldRun(
+            settings.RelativeMouseMode, settings.WatchMode, _service.IsLoginComplete, _service.ConnectedState == 1);
+        var viewportEnabled = ViewportLockAvailable();
+        if (!settings.RelativeMouseMode || settings.WatchMode)
         {
-            // 观看模式/关闭游戏鼠标时彻底停止通道；登录未完成时先不启动，
-            // 避免接收端尚未就绪就失败并弹出无意义通知。
-            if (!enabled || watchMode)
-            {
-                _failed = false;
-                Failure = null;
-            }
+            _failed = false;
+            Failure = null;
+        }
 
+        if ((!relativeEnabled && !viewportEnabled) || _service.ChildSessionId is not { } id)
+        {
             StopSession();
             return;
         }
 
-        var id = _service.ChildSessionId;
-        if (id is null)
-        { StopSession(); return; }
-        if (_sessionId != id && (_session is not null || _starting is not null)) StopSession();
-        var session = _session;
-        if (session is null)
-        {
-            _poll.Stop();
-            if (_starting is null && !_failed) _ = StartSessionAsync(id.Value);
-            return;
-        }
-        if (session.Failure is { } failure) { Fail(new InvalidOperationException(failure)); return; }
-        var handle = new WindowInteropHelper(_window).Handle;
-        var foreground = _window.IsVisible && _window.WindowState != WindowState.Minimized
-            && ChildSessionNativeMethods.GetForegroundWindow() == handle;
-        if (!foreground || !session.Ready)
+        if (_sessionId != id && (_session is not null || _starting is not null))
+            StopSession();
+        if (!relativeEnabled && (_session is not null || _starting is not null))
+            StopRelativeSession();
+        if (relativeEnabled && _session is null && _starting is null && !_failed)
+            _ = StartSessionAsync(id);
+
+        if (_session?.Failure is { } failure)
+            Fail(new InvalidOperationException(failure));
+
+        if (!IsForeground())
         {
             _foregroundActive = false;
             _poll.Stop();
-            // 先撤销租约，再释放指针：ReleaseForegroundLease 需要短暂
-            // 放行一个释放包，不能被紧接着的 authorize(false) 清掉。
             _activity.Update(false, false, false);
             Release();
             return;
         }
 
-        if (!_foregroundActive)
+        if (_session is { Ready: true } session && !_foregroundActive)
         {
-            // 重新回到前台后，后台期间缓存的光标/菜单状态可能已经过期。
-            // 记录交换水位：只有回到前台之后才发起的交换，其回复才可信，
-            // 请求前已在途的旧回复即使稍后到达也不能采用。
             _foregroundActive = true;
             _foregroundExchangeWatermark = session.ExchangeSequence;
             _requiresFreshStatus = true;
         }
 
-        var inputAvailable = UpdateCapture();
-        // 键盘仍由 RDP 原生输入转发；这里只根据鼠标捕获状态决定是否授权相对输入。
-        _activity.Update(true, Captured, false, inputAvailable);
-        if (_activity.PollInterval is { } interval && _poll.Interval != interval) _poll.Interval = interval;
+        var inputAvailable = UpdateCapture(viewportEnabled);
+        _activity.Update(_session?.Ready == true, Captured, false, inputAvailable);
+        var interval = _activity.PollInterval ?? RelativeInputActivity.DiscoveryInterval;
+        if (_viewportEngaged && viewportEnabled && interval > RelativeInputActivity.CaptureInterval)
+            interval = RelativeInputActivity.CaptureInterval;
+        if (_poll.Interval != interval) _poll.Interval = interval;
         _poll.Start();
     }
-    private bool UpdateCapture()
+
+    private bool UpdateCapture(bool viewportEnabled)
     {
-        if (_requiresFreshStatus)
+        var inputWindow = ChildSessionNativeMethods.GetRdpInputWindow(_host.Handle);
+        if (inputWindow == 0 || !TryGetViewportBounds(out var bounds))
         {
-            if (Status is not { } fresh || fresh.Exchange <= _foregroundExchangeWatermark)
-            {
-                // 此时 inputAvailable=false 会让 RelativeInputActivity 跳过状态请求，
-                // 必须在这里主动要一份新状态，否则前台恢复后会一直等不到。
-                _session?.RequestStatus();
-                return false;
-            }
-
-            _requiresFreshStatus = false;
-        }
-
-        var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
-        _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
-        if (alt && Captured)
-        {
-            // Alt 会临时把鼠标交还给原生 RDP。必须立即结束相对捕获，
-            // 否则原生收到按下、过滤器收到抬起，消息会不配对。
-            ReleasePointer();
+            Release();
+            _capture.Detach();
             return false;
         }
 
-        var inputWindow = ChildSessionNativeMethods.GetRdpInputWindow(_window.RdpHost.Handle);
-        if (inputWindow == 0) { Release(); return false; }
-        _capture.Observe(inputWindow, _window.RdpHost.Handle);
-        WindowNativeMethods.TryGetWindowRect(_window.RdpHost.Handle, out var bounds);
-        var point = CursorInput.Cursor();
-        var inside = point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
-        var capture = !alt && !_gesture.Released && Status?.CursorVisible == false && inside
-            && (Captured || (!_capture.HasLegacyButtons && !AnyMouseButtonDown()))
-            && ChildSessionNativeMethods.IsRdpInputWindowFocused(_window.RdpHost.Handle);
-        if (!capture) { ReleasePointer(); return true; }
-        _capture.Start(inputWindow, bounds);
-        _capture.Constrain(bounds);
+        if (_capture.Observe(inputWindow, _host.Handle))
+            _viewportEngaged = false;
+
+        var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
+        _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
+        if (alt || _gesture.Released || !ChildSessionNativeMethods.IsRdpInputWindowFocused(_host.Handle))
+        {
+            _viewportEngaged = false;
+            ReleasePointer();
+            return true;
+        }
+
+        var relativeReady = _session?.Ready == true;
+        if (relativeReady && _requiresFreshStatus)
+        {
+            if (Status is { } fresh && fresh.Exchange > _foregroundExchangeWatermark)
+                _requiresFreshStatus = false;
+            else
+                _session?.RequestStatus();
+        }
+
+        var relativeCapture = relativeReady && !_requiresFreshStatus && Status?.CursorVisible == false
+            && Contains(bounds, CursorInput.Cursor())
+            && (Captured || (!_capture.HasLegacyButtons && !AnyMouseButtonDown()));
+        if (relativeCapture)
+        {
+            _viewportEngaged = viewportEnabled;
+            _capture.Start(inputWindow, bounds);
+            _capture.ConstrainCenter(bounds);
+        }
+        else if (viewportEnabled && _viewportEngaged)
+        {
+            if (Captured) ReleasePointer();
+            _viewportEngaged = _capture.TryConstrainViewport(bounds);
+        }
+        else
+        {
+            ReleasePointer();
+        }
+
+        return !relativeReady || !_requiresFreshStatus;
+    }
+
+    private bool TryGetViewportBounds(out WindowNativeMethods.NativeRect bounds)
+    {
+        bounds = default;
+        if (!_host.IsHandleCreated
+            || !ChildSessionNativeMethods.TryGetClientRect(_host.Handle, out var width, out var height)
+            || !ChildSessionNativeMethods.TryGetClientOrigin(_host.Handle, out var left, out var top))
+            return false;
+
+        bounds = new WindowNativeMethods.NativeRect { Left = left, Top = top, Right = left + width, Bottom = top + height };
         return true;
     }
+
+    private static bool Contains(WindowNativeMethods.NativeRect bounds, (int X, int Y) point) =>
+        point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
+
     private async Task StartSessionAsync(uint id)
     {
         using var start = new CancellationTokenSource();
@@ -262,7 +314,7 @@ internal sealed class RelativeInputController : IDisposable
             return;
         }
 
-        StopSession();
+        StopRelativeSession();
         Synchronize();
     }
 
@@ -270,7 +322,7 @@ internal sealed class RelativeInputController : IDisposable
     {
         Failure = error.GetBaseException().Message;
         _failed = true;
-        StopSession();
+        StopRelativeSession();
         AppLog.Warn("会话内游戏鼠标不可用。", error);
         if (ShouldRun(
                 _settings.Current.Session.RelativeMouseMode,
@@ -296,6 +348,7 @@ internal sealed class RelativeInputController : IDisposable
     }
     private void Release()
     {
+        _viewportEngaged = false;
         ReleasePointer();
         _capture.ClearLegacyButtons();
         _gesture.ClearModifiers();
@@ -304,8 +357,14 @@ internal sealed class RelativeInputController : IDisposable
     {
         _poll.Stop();
         Release();
-        _activity.Update(false, false, false);
         _capture.Detach();
+        StopRelativeSession();
+    }
+
+    private void StopRelativeSession()
+    {
+        if (Captured) ReleasePointer();
+        _activity.Update(false, false, false);
         _starting?.Cancel();
         _session?.Dispose();
         _session = null;
@@ -326,6 +385,8 @@ internal sealed class RelativeInputController : IDisposable
         _window.Activated -= OnActivityChanged;
         _window.Deactivated -= OnActivityChanged;
         _window.StateChanged -= OnActivityChanged;
+        _window.LocationChanged -= OnActivityChanged;
+        _window.SizeChanged -= OnActivityChanged;
         _window.IsVisibleChanged -= OnVisibility;
         StopSession();
         _capture.Dispose();

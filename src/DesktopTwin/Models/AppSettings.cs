@@ -166,6 +166,8 @@ public sealed class SessionSettings
     /// </summary>
     public bool RelativeMouseMode { get; set; }
 
+    public bool ConfinePointerToViewport { get; set; } = true;
+
     /// <summary>
     /// 硬件加速：连接时请求 RDP 共享帧缓冲与硬件解码。
     /// 默认关闭；切换需要重连。属性不被服务端接受时会自动回退。

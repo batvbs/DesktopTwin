@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Windows.Forms;
 using DesktopTwin.Input;
@@ -27,9 +27,10 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     internal void ClearLegacyButtons() => _legacyButtons = 0;
     internal bool Active { get; private set; }
 
-    internal void Observe(nint inputWindow, nint surface)
+    internal bool Observe(nint inputWindow, nint surface)
     {
-        if (Handle != inputWindow)
+        var replaced = Handle != inputWindow;
+        if (replaced)
         {
             // 输入窗口已变化：若还有活动捕获，先让接收端释放按住的
             // 相对鼠标按键，再解绑旧窗口，避免把拖拽状态带到新控件。
@@ -38,9 +39,12 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             AssignHandle(inputWindow);
         }
         _surface = surface;
-        if (_filterAttached) return;
-        Application.AddMessageFilter(this);
-        _filterAttached = true;
+        if (!_filterAttached)
+        {
+            Application.AddMessageFilter(this);
+            _filterAttached = true;
+        }
+        return replaced;
     }
     internal void Start(nint inputWindow, WindowNativeMethods.NativeRect bounds)
     {
@@ -66,7 +70,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             _registrationWindow = inputWindow;
             Active = true;
             _deltas.Reset();
-            Constrain(bounds);
+            ConstrainCenter(bounds);
         }
         catch
         {
@@ -74,31 +78,50 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             throw;
         }
     }
-    internal void Constrain(WindowNativeMethods.NativeRect bounds)
+    internal void ConstrainCenter(WindowNativeMethods.NativeRect bounds)
     {
         var x = bounds.Left + (bounds.Right - bounds.Left) / 2;
         var y = bounds.Top + (bounds.Bottom - bounds.Top) / 2;
-        // 目标点没变也要确认裁剪区仍是我们设的；别的程序可能已经改掉它。
-        if (_ownsClip && _clip.Left == x && _clip.Top == y
-            && RawMouseNative.GetClipCursor(out var current)
-            && current.Left == _clip.Left && current.Top == _clip.Top
-            && current.Right == _clip.Right && current.Bottom == _clip.Bottom)
+        var center = new WindowNativeMethods.NativeRect
         {
-            return;
-        }
-        ReleaseConfinement();
-        var clip = new WindowNativeMethods.NativeRect
-        {
-            Left = x,
-            Top = y,
-            Right = x + 1,
-            Bottom = y + 1
+            Left = x, Top = y, Right = x + 1, Bottom = y + 1
         };
+
+        if (OwnsCurrentClip(center))
+            return;
+
+        ReleaseConfinement();
         CursorInput.MoveTo(x, y);
-        if (!RawMouseNative.ClipCursor(ref clip)) throw new System.ComponentModel.Win32Exception();
-        _clip = clip;
-        _ownsClip = true;
+        if (!SetClip(center)) throw new System.ComponentModel.Win32Exception();
     }
+
+    // 普通 RDP 鼠标维持绝对坐标。只限制可活动区域，不把光标移动到中心。
+    internal bool TryConstrainViewport(WindowNativeMethods.NativeRect bounds)
+    {
+        if (OwnsCurrentClip(bounds) || SetClip(bounds))
+            return true;
+
+        ReleaseConfinement();
+        return false;
+    }
+
+    private bool OwnsCurrentClip(WindowNativeMethods.NativeRect bounds) =>
+        _ownsClip && SameClip(_clip, bounds) && RawMouseNative.GetClipCursor(out var current)
+        && SameClip(current, _clip);
+
+    private bool SetClip(WindowNativeMethods.NativeRect bounds)
+    {
+        if (!RawMouseNative.ClipCursor(ref bounds))
+            return false;
+
+        _clip = bounds;
+        _ownsClip = true;
+        return true;
+    }
+
+    private static bool SameClip(WindowNativeMethods.NativeRect first, WindowNativeMethods.NativeRect second) =>
+        first.Left == second.Left && first.Top == second.Top
+        && first.Right == second.Right && first.Bottom == second.Bottom;
     private void ReleaseConfinement()
     {
         if (!_ownsClip) return;
@@ -107,8 +130,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             // 读不到当前裁剪区就无法确认状态，保留所有权等下次重试。
             return;
         }
-        if (current.Left != _clip.Left || current.Top != _clip.Top
-            || current.Right != _clip.Right || current.Bottom != _clip.Bottom)
+        if (!SameClip(current, _clip))
         {
             // 已被别的程序替换，不再归我们所有。
             _ownsClip = false;
@@ -215,7 +237,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 else _legacyButtons |= bit;
             }
         }
-        if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105 or 0x201 or 0x203)
+        if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105 || CaptureReleaseGesture.IsCaptureClick(message.Msg))
             observe(message.Msg, (int)message.WParam, alt);
     }
     protected override void WndProc(ref Message message)

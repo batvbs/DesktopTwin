@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Interop;
+using DesktopTwin.View;
+using Size = System.Drawing.Size;
 using DesktopTwin.Interop;
 using DesktopTwin.Localization;
 using DesktopTwin.Models;
@@ -87,8 +90,23 @@ public sealed partial class ChildSessionService
             + (_workspaceCaptureObservation is { } observation ? $"\n{observation}" : string.Empty);
     }
 
+    private void WarmUpScreenshotForBackground(MainWindow window)
+    {
+        if (!_settings.Current.Mcp.Enabled || Workspace.Performance == WorkspacePerformance.Saver
+            || !window.IsVisible || window.WindowState == WindowState.Minimized || !window.RdpHost.LoginComplete)
+            return;
+
+        var handle = new WindowInteropHelper(window).Handle;
+        RdpWgcCapture.WarmUp(handle);
+        if (TryGetRdpControlCrop(window.RdpHost, handle, out var crop))
+            RdpWgcCapture.SetControlCrop(handle, crop);
+    }
+
     private void UpdateWorkspaceStatus()
     {
+        if (WorkspaceGraphicsEnabled && _desktopWindow is { IsVisible: true } visible
+            && visible.WindowState != WindowState.Minimized)
+            RdpWgcCapture.RetireIdleCapture(new WindowInteropHelper(visible).Handle);
         var interactive = IsDesktopVisible || IsConnectionAttemptInProgress();
         _statusTimer.Interval = TimeSpan.FromMilliseconds(interactive ? 500
             : Workspace.Performance == WorkspacePerformance.Saver ? 5000 : 2500);

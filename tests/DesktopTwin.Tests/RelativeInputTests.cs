@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using DesktopTwin.Input;
 
 namespace DesktopTwin.Tests;
@@ -34,6 +34,18 @@ public sealed class RelativeInputTests
         gesture.ClearModifiers();
         Assert.True(gesture.Released);
         gesture.ObserveMessage(0x203, 1, false);
+        Assert.False(gesture.Released);
+    }
+
+    [Fact]
+    public void RightDragCanRecaptureAfterReleaseButNotWithAltHeld()
+    {
+        var gesture = new CaptureReleaseGesture();
+        gesture.ObserveModifiers(true, true);
+        gesture.ObserveModifiers(false, false);
+        gesture.ObserveMessage(0x204, 2, true);
+        Assert.True(gesture.Released);
+        gesture.ObserveMessage(0x204, 2, false);
         Assert.False(gesture.Released);
     }
 

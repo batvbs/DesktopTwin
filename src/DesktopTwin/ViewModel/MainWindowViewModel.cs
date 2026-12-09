@@ -10,10 +10,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DesktopTwin.Interop;
 using DesktopTwin.Localization;
 using DesktopTwin.Models;
 using DesktopTwin.Services;
@@ -2626,6 +2628,17 @@ public partial class MainWindowViewModel : ObservableObject
             enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
     }
 
+    public bool IsViewportMouseLockEnabled => _settings.Current.Session.ConfinePointerToViewport;
+
+    [RelayCommand]
+    private void ToggleViewportMouseLock()
+    {
+        _settings.Current.Session.ConfinePointerToViewport = !IsViewportMouseLockEnabled;
+        _settings.SaveSoon();
+        OnPropertyChanged(nameof(IsViewportMouseLockEnabled));
+        _childSessionService.RefreshState();
+    }
+
     [RelayCommand]
     private void ToggleRelativeMouseMode()
     {
@@ -3240,6 +3253,8 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     private async Task<string> GetDisplayDiagnosticsAsync(CancellationToken cancellationToken)
     {
+        var sessionId = _childSessionService.IsLoginComplete ? _childSessionService.ChildSessionId : null;
+        var frameCounters = RdpFrameCounters.ReadAsync(sessionId, cancellationToken);
         ChildSessionDisplay? display = null;
         try
         {
@@ -3251,6 +3266,12 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         var window = _childSessionService.DesktopWindow;
+        var counters = await frameCounters;
+        if (sessionId != _childSessionService.ChildSessionId || !_childSessionService.IsLoginComplete)
+            counters = null;
+
+        var primaryRate = DisplayRefreshRate.Primary;
+        var windowRate = window is null ? null : DisplayRefreshRate.ForWindow(new WindowInteropHelper(window).Handle);
         var unavailable = Locale.Get("Diag.Display.Unavailable");
         string FormatSize(System.Drawing.Size? size) =>
             size is { Width: > 0, Height: > 0 } pixels ? $"{pixels.Width} × {pixels.Height}" : unavailable;
@@ -3264,6 +3285,13 @@ public partial class MainWindowViewModel : ObservableObject
             Line("Diag.Display.Window", FormatSize(window?.OuterWindowPixelSize)),
             Line("Diag.Display.Viewport", FormatSize(window?.DisplayedClientPixelSize)),
             Line("Diag.Display.Dpi", display is null ? unavailable : $"{display.Dpi / 96d:P0}"),
+            Line("Diag.Display.PrimaryRefresh", primaryRate is { } primary ? $"{primary} Hz" : unavailable),
+            Line("Diag.Display.WindowRefresh", windowRate is { } refresh ? $"{refresh} Hz" : unavailable),
+            Line("Diag.Display.RdpFps", counters?.Output is { } output ? $"{output} FPS" : unavailable),
+            Line("Diag.Display.RdpInputFps", counters?.Input is { } input ? $"{input} FPS" : unavailable),
+            counters is null ? Locale.Get("Diag.Display.NoRdpCounters") : Locale.Format("Diag.Display.RdpDrops",
+                counters.ServerSkipped?.ToString() ?? "—", counters.ClientSkipped?.ToString() ?? "—",
+                counters.NetworkSkipped?.ToString() ?? "—"),
             string.Empty,
             await GetWorkspaceDiagnosticAsync(cancellationToken));
     }

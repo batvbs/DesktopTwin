@@ -1003,6 +1003,8 @@ public sealed partial class ChildSessionService : IDisposable
     {
         ThrowIfDisposed();
         _windowHiddenByUser = true;
+        if (WorkspaceGraphicsEnabled && _desktopWindow is { } window)
+            WarmUpScreenshotForBackground(window);
         _desktopWindow?.Hide();
         if (!_settings.Current.Mcp.Enabled)
             RdpWgcCapture.ResetAll();
@@ -2432,7 +2434,6 @@ public sealed partial class ChildSessionService : IDisposable
                     return ScreenshotFailure("无法读取窗口或 RDP 控件的位置。");
                 }
 
-                RdpWgcCapture.SetControlCrop(hwnd, controlCrop);
             }
 
             var hostWidth = controlCrop.Width;
@@ -2484,6 +2485,7 @@ public sealed partial class ChildSessionService : IDisposable
             var capture = await RdpWgcCapture
                 .CaptureAsync(hwnd, crop, scaleKey, cancellationToken)
                 .ConfigureAwait(true);
+            RdpWgcCapture.SetControlCrop(hwnd, controlCrop);
             if (!capture.Success)
             {
                 _workspaceCaptureObservation = capture.Error ?? Locale.Get("Workspace.NoFrame");
@@ -4121,21 +4123,9 @@ public sealed partial class ChildSessionService : IDisposable
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
 
-        // WGC 只服务于 MCP 截图。MCP 关闭时不要预热，避免无谓地启动常驻捕获。
-        // 启用后第一次截图会按需建立会话，不需要在这里提前付出成本。
-        if (_settings.Current.Mcp.Enabled && Workspace.Performance != WorkspacePerformance.Saver
-            && _desktopWindow is { IsVisible: true } captureWindow)
-        {
-            var captureHandle = new WindowInteropHelper(captureWindow).Handle;
-            if (captureHandle != IntPtr.Zero)
-            {
-                RdpWgcCapture.WarmUp(captureHandle);
-                if (TryGetRdpControlCrop(captureWindow.RdpHost, captureHandle, out var crop))
-                {
-                    RdpWgcCapture.SetControlCrop(captureHandle, crop);
-                }
-            }
-        }
+        // 交互图形加速路径按需建立截图帧池，避免登录后持续捕获正在运行的游戏。
+        if (!WorkspaceGraphicsEnabled && _desktopWindow is { } captureWindow)
+            WarmUpScreenshotForBackground(captureWindow);
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         var settingsReconnectDeferred = rdpHost.NeedsDeferredReconnect;

@@ -642,6 +642,17 @@ internal static class ChildSessionNativeMethods
     /// <summary>
     /// 读会话的登录用户名。取不到时返回空串。
     /// </summary>
+    internal static string? QuerySessionStationName(uint sessionId)
+    {
+        const int wtsWinStationName = 6;
+        if (!WTSQuerySessionInformationW(CurrentServerHandle, sessionId, wtsWinStationName,
+                out var buffer, out _) || buffer == IntPtr.Zero)
+            return null;
+
+        try { return Marshal.PtrToStringUni(buffer); }
+        finally { WTSFreeMemory(buffer); }
+    }
+
     private static string QuerySessionUserName(uint sessionId) =>
         TryQuerySessionUserName(sessionId, out var userName) ? userName : string.Empty;
 

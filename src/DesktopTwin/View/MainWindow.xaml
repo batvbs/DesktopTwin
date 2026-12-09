@@ -307,6 +307,11 @@
                                                  ToolTip="{loc:Loc Menu.LocalGraphicsAcceleration.ToolTip}" />
                                 </ui:MenuItem>
                                 <ui:MenuItem Header="{loc:Loc Menu.Shortcuts}">
+                                    <ui:MenuItem Command="{Binding ToggleViewportMouseLockCommand}"
+                                                 Header="{loc:Loc Menu.ViewportMouseLock}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding IsViewportMouseLockEnabled, Mode=OneWay}"
+                                                 ToolTip="{loc:Loc Menu.ViewportMouseLock.ToolTip}" />
                                     <ui:MenuItem Command="{Binding ToggleRelativeMouseModeCommand}"
                                                  Header="{loc:Loc Menu.RelativeMouseMode}"
                                                  IsCheckable="True"

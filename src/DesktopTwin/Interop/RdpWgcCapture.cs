@@ -24,12 +24,13 @@ namespace DesktopTwin.Interop;
 /// - 窗口大于屏幕、部分在屏幕外、被其他窗口遮挡时，仍能拿到完整物理像素表面；
 /// - 窗口最小化/隐藏后，新建 capture item 不可用；但如果在可见时已经建立
 ///   capture session，仍能继续取到帧；
-/// - 因此这里缓存常驻 session：可见时预热，最小化/隐藏时优先复用，避免
-///   为了截图把窗口拉到前台。
+/// - 截图按需建立，在隐藏前可预热，并优先复用已存在的会话。
+/// - 开启本机图形加速时可释放可见窗口闲置的帧池，以免与交互画面争用 GPU。
 /// </summary>
 internal static class RdpWgcCapture
 {
     private const int D3D11SdkVersion = 7;
+    private const long VisibleIdleCaptureMilliseconds = 12_000;
     private const uint D3D11CreateDeviceBgraSupport = 0x20;
     private const int DriverTypeHardware = 1;
     private const int DriverTypeWarp = 5;
@@ -92,6 +93,7 @@ internal static class RdpWgcCapture
         public Rectangle? ControlCrop;
 
         private int _references;
+        private long _lastUsedAt = Environment.TickCount64;
         private int _retired;
         private int _disposed;
 
@@ -100,8 +102,12 @@ internal static class RdpWgcCapture
             Interlocked.Increment(ref _references);
         }
 
+        public bool IsIdle => Volatile.Read(ref _references) == 0
+            && Environment.TickCount64 - Volatile.Read(ref _lastUsedAt) >= VisibleIdleCaptureMilliseconds;
+
         public void Release()
         {
+            Volatile.Write(ref _lastUsedAt, Environment.TickCount64);
             if (Interlocked.Decrement(ref _references) == 0
                 && Volatile.Read(ref _retired) != 0)
             {
@@ -155,6 +161,21 @@ internal static class RdpWgcCapture
         {
             AppLog.Warn("预热 Windows.Graphics.Capture 会话失败。", exception);
         }
+    }
+
+    internal static void RetireIdleCapture(IntPtr topLevelWindow)
+    {
+        CaptureSession expired;
+        lock (SessionSync)
+        {
+            if (!Sessions.TryGetValue(topLevelWindow, out var current) || !current.IsIdle)
+                return;
+
+            Sessions.Remove(topLevelWindow);
+            expired = current;
+        }
+
+        expired.Retire();
     }
 
     public static bool HasSession(IntPtr topLevelWindow)
