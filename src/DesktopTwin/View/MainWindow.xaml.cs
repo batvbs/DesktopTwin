@@ -1596,17 +1596,21 @@ public partial class MainWindow : FluentWindow
             + $"smartSetting={session.SmartSizing}，"
             + $"视口保持宽高比={RdpViewport.KeepAspectRatio}。");
 
-        // 自动分辨率还停留在旧尺寸时，先把旧画面等比缩放到全屏（留黑边），
-        // 不铺满拉伸；自动分辨率的请求目标按视口/主桌面计算，不受这里的 letterbox 影响。
+        // 自动分辨率还停留在旧尺寸时，直接按 1:1 居中/裁剪，不启用 SmartSizing：
+        // 旧桌面和新显示器比例可能不同，缩放会让画面在切换瞬间被拉伸。
+        // 黑边或右侧/下边裁剪都可以接受；自动分辨率的请求目标按视口/主桌面计算，
+        // 不受这里的 1:1 布局影响。
         if (session.AutomaticDesktopSize
             && (desktopWidth != monitorWidth || desktopHeight != monitorHeight))
         {
-            _childSessionService.SetSmartSizing(true, persist: false);
-            ApplyLetterbox(
-                monitorWidth / dpi.DpiScaleX,
-                monitorHeight / dpi.DpiScaleY,
-                (double)desktopWidth / desktopHeight);
-            AppLog.Info("全屏缩放选择：自动分辨率等待切换 → 临时等比留边。");
+            _childSessionService.SetSmartSizing(false, persist: false);
+            RdpFormsHost.Margin = ComputeFullscreenOneToOneMargin(
+                desktopWidth,
+                desktopHeight,
+                effectiveClientWidth,
+                effectiveClientHeight,
+                dpi);
+            AppLog.Info("全屏缩放选择：自动分辨率等待切换 → 1:1 居中/裁剪，不缩放。");
             return;
         }
 
@@ -1683,9 +1687,8 @@ public partial class MainWindow : FluentWindow
     }
 
     /// <summary>
-    /// 全屏 1:1 且桌面分辨率等于显示器时，把 RDP 控件按桌面尺寸布置。
-    /// 客户区比桌面小多少，就让控件向右/下多伸出多少，由窗口裁掉：
-    /// 不缩放，也不会因为客户区小于桌面而出现 ActiveX 滚动条。
+    /// 全屏 1:1：可用区域大于桌面时居中留黑边；可用区域小于桌面时把控件
+    /// 向右/下撑出，由窗口裁掉。不缩放，也不会出现 ActiveX 滚动条。
     /// </summary>
     private void ApplyFullscreenOneToOneCrop(
         int desktopWidth,
@@ -1693,7 +1696,7 @@ public partial class MainWindow : FluentWindow
         int clientWidth,
         int clientHeight)
     {
-        RdpFormsHost.Margin = ComputeFullscreenOneToOneCropMargin(
+        RdpFormsHost.Margin = ComputeFullscreenOneToOneMargin(
             desktopWidth,
             desktopHeight,
             clientWidth,
@@ -1716,33 +1719,45 @@ public partial class MainWindow : FluentWindow
     }
 
     /// <summary>
-    /// 计算全屏 1:1 裁剪需要的负边距（DIP）。只处理客户区小于桌面的方向；
-    /// 客户区更大的方向不裁剪，沿用居中/黑边逻辑。
+    /// 计算 1:1 布局的边距（DIP）。可用区域更大时两侧/上下平分黑边；
+    /// 更小时右侧/下边使用负边距扩展控件，由窗口裁剪。
     /// </summary>
-    internal static Thickness ComputeFullscreenOneToOneCropMargin(
+    internal static Thickness ComputeFullscreenOneToOneMargin(
         int desktopWidth,
         int desktopHeight,
-        int clientWidth,
-        int clientHeight,
+        int availableWidth,
+        int availableHeight,
         DpiScale dpi)
     {
         if (desktopWidth <= 0
             || desktopHeight <= 0
-            || clientWidth <= 0
-            || clientHeight <= 0
+            || availableWidth <= 0
+            || availableHeight <= 0
             || dpi.DpiScaleX <= 0
             || dpi.DpiScaleY <= 0)
         {
             return new Thickness(0);
         }
 
-        var cropWidth = Math.Max(0, desktopWidth - clientWidth);
-        var cropHeight = Math.Max(0, desktopHeight - clientHeight);
-        return new Thickness(
-            0,
-            0,
-            -cropWidth / dpi.DpiScaleX,
-            -cropHeight / dpi.DpiScaleY);
+        var (left, right) = ComputeAxisMargin(desktopWidth, availableWidth, dpi.DpiScaleX);
+        var (top, bottom) = ComputeAxisMargin(desktopHeight, availableHeight, dpi.DpiScaleY);
+        return new Thickness(left, top, right, bottom);
+    }
+
+    private static (double Start, double End) ComputeAxisMargin(
+        int desktop,
+        int available,
+        double scale)
+    {
+        var delta = available - desktop;
+        if (delta >= 0)
+        {
+            var inset = delta / 2d / scale;
+            return (inset, inset);
+        }
+
+        // 桌面比可用区域大：只裁右侧/下边，避免滚动条。
+        return (0, delta / scale);
     }
 
     /// <summary>

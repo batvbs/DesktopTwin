@@ -10,12 +10,13 @@ public sealed class FullscreenLayoutTests
     [InlineData(1920, 1200, 1920, 1200, 1.0, 1.0, 0d, 0d, 0d, 0d)]
     [InlineData(1280, 2620, 1276, 2616, 2.0, 2.0, 0d, 0d, -2d, -2d)]
     [InlineData(1280, 2620, 1280, 2616, 1.0, 1.0, 0d, 0d, 0d, -4d)]
-    [InlineData(1280, 2620, 1284, 2624, 1.0, 1.0, 0d, 0d, 0d, 0d)]
-    public void OneToOneCropOnlyCoversMissingPixels(
+    [InlineData(1280, 2620, 1284, 2624, 1.0, 1.0, 2d, 2d, 2d, 2d)]
+    [InlineData(1280, 2620, 1284, 2616, 1.0, 1.0, 2d, 0d, 2d, -4d)]
+    public void OneToOneMarginCentersOrCrops(
         int desktopWidth,
         int desktopHeight,
-        int clientWidth,
-        int clientHeight,
+        int availableWidth,
+        int availableHeight,
         double dpiX,
         double dpiY,
         double expectedLeft,
@@ -23,11 +24,11 @@ public sealed class FullscreenLayoutTests
         double expectedRight,
         double expectedBottom)
     {
-        var margin = MainWindow.ComputeFullscreenOneToOneCropMargin(
+        var margin = MainWindow.ComputeFullscreenOneToOneMargin(
             desktopWidth,
             desktopHeight,
-            clientWidth,
-            clientHeight,
+            availableWidth,
+            availableHeight,
             new DpiScale(dpiX, dpiY));
 
         Assert.Equal(expectedLeft, margin.Left);
@@ -47,7 +48,7 @@ public sealed class FullscreenLayoutTests
         int clientWidth,
         int clientHeight)
     {
-        var margin = MainWindow.ComputeFullscreenOneToOneCropMargin(
+        var margin = MainWindow.ComputeFullscreenOneToOneMargin(
             desktopWidth,
             desktopHeight,
             clientWidth,
