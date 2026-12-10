@@ -106,12 +106,7 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _startupAppsEnabled;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
     private bool _isAdaptive = true;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(EffectiveKeepAspectRatio))]
-    private bool _keepAspectRatio = true;
 
     [ObservableProperty]
     private bool _isLocalGraphicsAccelerationEnabled;
@@ -222,7 +217,6 @@ public partial class MainWindowViewModel : ObservableObject
         _isTopmost = childSessionService.TopmostEnabled;
         _startupAppsEnabled = settings.Current.Session.StartupAppsEnabled;
         _isAdaptive = childSessionService.SmartSizingEnabled;
-        _keepAspectRatio = childSessionService.KeepAspectRatio;
         _isLocalGraphicsAccelerationEnabled = childSessionService.LocalGraphicsAccelerationEnabled;
         _normalWindowPosition = childSessionService.NormalWindowPosition;
         _smallWindowPosition = childSessionService.SmallWindowPosition;
@@ -510,14 +504,6 @@ public partial class MainWindowViewModel : ObservableObject
                 : 16d / 9d;
         }
     }
-
-    /// <summary>
-    /// 「保持宽高比」只在开启自适应缩放时生效。
-    /// 自动跟随窗口时，视口必须能跟着窗口任意变大/变小，不能被旧桌面比例限制；
-    /// 自动（全屏）和固定分辨率仍保留等比行为。
-    /// </summary>
-    public bool EffectiveKeepAspectRatio =>
-        KeepAspectRatio && IsAdaptive && !IsAutomaticWindowResolution;
 
     /// <summary>
     /// 断开 RDP 并注销分身会话，用于关闭窗口前的确认流程。
@@ -2540,7 +2526,6 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsCustomResolutionSelected));
         OnPropertyChanged(nameof(CurrentResolutionText));
         OnPropertyChanged(nameof(DesktopAspectRatio));
-        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
     }
 
     [RelayCommand]
@@ -2563,18 +2548,6 @@ public partial class MainWindowViewModel : ObservableObject
     {
         IsSmallWindowMode = !IsSmallWindowMode;
         SmallWindowResizeRequest++;
-    }
-
-    [RelayCommand]
-    private void ToggleKeepAspectRatio()
-    {
-        if (!Execute(() => _childSessionService.SetKeepAspectRatio(!KeepAspectRatio)))
-        {
-            return;
-        }
-
-        KeepAspectRatio = _childSessionService.KeepAspectRatio;
-        OnPropertyChanged(nameof(EffectiveKeepAspectRatio));
     }
 
     [RelayCommand]
@@ -3502,7 +3475,6 @@ public partial class MainWindowViewModel : ObservableObject
         var childSessionId = _childSessionService.ChildSessionId;
         IsTopmost = _childSessionService.TopmostEnabled;
         IsAdaptive = _childSessionService.SmartSizingEnabled;
-        KeepAspectRatio = _childSessionService.KeepAspectRatio;
         IsLocalGraphicsAccelerationEnabled = _childSessionService.LocalGraphicsAccelerationEnabled;
         SendSystemShortcutsToRemote = _childSessionService.SendSystemShortcutsToRemote;
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;

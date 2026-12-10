@@ -355,10 +355,10 @@ public partial class MainWindow : FluentWindow
                 dpi.DpiScaleX);
         }
 
-        // 自动（跟随窗口）+ 未开自适应：控件会被限制在当前桌面原生尺寸，
-        // 不能再用 ClientSize 当目标，否则窗口拖大时永远只看到旧尺寸。
-        // 这里改用视口可用区域算目标，远端更新后视口上限再跟着长大。
-        if (session.AutomaticDesktopSize && !session.SmartSizing)
+        // 自动（跟随窗口）一律按视口可用区域算目标，不能拿 RDP 控件客户区：
+        // 自适应留边会让控件小于视口，拿控件尺寸当目标会把远端分辨率锁在旧比例上。
+        // 全屏时视口就是整屏，自动分辨率同样按它算。
+        if (session.AutomaticDesktopSize)
         {
             if (RdpViewport.ActualWidth > 0 && RdpViewport.ActualHeight > 0)
             {
@@ -1374,17 +1374,16 @@ public partial class MainWindow : FluentWindow
             WindowTitleBar.Visibility = Visibility.Visible;
             TitleRow.Height = GridLength.Auto;
 
-            // 还原视口的 3px 命中区，并恢复「有效」的保持宽高比：
-            // 自动分辨率下必须继续忽略该设置，不能把原始设置直接写回去。
+            // 还原视口的 3px 命中区，并恢复窗口模式的等比 letterbox：
+            // 只在开启自适应缩放时生效；1:1 时不缩放，避免把内容缩到窗口里。
             RdpViewport.ClearValue(FrameworkElement.MarginProperty);
             RdpViewport.ForceNoAspectRatio = false;
-            var effectiveKeepAspectRatio = DataContext is MainWindowViewModel viewModel
-                ? viewModel.EffectiveKeepAspectRatio
-                : _settings.Current.Session.KeepAspectRatio
-                  && !_settings.Current.Session.AutomaticDesktopSize;
+            var keepAspectRatio = DataContext is MainWindowViewModel viewModel
+                ? viewModel.IsAdaptive
+                : _settings.Current.Session.SmartSizing;
             RdpViewport.SetCurrentValue(
                 DesktopViewport.KeepAspectRatioProperty,
-                effectiveKeepAspectRatio);
+                keepAspectRatio);
             RdpFormsHost.ClearValue(FrameworkElement.MarginProperty);
 
             SetCurrentValue(TopmostProperty, _settings.Current.Session.Topmost);
@@ -1534,9 +1533,9 @@ public partial class MainWindow : FluentWindow
     /// <summary>
     /// 全屏时决定缩放模式与黑边，三条规则按顺序判定：
     ///
-    /// 1. 屏幕正好等于分身分辨率 → 1:1 铺满，两项设置都不看；
+    /// 1. 屏幕正好等于分身分辨率 → 1:1 铺满；
     /// 2. 屏幕长宽都 ≥ 分身分辨率，且用户关掉了「自适应缩放」→ 1:1 居中，四周黑边；
-    /// 3. 其余（屏幕比分身小，或用户开着自适应）→ 自适应缩放，是否留黑边看「保持宽高比」。
+    /// 3. 其余 → 自适应等比缩放，始终留黑边，不拉伸。
     ///
     /// 自动分辨率下直接读 RDP 当前实际尺寸，避免缓存过期把「分身大于屏幕」
     /// 误判成 1:1 而出现右侧/底部滚动条。
@@ -1563,11 +1562,33 @@ public partial class MainWindow : FluentWindow
         var desktopWidth = desktopSize.Width;
         var desktopHeight = desktopSize.Height;
         var client = RdpHost.ClientSize;
+        var dpi = VisualTreeHelper.GetDpi(this);
         // 刚进全屏时控件还没重新布局，ClientSize 仍是窗口模式的大小；
         // 这时先用显示器尺寸判断，布局完成后再用真实客户区复核。
         var fitWidth = useMeasuredClient && client.Width > 0 ? client.Width : monitorWidth;
         var fitHeight = useMeasuredClient && client.Height > 0 ? client.Height : monitorHeight;
         var desktopFitsTarget = desktopWidth <= fitWidth && desktopHeight <= fitHeight;
+        // 全屏可用区域取视口尺寸，而不是已经扩展过的控件尺寸：
+        // 1:1 裁剪会给控件加负边距，控件 ClientSize 会变大，不能拿它反过来判断
+        // “已经铺满”而把裁剪撤销。
+        var availableWidth = useMeasuredClient && RdpViewport.ActualWidth > 0
+            ? (int)Math.Round(RdpViewport.ActualWidth * dpi.DpiScaleX)
+            : fitWidth;
+        var availableHeight = useMeasuredClient && RdpViewport.ActualHeight > 0
+            ? (int)Math.Round(RdpViewport.ActualHeight * dpi.DpiScaleY)
+            : fitHeight;
+        var hostWidth = RdpFormsHost.ActualWidth > 0
+            ? (int)Math.Round(RdpFormsHost.ActualWidth * dpi.DpiScaleX)
+            : availableWidth;
+        var hostHeight = RdpFormsHost.ActualHeight > 0
+            ? (int)Math.Round(RdpFormsHost.ActualHeight * dpi.DpiScaleY)
+            : availableHeight;
+        var effectiveClientWidth = useMeasuredClient && client.Width > 0
+            ? ComputeEffectiveFullscreenClientPixels(availableWidth, hostWidth, client.Width)
+            : fitWidth;
+        var effectiveClientHeight = useMeasuredClient && client.Height > 0
+            ? ComputeEffectiveFullscreenClientPixels(availableHeight, hostHeight, client.Height)
+            : fitHeight;
         AppLog.Info(
             $"全屏缩放：monitor={monitorWidth}×{monitorHeight}，"
             + $"client={client.Width}×{client.Height}，"
@@ -1575,22 +1596,25 @@ public partial class MainWindow : FluentWindow
             + $"smartSetting={session.SmartSizing}，"
             + $"视口保持宽高比={RdpViewport.KeepAspectRatio}。");
 
-        // 自动分辨率还停留在旧窗口尺寸时，先临时铺满，避免旧尺寸的 letterbox
-        // 反过来限制控件客户区，导致自动请求永远拿不到全屏大小。
+        // 自动分辨率还停留在旧尺寸时，先把旧画面等比缩放到全屏（留黑边），
+        // 不铺满拉伸；自动分辨率的请求目标按视口/主桌面计算，不受这里的 letterbox 影响。
         if (session.AutomaticDesktopSize
             && (desktopWidth != monitorWidth || desktopHeight != monitorHeight))
         {
             _childSessionService.SetSmartSizing(true, persist: false);
-            RdpFormsHost.Margin = new Thickness(0);
-            AppLog.Info("全屏缩放选择：自动分辨率等待切换 → 临时铺满。");
+            ApplyLetterbox(
+                monitorWidth / dpi.DpiScaleX,
+                monitorHeight / dpi.DpiScaleY,
+                (double)desktopWidth / desktopHeight);
+            AppLog.Info("全屏缩放选择：自动分辨率等待切换 → 临时等比留边。");
             return;
         }
 
         // 规则 1：分辨率与客户区都完全一致，1:1 铺满。
         if (desktopWidth == monitorWidth
             && desktopHeight == monitorHeight
-            && fitWidth == desktopWidth
-            && fitHeight == desktopHeight)
+            && effectiveClientWidth == desktopWidth
+            && effectiveClientHeight == desktopHeight)
         {
             _childSessionService.SetSmartSizing(false, persist: false);
             RdpFormsHost.Margin = new Thickness(0);
@@ -1598,17 +1622,31 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        // 桌面等于显示器但客户区多/少 1px：1:1 会留黑边或滚动条，
-        // 用运行时等比缩放铺满，视觉上只差 1px，不改变用户设置。
-        if (desktopWidth == monitorWidth && desktopHeight == monitorHeight)
+        // 桌面和显示器分辨率相同，但 RDP 控件客户区可能因边框/DPI 取整少几像素。
+        // 只把 8px 内的差异当作取整误差；更大的差异通常是布局过渡，交给下面的
+        // 自适应/1:1 规则处理，避免裁掉一大块画面。
+        var cropWidth = desktopWidth - effectiveClientWidth;
+        var cropHeight = desktopHeight - effectiveClientHeight;
+        var isRoundingCrop = useMeasuredClient && client.Width > 0 && client.Height > 0
+            && cropWidth >= 0 && cropHeight >= 0
+            && (cropWidth > 0 || cropHeight > 0)
+            && cropWidth <= 8 && cropHeight <= 8;
+        if (desktopWidth == monitorWidth && desktopHeight == monitorHeight
+            && isRoundingCrop)
         {
-            _childSessionService.SetSmartSizing(true, persist: false);
-            RdpFormsHost.Margin = new Thickness(0);
-            AppLog.Info("全屏缩放选择：等分辨率但客户区有 1px 取整差 → 临时铺满。");
+            _childSessionService.SetSmartSizing(false, persist: false);
+            ApplyFullscreenOneToOneCrop(
+                desktopWidth,
+                desktopHeight,
+                effectiveClientWidth,
+                effectiveClientHeight);
+            AppLog.Info(
+                $"全屏缩放选择：桌面={desktopWidth}×{desktopHeight}，"
+                + $"可用={availableWidth}×{availableHeight}，"
+                + $"有效客户区={effectiveClientWidth}×{effectiveClientHeight} → 1:1 裁剪。");
             return;
         }
 
-        var dpi = VisualTreeHelper.GetDpi(this);
         var areaWidth = monitorWidth / dpi.DpiScaleX;
         var areaHeight = monitorHeight / dpi.DpiScaleY;
 
@@ -1628,28 +1666,12 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        // 规则 3：自适应缩放。
+        // 规则 3：自适应缩放。只做等比缩放，始终按桌面比例居中留边，不拉伸。
         _childSessionService.SetSmartSizing(true, persist: false);
-        if (!desktopFitsTarget)
-        {
-            // 桌面比实际客户区大时，只有用户开启“保持宽高比”才做 letterbox；
-            // 关闭时让 SmartSizing 自行铺满，不再额外加黑边。
-            if (session.KeepAspectRatio)
-            {
-                AppLog.Info("全屏缩放选择：桌面超出客户区 → 等比缩放留黑边。");
-                ApplyLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
-            }
-            else
-            {
-                RdpFormsHost.Margin = new Thickness(0);
-                AppLog.Info("全屏缩放选择：桌面超出客户区且关闭保持宽高比 → 自适应铺满。");
-            }
-        }
-        else
-        {
-            AppLog.Info("全屏缩放选择：自适应缩放。");
-            ApplyFullscreenLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
-        }
+        AppLog.Info(desktopFitsTarget
+            ? "全屏缩放选择：自适应缩放。"
+            : "全屏缩放选择：桌面超出客户区 → 等比缩放留黑边。");
+        ApplyLetterbox(areaWidth, areaHeight, (double)desktopWidth / desktopHeight);
 
         // 只有真的退到自适应缩放时才提示模糊——这是唯一会让人察觉画面变差的场景。
         // 提示走 Popup（独立窗口），所以画在外层桌面、浮在分身画面之上，不会被 RDP 画面盖住。
@@ -1661,27 +1683,70 @@ public partial class MainWindow : FluentWindow
     }
 
     /// <summary>
-    /// 全屏下按「保持宽高比」给 RDP 画面留黑边：画面是 16:9，显示器不是时把控件缩到
-    /// 居中的 16:9 矩形里，四周露出窗口的黑色背景。缩的是控件本身，RDP 的鼠标坐标映射
-    /// 仍是「远端 16:9 → 控件 16:9」的等比关系，不会错位。
+    /// 全屏 1:1 且桌面分辨率等于显示器时，把 RDP 控件按桌面尺寸布置。
+    /// 客户区比桌面小多少，就让控件向右/下多伸出多少，由窗口裁掉：
+    /// 不缩放，也不会因为客户区小于桌面而出现 ActiveX 滚动条。
     /// </summary>
-    private void ApplyFullscreenLetterbox(double areaWidth, double areaHeight, double targetRatio)
+    private void ApplyFullscreenOneToOneCrop(
+        int desktopWidth,
+        int desktopHeight,
+        int clientWidth,
+        int clientHeight)
     {
-        // 保持宽高比只在用户开启自适应缩放时才有意义；
-        // 1:1 或临时缩放铺满时不应再用它裁切画面。
-        if (!_settings.Current.Session.SmartSizing
-            || !_settings.Current.Session.KeepAspectRatio)
-        {
-            RdpFormsHost.Margin = new Thickness(0);
-            return;
-        }
-
-        ApplyLetterbox(areaWidth, areaHeight, targetRatio);
+        RdpFormsHost.Margin = ComputeFullscreenOneToOneCropMargin(
+            desktopWidth,
+            desktopHeight,
+            clientWidth,
+            clientHeight,
+            VisualTreeHelper.GetDpi(this));
     }
 
     /// <summary>
-    /// 按目标比例居中留边。用户关闭「保持宽高比」时仍可能在“桌面大于客户区”
-    /// 的强制缩放路径使用，避免 SmartSizing 把画面拉变形。
+    /// 计算控件在“未加裁剪负边距”时的有效客户区（物理像素）。
+    /// host 与 control 的差值是控件非客户区边框；可用区域减去边框就是
+    /// 未扩展时控件真正的客户区。这样裁剪后再次计算仍得到同一个值，不会抖动。
+    /// </summary>
+    internal static int ComputeEffectiveFullscreenClientPixels(
+        int availablePixels,
+        int hostPixels,
+        int controlPixels)
+    {
+        var chrome = Math.Max(0, hostPixels - controlPixels);
+        return Math.Max(0, availablePixels - chrome);
+    }
+
+    /// <summary>
+    /// 计算全屏 1:1 裁剪需要的负边距（DIP）。只处理客户区小于桌面的方向；
+    /// 客户区更大的方向不裁剪，沿用居中/黑边逻辑。
+    /// </summary>
+    internal static Thickness ComputeFullscreenOneToOneCropMargin(
+        int desktopWidth,
+        int desktopHeight,
+        int clientWidth,
+        int clientHeight,
+        DpiScale dpi)
+    {
+        if (desktopWidth <= 0
+            || desktopHeight <= 0
+            || clientWidth <= 0
+            || clientHeight <= 0
+            || dpi.DpiScaleX <= 0
+            || dpi.DpiScaleY <= 0)
+        {
+            return new Thickness(0);
+        }
+
+        var cropWidth = Math.Max(0, desktopWidth - clientWidth);
+        var cropHeight = Math.Max(0, desktopHeight - clientHeight);
+        return new Thickness(
+            0,
+            0,
+            -cropWidth / dpi.DpiScaleX,
+            -cropHeight / dpi.DpiScaleY);
+    }
+
+    /// <summary>
+    /// 按目标比例居中留边，保证画面只做等比缩放，不拉伸。
     /// </summary>
     private void ApplyLetterbox(double areaWidth, double areaHeight, double targetRatio)
     {

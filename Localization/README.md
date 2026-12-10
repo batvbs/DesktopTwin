@@ -15,7 +15,7 @@
 
 | 文件 | 说明 |
 |---|---|
-| `DesktopTwin-0.5.1-EN.lng` | 英文译文，759 条满译。 |
+| `DesktopTwin-0.5.1-EN.lng` | 英文译文，756 条满译。 |
 
 文件名里的版本号表示**它对应的程序版本**。键会随版本增减，译文落后不影响运行——
 没翻到的键回退中文，见下面[「键缺失怎么办」](#键缺失怎么办)。
@@ -62,7 +62,7 @@ Menu.LaunchTarget=Launch in the twin now
 看日志 `%AppData%\DesktopTwin\logs\desktop-twin-*.log`：
 
 ```
-已加载界面语言文件 …\DesktopTwin.lng（759 条，共 759 条内置文字）
+已加载界面语言文件 …\DesktopTwin.lng（756 条，共 756 条内置文字）
 ```
 
 - 条数 = 你文件里有效条数；括号里第二个数是程序内置的总条数；
