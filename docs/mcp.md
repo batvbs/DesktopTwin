@@ -59,7 +59,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `snapshotId` 缓存 5 分钟。`diffFromSnapshotId` 只返回新增/变化/删除的 UIA 元素（`uia.diff=true`，`uia.nodes` 省略）；基础快照过期时返回完整树并附 `warnings`，`diffOnly=false` 可同时返回完整树和增量。`query` 只保留名称、AutomationId、类名或控件类型包含该子串的元素及祖先，不能与 `diffFromSnapshotId` 同用；`collapse` 默认 `true`，同层同控件类型超过 `collapseThreshold`（默认 12）时折叠并在父节点写 `collapsed`；`includeImage=auto` 只在没有 `query`/`diff` 时附带截图。
 
-截图成功后返回 `frameId` 和 `frameTtlMs`（5 分钟）。把 `frameId` 传给 `desktop_act` 时，窗口移动/缩放、分辨率变化或帧过期会返回 `frame_stale`/`frame_expired`；`clickable=false` 表示显式区域截图，图像坐标只覆盖该区域。
+截图成功后返回 `frameId` 和 `frameTtlMs`（5 分钟）。把 `frameId` 传给 `desktop_act` 时，窗口移动/缩放、分辨率变化或帧过期会返回 `frame_stale`/`frame_expired`；`clickable=false` 表示显式区域截图，或窗口完全在屏幕外时未裁剪（图像是整张桌面）。
 
 `desktop_act` 的 `steps` 动作（最多 20 步）：
 

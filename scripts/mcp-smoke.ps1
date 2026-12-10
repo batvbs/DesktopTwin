@@ -73,7 +73,7 @@ try {
 
     $status = CallTool 'desktop_status' @{}
     Assert-NotError $status 'desktop_status'
-    if (-not (Payload $status).connected) {
+    if (-not (Payload $status).session.connected) {
         $reconnect = CallTool 'desktop_session_reconnect' @{} 120
         if ($reconnect.result.isError) {
             $start = CallTool 'desktop_session_start' @{} 180
@@ -82,11 +82,11 @@ try {
         }
         $status = CallTool 'desktop_status' @{}
         Assert-NotError $status 'desktop_status'
-        if (-not (Payload $status).connected) {
+        if (-not (Payload $status).session.connected) {
             throw "Child session is not connected."
         }
     }
-    Write-Host "session=$((Payload $status).sessionId)"
+    Write-Host "session=$((Payload $status).session.sessionId)"
 
     $agentDeadline = (Get-Date).AddSeconds(30)
     while ($true) {

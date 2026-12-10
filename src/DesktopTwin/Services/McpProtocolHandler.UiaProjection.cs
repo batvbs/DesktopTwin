@@ -28,6 +28,18 @@ internal sealed partial class McpProtocolHandler
             }
 
             var depth = (int)(ReadInteger(node["depth"]) ?? 0);
+            if (depth < 0)
+            {
+                continue;
+            }
+
+            // 正常输出是从 0 开始、无跳级的先序深度；遇到异常深度时夹到当前
+            // 栈深度，避免索引越界把整次观察变成内部错误。
+            if (depth > stack.Count)
+            {
+                depth = stack.Count;
+            }
+
             while (stack.Count > depth)
             {
                 stack.RemoveAt(stack.Count - 1);

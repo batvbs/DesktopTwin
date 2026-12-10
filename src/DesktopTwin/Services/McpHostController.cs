@@ -414,6 +414,18 @@ internal sealed class McpHostController : IMcpHostController
             ["warning"] = warning
         };
 
+        // 显式区域截图时把区域原点带回，否则帧会把裁剪后的图像误当成从 (0,0) 开始，
+        // 客户端换算出的屏幕坐标会整体偏移。
+        if (left is { } regionLeft)
+        {
+            payload["left"] = regionLeft;
+        }
+
+        if (top is { } regionTop)
+        {
+            payload["top"] = regionTop;
+        }
+
         if (maxBytes > 0)
         {
             payload["maxBytes"] = maxBytes;

@@ -1486,6 +1486,59 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task wait在同名元素中匹配值条件()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+        {
+            elements = new[]
+            {
+                new { elementId = 7, name = "Status" },
+                new { elementId = 8, name = "Status" }
+            },
+            count = 2,
+            truncated = false
+        });
+        bridge.ResultQueues["desktop_uia_get_text"] = new Queue<JsonElement>(new[]
+        {
+            JsonSerializer.SerializeToElement(new { text = "Pending" }),
+            JsonSerializer.SerializeToElement(new { text = "Ready" })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait_until","arguments":{"element":{"windowId":10,"name":"Status","valueEquals":"Ready"},"timeoutMs":1000}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.Equal(8, payload["element"]!["elementId"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void procedure拒绝包含空步骤的文件()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-bad-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(directory, "bad.json"),
+                """{"version":1,"name":"bad","steps":[null]}""");
+            var store = new McpProcedureStore(directory);
+
+            var exception = Assert.Throws<McpProcedureException>(() => store.Load("bad"));
+            Assert.Equal("procedure_invalid", exception.Code);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task wait支持等待进程退出()
     {
         var bridge = new RecordingBridge();

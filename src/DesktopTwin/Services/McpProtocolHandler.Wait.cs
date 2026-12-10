@@ -87,7 +87,7 @@ internal sealed partial class McpProtocolHandler
                     "element 需要 name、automationId、className 或 controlType。"));
             }
 
-            elementArguments["maxResults"] = 1;
+            elementArguments["maxResults"] = 10;
         }
 
         var valueContains = elementCondition is null
@@ -158,38 +158,48 @@ internal sealed partial class McpProtocolHandler
                 {
                     var findNode = JsonNode.Parse(findResult.Result.GetRawText());
                     if (findNode is JsonObject findObject
-                        && findObject["elements"] is JsonArray elements
-                        && elements.Count > 0
-                        && elements[0] is JsonObject element)
+                        && findObject["elements"] is JsonArray elements)
                     {
-                        matchedElement = (JsonObject)element.DeepClone();
-                    }
-
-                    if (matchedElement is not null
-                        && (valueContains is not null || valueEquals is not null))
-                    {
-                        var elementId = ReadInteger(matchedElement["elementId"]);
-                        var text = elementId is > 0
-                            ? await TryReadElementTextAsync(
-                                    pipeName,
-                                    elementId.Value,
-                                    10000,
-                                    cancellationToken)
-                                .ConfigureAwait(false)
-                            : null;
-                        var valueOk = text is not null
-                                      && (valueEquals is null
-                                          || string.Equals(
-                                              text,
-                                              valueEquals,
-                                              StringComparison.Ordinal))
-                                      && (valueContains is null
-                                          || text.IndexOf(
-                                              valueContains,
-                                              StringComparison.Ordinal) >= 0);
-                        if (!valueOk)
+                        // 同名元素可能不止一个；有文本条件时要逐个检查，不能只看第一个，
+                        // 否则第二个元素已经满足条件时仍会一直等到超时。
+                        var needValue = valueContains is not null || valueEquals is not null;
+                        foreach (var candidate in elements)
                         {
-                            matchedElement = null;
+                            if (candidate is not JsonObject element)
+                            {
+                                continue;
+                            }
+
+                            if (!needValue)
+                            {
+                                matchedElement = (JsonObject)element.DeepClone();
+                                break;
+                            }
+
+                            var elementId = ReadInteger(element["elementId"]);
+                            var text = elementId is > 0
+                                ? await TryReadElementTextAsync(
+                                        pipeName,
+                                        elementId.Value,
+                                        10000,
+                                        cancellationToken)
+                                    .ConfigureAwait(false)
+                                : null;
+                            var valueOk = text is not null
+                                          && (valueEquals is null
+                                              || string.Equals(
+                                                  text,
+                                                  valueEquals,
+                                                  StringComparison.Ordinal))
+                                          && (valueContains is null
+                                              || text.IndexOf(
+                                                  valueContains,
+                                                  StringComparison.Ordinal) >= 0);
+                            if (valueOk)
+                            {
+                                matchedElement = (JsonObject)element.DeepClone();
+                                break;
+                            }
                         }
                     }
                 }

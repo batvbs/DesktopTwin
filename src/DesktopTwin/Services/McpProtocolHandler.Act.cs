@@ -327,7 +327,11 @@ internal sealed partial class McpProtocolHandler
             var (operation, stepArguments, error) = BuildActStep(action, step, targetWindowId);
             if (error is not null)
             {
-                return Result(id, ToolError("invalid_arguments", $"第 {index} 个动作：{error}"));
+                return Result(id, ActValidationFailure(
+                    stepResults,
+                    index,
+                    "invalid_arguments",
+                    $"第 {index} 个动作：{error}"));
             }
 
             if (string.Equals(stepDelivery, "background", StringComparison.Ordinal))
@@ -335,14 +339,18 @@ internal sealed partial class McpProtocolHandler
                 if (string.Equals(action, "type", StringComparison.Ordinal)
                     && step["elementId"] is null)
                 {
-                    return Result(id, ToolError(
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
                         "invalid_arguments",
                         $"第 {index} 个动作：background 文本输入需要 elementId。"));
                 }
 
                 if (action is "key" or "hotkey")
                 {
-                    return Result(id, ToolError(
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
                         "background_not_supported",
                         $"第 {index} 个动作：键和热键暂不支持 background，请使用 UIA 或前台输入。"));
                 }
@@ -352,7 +360,9 @@ internal sealed partial class McpProtocolHandler
                     && targetWindowId is null
                     && step["windowId"] is null)
                 {
-                    return Result(id, ToolError(
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
                         "invalid_arguments",
                         $"第 {index} 个动作：background 点击需要 elementId 或 windowId。"));
                 }
@@ -848,6 +858,31 @@ internal sealed partial class McpProtocolHandler
         return string.Equals(actual, expected, StringComparison.Ordinal)
             ? "verified"
             : "unverified";
+    }
+
+    /// <summary>
+    /// 多步动作在运行中才发现的参数错误：返回已完成步骤，客户端才能判断
+    /// 是否已经产生了点击/输入，避免重试时重复执行。
+    /// </summary>
+    private static JsonObject ActValidationFailure(
+        JsonArray completedSteps,
+        int failedIndex,
+        string errorCode,
+        string message)
+    {
+        return BuildCompositeResult(
+            new JsonObject
+            {
+                ["steps"] = completedSteps,
+                ["failedStep"] = failedIndex,
+                ["errorCode"] = errorCode
+            },
+            null,
+            null,
+            0,
+            0,
+            isError: true,
+            errorText: message);
     }
 
     private static (string? Operation, JsonObject? Arguments, string? Error) BuildActStep(

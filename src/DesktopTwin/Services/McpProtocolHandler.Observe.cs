@@ -308,6 +308,7 @@ internal sealed partial class McpProtocolHandler
             CopyIfPresent(arguments, screenshotArguments, "grid");
 
             JsonObject? windowSpace = null;
+            var windowCropSkipped = false;
             if (explicitWindowId is > 0
                 && !HasAnyRegion(arguments)
                 && windowsPayload is not null
@@ -374,6 +375,7 @@ internal sealed partial class McpProtocolHandler
                 }
                 else
                 {
+                    windowCropSkipped = true;
                     warnings.Add(
                         "window_offscreen: 窗口客户区完全位于分身虚拟屏幕之外，未裁剪截图。");
                 }
@@ -447,11 +449,15 @@ internal sealed partial class McpProtocolHandler
                     }
 
                     var hasRegion = HasAnyRegion(arguments);
-                    var frameClickable = !hasRegion;
+                    var frameClickable = !hasRegion && !windowCropSkipped;
                     string? frameNote = null;
                     if (hasRegion)
                     {
                         frameNote = "该截图是显式区域，图像坐标只覆盖该区域；act 仍按屏幕坐标执行。";
+                    }
+                    else if (windowCropSkipped)
+                    {
+                        frameNote = "窗口完全在屏幕外，未裁剪截图；图像是整张桌面，不能按窗口坐标点击。";
                     }
                     else if (windowSpace?["clipped"] is JsonValue clippedValue
                              && clippedValue.TryGetValue<bool>(out var clipped)

@@ -131,6 +131,23 @@ internal sealed class McpProcedureStore
                     "流程文件中的名称与文件名不一致。");
             }
 
+            // 手改或损坏的文件可能包含 null 步骤或超出上限的步骤数；
+            // 在回放前拒绝，避免遍历时出现空引用或长时间循环。
+            if (procedure.Steps is null
+                || procedure.Steps.Any(step => step is null))
+            {
+                throw new McpProcedureException(
+                    "procedure_invalid",
+                    "流程文件包含无效步骤。");
+            }
+
+            if (procedure.Steps.Count > MaxSteps)
+            {
+                throw new McpProcedureException(
+                    "procedure_too_large",
+                    $"流程步骤超过 {MaxSteps} 步限制。");
+            }
+
             return procedure;
         }
         catch (JsonException exception)
