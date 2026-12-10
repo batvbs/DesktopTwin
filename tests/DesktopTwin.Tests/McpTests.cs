@@ -1539,6 +1539,60 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task act的keyAction映射为代理action()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_keyboard_key"] = JsonSerializer.SerializeToElement(new { ok = true });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"key","key":"a","keyAction":"up"}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_keyboard_key"];
+        Assert.Equal("up", arguments.GetProperty("action").GetString());
+        Assert.False(arguments.TryGetProperty("keyAction", out _));
+    }
+
+    [Fact]
+    public async Task act后台坐标点击转发windowId()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_mouse_click"] = JsonSerializer.SerializeToElement(new
+        {
+            ok = true,
+            x = 10,
+            y = 20
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":42,"delivery":"background","steps":[{"action":"click","x":10,"y":20}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_mouse_click"];
+        Assert.Equal(42, arguments.GetProperty("windowId").GetInt64());
+        Assert.Equal("background", arguments.GetProperty("delivery").GetString());
+    }
+
+    [Fact]
+    public async Task wait进程查询失败时不会误判已退出()
+    {
+        var bridge = new RecordingBridge { FailureCode = "agent_timeout" };
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_wait_until","arguments":{"process":{"processId":99,"absent":true},"timeoutMs":300,"intervalMs":50}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains(
+            "wait_timeout",
+            response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task wait支持等待进程退出()
     {
         var bridge = new RecordingBridge();

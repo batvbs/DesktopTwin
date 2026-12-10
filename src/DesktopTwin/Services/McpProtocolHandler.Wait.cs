@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -102,8 +102,15 @@ internal sealed partial class McpProtocolHandler
         var stopwatch = Stopwatch.StartNew();
         string? lastError = null;
 
-        while (true)
+        // 等待预算同时约束轮询间隔和每轮代理调用，避免一次慢调用拖过 deadline。
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        waitCts.CancelAfter(timeoutMs);
+        var waitToken = waitCts.Token;
+
+        try
         {
+            while (true)
+            {
             JsonObject? matchedWindow = null;
             JsonObject? matchedElement = null;
             JsonObject? matchedProcess = null;
@@ -115,7 +122,7 @@ internal sealed partial class McpProtocolHandler
                         pipeName,
                         "desktop_window_list",
                         new JsonObject { ["includeHidden"] = false },
-                        cancellationToken)
+                        waitToken)
                     .ConfigureAwait(false);
                 if (windowsResult.Ok)
                 {
@@ -152,7 +159,7 @@ internal sealed partial class McpProtocolHandler
                         pipeName,
                         "desktop_uia_find",
                         (JsonObject)elementArguments.DeepClone(),
-                        cancellationToken)
+                        waitToken)
                     .ConfigureAwait(false);
                 if (findResult.Ok)
                 {
@@ -182,7 +189,7 @@ internal sealed partial class McpProtocolHandler
                                         pipeName,
                                         elementId.Value,
                                         10000,
-                                        cancellationToken)
+                                        waitToken)
                                     .ConfigureAwait(false)
                                 : null;
                             var valueOk = text is not null
@@ -215,7 +222,7 @@ internal sealed partial class McpProtocolHandler
                         pipeName,
                         "desktop_process_list",
                         new JsonObject(),
-                        cancellationToken)
+                        waitToken)
                     .ConfigureAwait(false);
                 if (processesResult.Ok)
                 {
@@ -239,15 +246,17 @@ internal sealed partial class McpProtocolHandler
                     lastError = DescribeAgentError("desktop_process_list", processesResult);
                 }
 
-                processMatched = processAbsent
-                    ? matchedProcess is null
-                    : matchedProcess is not null;
+                // 查询失败时不能把“没看到进程”当成已退出。
+                processMatched = processesResult.Ok
+                    && (processAbsent
+                        ? matchedProcess is null
+                        : matchedProcess is not null);
             }
 
             var windowOk = windowCondition is null || matchedWindow is not null;
             var elementOk = elementCondition is null || matchedElement is not null;
             var processOk = !processId.HasValue || processMatched;
-            if (windowOk && elementOk && processOk)
+            if (windowOk && elementOk && processOk && stopwatch.ElapsedMilliseconds <= timeoutMs)
             {
                 var payload = new JsonObject
                 {
@@ -291,8 +300,13 @@ internal sealed partial class McpProtocolHandler
             }
 
             var remaining = Math.Max(1, timeoutMs - (int)stopwatch.ElapsedMilliseconds);
-            await Task.Delay(Math.Min(intervalMs, remaining), cancellationToken)
+            await Task.Delay(Math.Min(intervalMs, remaining), waitToken)
                 .ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // 等待预算耗尽；按超时返回。
         }
 
         var message = $"在 {timeoutMs} 毫秒内没有满足等待条件。";

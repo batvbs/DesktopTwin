@@ -172,7 +172,7 @@ internal sealed class McpHostController : IMcpHostController
         {
             return McpHostResult.Failure(
                 "start_failed",
-                "启动分身失败或已取消。可通过日志查看原因，或调用 desktop_session_status 检查当前状态。");
+                "启动分身失败或已取消。可通过日志查看原因，或调用 desktop_status 检查当前状态。");
         }
 
         return McpHostResult.Success(status);
@@ -231,7 +231,7 @@ internal sealed class McpHostController : IMcpHostController
         {
             return McpHostResult.Failure(
                 "reconnect_failed",
-                "重连分身超时或失败。会话可能已被注销，可调用 desktop_session_status 检查。");
+                "重连分身超时或失败。会话可能已被注销，可调用 desktop_status 检查。");
         }
 
         return McpHostResult.Success(status);

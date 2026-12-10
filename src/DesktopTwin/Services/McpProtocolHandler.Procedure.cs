@@ -172,8 +172,8 @@ internal sealed partial class McpProtocolHandler
         McpProcedure? procedure;
         lock (_procedureLock)
         {
+            // 先保留录制，保存成功后再清除；保存失败时调用方可以重试。
             procedure = _recording;
-            _recording = null;
         }
 
         if (procedure is null)
@@ -191,6 +191,15 @@ internal sealed partial class McpProtocolHandler
         }
 
         _procedureStore.Save(procedure);
+        lock (_procedureLock)
+        {
+            // 保存期间可能已开始新的录制，只清除仍然属于本次停止的实例。
+            if (ReferenceEquals(_recording, procedure))
+            {
+                _recording = null;
+            }
+        }
+
         return Result(id, BuildJsonResult(new JsonObject
         {
             ["saved"] = true,
@@ -406,7 +415,8 @@ internal sealed partial class McpProtocolHandler
                         cancellationToken)
                     .ConfigureAwait(false);
                 var payload = TryReadToolPayload(envelope);
-                var isError = IsToolError(envelope);
+                var rpcError = ReadRpcError(envelope);
+                var isError = IsToolError(envelope) || rpcError is not null;
                 stepEntry["ok"] = !isError;
                 if (payload is not null)
                 {
@@ -428,7 +438,7 @@ internal sealed partial class McpProtocolHandler
                         stepResults,
                         index,
                         "procedure_step_failed",
-                        ReadProcedureError(payload) ?? "步骤执行失败。",
+                        ReadProcedureError(payload) ?? rpcError ?? "步骤执行失败。",
                         started.ElapsedMilliseconds);
                 }
 
@@ -507,6 +517,25 @@ internal sealed partial class McpProtocolHandler
         }
 
         return null;
+    }
+
+    private static string? ReadRpcError(JsonObject envelope)
+    {
+        if (envelope["error"] is not JsonObject error)
+        {
+            return null;
+        }
+
+        var message = ReadNullableString(error["message"]);
+        var code = ReadInteger(error["code"]);
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return code is { } value
+                ? $"JSON-RPC 错误 {value}。"
+                : "JSON-RPC 调用失败。";
+        }
+
+        return code is { } errorCode ? $"{message}（JSON-RPC {errorCode}）" : message;
     }
 
     private static string? ReadProcedureError(JsonObject? payload)
@@ -1073,7 +1102,7 @@ internal sealed partial class McpProtocolHandler
                     break;
                 case "key":
                     CopyIfPresent(actStep, copied, "key");
-                    CopyIfPresent(actStep, copied, "action");
+                    CopyIfPresent(actStep, copied, "keyAction");
                     CopyIfPresent(actStep, copied, "repeat");
                     CopyIfPresent(actStep, copied, "holdMs");
                     break;
@@ -1129,7 +1158,16 @@ internal sealed partial class McpProtocolHandler
                     continue;
             }
 
-            CopyIfPresent(actStep, copied, "delivery");
+            // 录制实际生效的 delivery（步骤值优先，其次顶层值），否则回放会退回 auto，
+            // 原本不激活窗口的后台操作可能变成前台操作。
+            var effectiveDelivery = ReadString(actStep["delivery"])
+                                    ?? ReadString(arguments["delivery"]);
+            if (!string.IsNullOrWhiteSpace(effectiveDelivery)
+                && !string.Equals(effectiveDelivery, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                copied["delivery"] = effectiveDelivery;
+            }
+
             step.Arguments = copied;
             steps.Add(step);
         }

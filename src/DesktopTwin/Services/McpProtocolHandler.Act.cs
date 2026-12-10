@@ -373,6 +373,21 @@ internal sealed partial class McpProtocolHandler
                 stepArguments["delivery"] = stepDelivery;
             }
 
+            if (stepArguments is not null
+                && string.Equals(action, "click", StringComparison.Ordinal)
+                && string.Equals(stepDelivery, "background", StringComparison.Ordinal)
+                && step["elementId"] is null
+                && stepArguments["windowId"] is null)
+            {
+                // 代理的后台坐标点击必须带 windowId，否则会直接拒绝；此时 x/y 按
+                // 该窗口的客户区坐标解释。
+                var clickWindowId = ReadInteger(step["windowId"]) ?? targetWindowId;
+                if (clickWindowId is > 0)
+                {
+                    stepArguments["windowId"] = clickWindowId.Value;
+                }
+            }
+
             var keyboardStep = IsKeyboardStep(action, step);
             ActFocusState? beforeFocus = null;
             string? verifyWarning = null;
@@ -566,6 +581,10 @@ internal sealed partial class McpProtocolHandler
                                 typeElement,
                                 ReadNullableString(step["text"]) ?? string.Empty,
                                 beforeText,
+                                requireChange: !string.Equals(
+                                    stepDelivery,
+                                    "background",
+                                    StringComparison.Ordinal),
                                 cancellationToken)
                             .ConfigureAwait(false);
                     }
@@ -955,7 +974,13 @@ internal sealed partial class McpProtocolHandler
                 }
 
                 var arguments = new JsonObject { ["key"] = key };
-                CopyIfPresent(step, arguments, "keyAction");
+                // act 步骤里叫 keyAction，代理只读 action；这里做一次映射，
+                // 省略时保持代理默认的 press。
+                if (ReadString(step["keyAction"]) is { } keyAction)
+                {
+                    arguments["action"] = keyAction;
+                }
+
                 CopyIfPresent(step, arguments, "repeat");
                 CopyIfPresent(step, arguments, "holdMs");
                 return ("desktop_keyboard_key", arguments, null);

@@ -360,13 +360,17 @@ internal sealed partial class McpProtocolHandler
             .ConfigureAwait(false);
         if (!windowsResult.Ok)
         {
-            return null;
+            return ToolError(
+                "frame_unverifiable",
+                "无法读取目标窗口几何，旧截图坐标无法校验；请重新 observe 或截图。");
         }
 
         var windows = JsonNode.Parse(windowsResult.Result.GetRawText()) as JsonObject;
         if (windows?["windows"] is not JsonArray windowArray)
         {
-            return null;
+            return ToolError(
+                "frame_unverifiable",
+                "窗口列表缺少 windows 数组，旧截图坐标无法校验；请重新 observe 或截图。");
         }
 
         foreach (var node in windowArray)
@@ -377,23 +381,31 @@ internal sealed partial class McpProtocolHandler
                 continue;
             }
 
-            if (window["clientBounds"] is JsonObject clientBounds
-                && TryReadScreenRect(clientBounds, out var left, out var top,
-                    out var width, out var height))
+            if (window["clientBounds"] is not JsonObject clientBounds
+                || !TryReadScreenRect(
+                    clientBounds,
+                    out var left,
+                    out var top,
+                    out var width,
+                    out var height))
             {
-                if (left != frame.WindowLeft
-                    || top != frame.WindowTop
-                    || width != frame.WindowWidth
-                    || height != frame.WindowHeight)
-                {
-                    return FrameStaleError(
-                        "目标窗口已移动或缩放，旧截图坐标已失效；请重新 observe 或截图。",
-                        frame,
-                        left,
-                        top,
-                        width,
-                        height);
-                }
+                return ToolError(
+                    "frame_unverifiable",
+                    $"窗口 {frame.WindowId} 缺少客户区几何，旧截图坐标无法校验；请重新 observe 或截图。");
+            }
+
+            if (left != frame.WindowLeft
+                || top != frame.WindowTop
+                || width != frame.WindowWidth
+                || height != frame.WindowHeight)
+            {
+                return FrameStaleError(
+                    "目标窗口已移动或缩放，旧截图坐标已失效；请重新 observe 或截图。",
+                    frame,
+                    left,
+                    top,
+                    width,
+                    height);
             }
 
             return null;

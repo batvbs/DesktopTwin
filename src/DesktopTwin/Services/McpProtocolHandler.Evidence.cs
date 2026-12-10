@@ -55,7 +55,8 @@ internal sealed partial class McpProtocolHandler
             {
                 var beforeValue = before[key];
                 var afterValue = after[key];
-                if (beforeValue is null && afterValue is null)
+                // 只有前后都成功读取的字段才能比较；读取失败（缺字段）不算变化。
+                if (beforeValue is null || afterValue is null)
                 {
                     continue;
                 }

@@ -499,7 +499,7 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
-        RememberSnapshot(snapshotId, explicitWindowId, currentUia);
+        RememberSnapshot(snapshotId, targetWindowId, currentUia);
 
         if (warnings.Count > 0)
         {

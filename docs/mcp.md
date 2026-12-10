@@ -79,6 +79,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `wait` | `milliseconds`（0–10000） |
 
 
+`delivery=background` 的坐标 `click` 会自动把步骤或顶层的 `windowId` 转发给代理，此时 `x`/`y` 按该窗口的客户区坐标解释；带 `elementId` 的后台点击不受影响。
+
 失败时返回已完成步骤和 `failedStep`。每个成功步骤带 `effect`：
 
 | effect | 含义 |

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -121,16 +121,45 @@ internal sealed partial class McpProtocolHandler
             .ConfigureAwait(false);
         if (read.State is null)
         {
-            // 读不到焦点时至少再激活一次目标窗口，避免把输入送到旧前台窗口。
-            await ExecuteAgentAsync(
+            if (!ensureForeground)
+            {
+                return new FocusGuardResult
+                {
+                    Warning = read.Warning,
+                    Error = $"focus_lost: 无法确认目标窗口 {windowId} 在前台，且 ensureForeground=false。"
+                };
+            }
+
+            // 读不到焦点时重新激活目标窗口，并且必须确认它确实到了前台。
+            var activate = await ExecuteAgentAsync(
                     pipeName,
                     "desktop_window_focus",
                     new JsonObject { ["windowId"] = windowId },
                     cancellationToken)
                 .ConfigureAwait(false);
+            if (!activate.Ok)
+            {
+                return new FocusGuardResult
+                {
+                    Error = DescribeAgentError("desktop_window_focus", activate)
+                };
+            }
+
+            var confirm = await TryReadActFocusAsync(pipeName, cancellationToken)
+                .ConfigureAwait(false);
+            if (confirm.State is null || confirm.State.ForegroundWindowId != windowId)
+            {
+                return new FocusGuardResult
+                {
+                    State = confirm.State,
+                    Error = $"focus_lost: 已尝试激活窗口 {windowId}，但无法确认它在前台。"
+                };
+            }
+
             return new FocusGuardResult
             {
-                Warning = read.Warning ?? "无法读取焦点状态，已重新激活目标窗口。"
+                State = confirm.State,
+                Warning = read.Warning ?? "无法读取焦点状态，已重新激活并确认目标窗口。"
             };
         }
 
@@ -208,12 +237,15 @@ internal sealed partial class McpProtocolHandler
         long elementId,
         string expectedText,
         string? beforeText,
+        bool requireChange,
         CancellationToken cancellationToken)
     {
         return await WaitForElementTextAsync(
                 pipeName,
                 elementId,
                 expectedText,
+                beforeText,
+                requireChange,
                 cancellationToken)
             .ConfigureAwait(false)
             ? "verified"
@@ -224,6 +256,8 @@ internal sealed partial class McpProtocolHandler
         string pipeName,
         long elementId,
         string expectedText,
+        string? beforeText,
+        bool requireChange,
         CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < 6; attempt++)
@@ -234,7 +268,13 @@ internal sealed partial class McpProtocolHandler
                     10000,
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (afterText is not null && ContainsExpectedText(afterText, expectedText))
+            // 前台输入要求观察到变化；输入前就已经包含目标内容时，读回相同内容
+            // 不能证明本次输入生效。后台输入允许内容不变，只按回读匹配验证。
+            if (afterText is not null
+                && ContainsExpectedText(afterText, expectedText)
+                && (!requireChange
+                    || beforeText is null
+                    || !string.Equals(afterText, beforeText, StringComparison.Ordinal)))
             {
                 return true;
             }
@@ -273,6 +313,8 @@ internal sealed partial class McpProtocolHandler
                         pipeName,
                         elementId,
                         expectedText,
+                        beforeText,
+                        requireChange: true,
                         cancellationToken)
                     .ConfigureAwait(false)
                     ? "verified"

@@ -123,13 +123,20 @@ internal sealed partial class McpProtocolHandler
         string? candidateKey = null;
         long candidateSince = 0;
 
-        while (true)
+        // 窗口等待预算同时约束轮询和代理调用；外层调用方取消仍单独区分。
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        waitCts.CancelAfter(timeoutMs);
+        var waitToken = waitCts.Token;
+
+        try
         {
+            while (true)
+            {
             var windowsResult = await ExecuteAgentAsync(
                     pipeName,
                     "desktop_window_list",
                     new JsonObject { ["includeHidden"] = false },
-                    cancellationToken)
+                    waitToken)
                 .ConfigureAwait(false);
             if (!windowsResult.Ok)
             {
@@ -154,7 +161,7 @@ internal sealed partial class McpProtocolHandler
             }
 
             var elapsed = stopwatch.ElapsedMilliseconds;
-            if (match is not null)
+            if (match is not null && elapsed <= timeoutMs)
             {
                 if (stabilityMs <= 0)
                 {
@@ -187,8 +194,13 @@ internal sealed partial class McpProtocolHandler
             }
 
             var remaining = Math.Max(1, timeoutMs - (int)elapsed);
-            await Task.Delay(Math.Min(150, remaining), cancellationToken)
+            await Task.Delay(Math.Min(150, remaining), waitToken)
                 .ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return (candidate, stopwatch.ElapsedMilliseconds, null, false);
         }
     }
 

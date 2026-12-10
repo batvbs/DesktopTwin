@@ -762,13 +762,6 @@ namespace DesktopTwinSessionAgent
             var includeCursor = GetBool(args, "includeCursor", false);
             var zoom = HasValue(args, "zoom") ? GetInt(args, "zoom", 1, 8) : 1;
             var grid = GetBool(args, "grid", false);
-            var zoomedPixels = (long)region.Width * zoom * region.Height * zoom;
-            if (zoomedPixels > 16000000L)
-            {
-                throw new AgentOperationException(
-                    "invalid_region",
-                    "缩放后的截图过大，请缩小区域或降低 zoom。");
-            }
 
             try
             {
@@ -797,6 +790,15 @@ namespace DesktopTwinSessionAgent
                         var output = scaled ?? bitmap;
                         if (zoom > 1)
                         {
+                            // 只在真正放大前检查放大后的像素数；缩小后的图不应被
+                            // 原始区域尺寸误判为超限。
+                            if ((long)output.Width * zoom * output.Height * zoom > 16000000L)
+                            {
+                                throw new AgentOperationException(
+                                    "invalid_region",
+                                    "缩放后的截图过大，请缩小区域或降低 zoom。");
+                            }
+
                             zoomed = ZoomForOutput(output, zoom);
                             output = zoomed;
                         }
@@ -1995,7 +1997,11 @@ namespace DesktopTwinSessionAgent
 
             if (width > desktop.Width || height > desktop.Height)
             {
-                DesktopNative.ShowWindow(window, DesktopNative.SwMaximize);
+                if (!DesktopNative.ShowWindow(window, DesktopNative.SwMaximize))
+                {
+                    return "failed";
+                }
+
                 return "maximized";
             }
 
@@ -2010,17 +2016,42 @@ namespace DesktopTwinSessionAgent
                 return "visible";
             }
 
-            DesktopNative.SetWindowPos(
-                window,
-                IntPtr.Zero,
-                left,
-                top,
-                0,
-                0,
-                DesktopNative.SwpNoSize
-                | DesktopNative.SwpNoZOrder
-                | DesktopNative.SwpNoActivate);
-            return "moved";
+            if (!DesktopNative.SetWindowPos(
+                    window,
+                    IntPtr.Zero,
+                    left,
+                    top,
+                    0,
+                    0,
+                    DesktopNative.SwpNoSize
+                    | DesktopNative.SwpNoZOrder
+                    | DesktopNative.SwpNoActivate))
+            {
+                return "failed";
+            }
+
+            // 只有确认窗口已经完整落在虚拟屏幕内才报告 moved。
+            DesktopNative.Rect moved;
+            if (!DesktopNative.GetWindowRect(window, out moved))
+            {
+                return "moved";
+            }
+
+            var movedRect = new Rectangle(
+                moved.Left,
+                moved.Top,
+                moved.Right - moved.Left,
+                moved.Bottom - moved.Top);
+            if (movedRect.Width <= 0 || movedRect.Height <= 0)
+            {
+                return "failed";
+            }
+
+            var movedVisible = Rectangle.Intersect(movedRect, desktop);
+            return movedVisible.Width >= movedRect.Width
+                   && movedVisible.Height >= movedRect.Height
+                ? "moved"
+                : "failed";
         }
 
         private static void ActivateWindow(IntPtr window)
