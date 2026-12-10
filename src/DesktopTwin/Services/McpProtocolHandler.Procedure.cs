@@ -1050,6 +1050,11 @@ internal sealed partial class McpProtocolHandler
 
             switch (action)
             {
+                case "move":
+                    CopyIfPresent(actStep, copied, "x");
+                    CopyIfPresent(actStep, copied, "y");
+                    CopyIfPresent(actStep, copied, "durationMs");
+                    break;
                 case "click":
                     if (elementId is null || elementId <= 0)
                     {
