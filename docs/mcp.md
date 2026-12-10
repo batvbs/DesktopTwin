@@ -60,7 +60,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 48 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 47 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
 
 ### 高层闭环
 
@@ -68,7 +68,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | --- | --- | --- |
 | `desktop_observe` | 一次返回会话信息、前台窗口、焦点元素、窗口列表、UIA 树和截图，并返回 `snapshotId`、`frameId` 和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeImage`、`includeUia`、`includeWindows`、`includeFocus`、`diffFromSnapshotId`、`diffOnly`、`query`、`collapse`、`collapseThreshold`、`maxDepth`、`maxNodes`，以及截图参数 |
 | `desktop_act` | 在分身桌面按顺序执行多个动作，并验证是否生效 | `steps`；可选 `windowId`、`snapshotId`、`frameId`、`focusFirst`、`ensureForeground`、`verify`、`evidence`、`settleMs`、`screenshotAfter` 和截图参数 |
-| `desktop_wait` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId` 限定窗口）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
+| `desktop_wait_until` | 等待窗口、UIA 元素或进程出现 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId` 限定窗口）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话状态、代理是否可用、桌面几何、后台操作和警告 | 可选 `operationId` |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录、最近截图/UIA 耗时和最近工具调用 | 无 |
 
@@ -123,9 +123,9 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `detectWindows` 默认 `true`：act 开始前记录窗口基线，click/invoke 成功后枚举同进程或 `ownerWindowId` 指向目标窗口的新窗口，写到该步骤的 `newWindowCandidates`（`windowId`/`title`/`className`/`processId`/`ownerWindowId`）。不需要时设 `false`，可少一次窗口枚举。
 
-目标窗口已最小化且 `delivery=background` 时，click/type 仍会尝试，但结果里会带 `warning` 提示可能不生效；需要可靠结果时先 `desktop_focus_window` 或改用 `delivery=foreground`。
+目标窗口已最小化且 `delivery=background` 时，click/type 仍会尝试，但结果里会带 `warning` 提示可能不生效；需要可靠结果时先 `desktop_window_focus` 或改用 `delivery=foreground`。
 
-`desktop_wait` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找并可用 `valueContains`/`valueEquals` 校验元素文本，`process` 用 `{ processId, absent }` 等待进程出现或退出；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；进程退出时返回 `processAbsent=true` 和 `processId`。超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
+`desktop_wait_until` 每 `intervalMs` 轮询一次：`window` 查顶层窗口，`element` 用 UIA 查找并可用 `valueContains`/`valueEquals` 校验元素文本，`process` 用 `{ processId, absent }` 等待进程出现或退出；同时给多个条件时必须同一次轮询全部满足。命中后返回 `matched` 数组以及 `window`/`element`/`process` 和 `elapsedMs`；进程退出时返回 `processAbsent=true` 和 `processId`。超时返回 `wait_timeout`。它用来替代客户端自己 `sleep` 后反复轮询。
 
 `desktop_status` 把会话状态和代理信息合并成一次返回：`session` 来自主进程，`agentAvailable` 和 `agent` 来自分身代理，并给出 `agentCompatible` 和 `requiredAgentApiVersion`。调用返回 `agent_unavailable`、`agent_version_mismatch`、连接异常或截图为空时，先查 `desktop_status`，再决定启动、重连还是重试。
 
@@ -146,9 +146,9 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 录制范围（v1）：
 
-- `desktop_launch_process`
-- `desktop_wait`
-- `desktop_focus_window`
+- `desktop_process_launch`
+- `desktop_wait_until`
+- `desktop_window_focus`
 - `desktop_act` 的 click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus
 - 低层鼠标/键盘、终端、会话、观察/截图工具不录制
 
@@ -158,7 +158,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ```text
 desktop_procedure_record_start {"name":"notepad-smoke","overwrite":true}
-desktop_launch_process {"target":"notepad.exe","waitForWindow":{"className":"Notepad"}}
+desktop_process_launch {"target":"notepad.exe","waitForWindow":{"className":"Notepad"}}
 desktop_act {"windowId":...,"steps":[
   {"action":"click","elementId":...},
   {"action":"type","elementId":...,"text":"hello {{name}}"}
@@ -197,7 +197,6 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_get_info` | 获取分身桌面尺寸、虚拟屏幕边界、光标位置、DPI 和会话 ID | 无 |
 | `desktop_screenshot` | 截取整个分身桌面、指定区域或某个窗口的客户区，返回 PNG 或 JPEG；支持区域放大和网格 | `windowId` 或 `left`/`top`/`width`/`height`；可选 `format`、`quality`、`maxWidth`、`maxHeight`、`maxBytes`、`includeCursor`、`zoom`、`grid`、`transport`、`scale` |
 
 `desktop_screenshot` 的 MCP 结果是 `image` 内容，同时附带宽高和截图元数据的文字说明。区域必须完整落在分身虚拟屏幕内。返回的 `structuredContent` 包含 `frameId`、`frameTtlMs`、`clickable` 和 `coordinateSpace`（图像矩形、坐标换算比例、捕获区域；窗口截图还带窗口客户区）。`clickable=false` 表示这是显式区域截图，图像坐标只覆盖该区域，不代表整窗可点击。
@@ -212,7 +211,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - `zoom`：1–8 倍最近邻放大，适合小按钮、自绘界面和坐标校准；放大后返回 `zoom`、`screenWidth`、`screenHeight`、`scaleX/scaleY`，`scaleX = 屏幕像素 / 图像像素 = 1/zoom`。建议配合显式区域使用，缩放后总像素不得超过 1600 万；`transport=rdp` 不支持 `zoom/grid`，会返回 `invalid_arguments`。
 - `grid`：每 10 个**屏幕像素**画一条红色网格线，返回 `gridStep`（图像像素步长）和 `gridStepScreen=10`；和 `zoom` 一起用时网格间距会随放大倍数调整。`maxWidth/maxHeight` 会先缩小再放大，可能让网格和文字变糊，精确放大时不要同时设置。
 
-给 `windowId` 且没有给区域时，截图裁剪到窗口客户区；窗口部分在屏幕外时只截可见部分，完全在屏幕外时返回 `window_offscreen`，可先用 `desktop_focus_window(ensureVisible=true)` 移回屏幕。
+给 `windowId` 且没有给区域时，截图裁剪到窗口客户区；窗口部分在屏幕外时只截可见部分，完全在屏幕外时返回 `window_offscreen`，可先用 `desktop_window_focus(ensureVisible=true)` 移回屏幕。
 
 `transport`：
 
@@ -265,13 +264,13 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_keyboard_text` | 向分身桌面当前焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`delivery`、`windowId`、`activate` |
+| `desktop_keyboard_type` | 向分身桌面当前焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`delivery`、`windowId`、`activate` |
 | `desktop_keyboard_key` | 按下、松开或持续按住一个键 | `key`；可选 `action`、`repeat`、`holdMs`、`windowId`、`activate` |
 | `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
-`desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次，`holdMs` 控制按下到释放的停留。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_text` 单次最多 100,000 个字符。
+`desktop_keyboard_key` 的 `action` 为 `press`（默认）、`down` 或 `up`，`repeat` 为 1–100 次，`holdMs` 控制按下到释放的停留。热键示例：`["ctrl", "shift", "esc"]`、`["alt", "f4"]`；最后一项是主键，不能是修饰键。`desktop_keyboard_type` 单次最多 100,000 个字符。
 
-`desktop_keyboard_text` 的输入方式：
+`desktop_keyboard_type` 的输入方式：
 
 | `mode` | 行为 |
 | --- | --- |
@@ -287,7 +286,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 `delivery=background` 用于不抢焦点操作：
 
 - 点击：`desktop_uia_invoke(action=click)` 或 `desktop_mouse_click(windowId, ...)`；
-- 文本：`desktop_keyboard_text(elementId, ...)` 或 `desktop_act type elementId`；
+- 文本：`desktop_keyboard_type(elementId, ...)` 或 `desktop_act type elementId`；
 - 背景输入优先 UIA `ValuePattern`；没有 ValuePattern 时回退 `PostMessage`，但只可靠支持 ASCII；
 - 非 ASCII 文本且元素没有 ValuePattern 时返回 `background_not_supported`，避免写入乱码；请改用前台输入或支持 ValuePattern 的元素；
 - 键和热键暂不支持 `background`；
@@ -301,7 +300,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | --- | --- | --- | --- |
 | Win32 标准控件（记事本等） | 可用 | 可用（含最小化，ValuePattern/ASCII PostMessage） | 优先 UIA |
 | Chromium/Electron 页面 | 不可靠 | PostMessage 通常无效，ValuePattern 视控件 | 用 `foreground` 或 CDP |
-| 最小化窗口 | 可能无效，返回 `warning` | 通常可写入，返回 `warning` | 需要可靠结果先 `desktop_focus_window` |
+| 最小化窗口 | 可能无效，返回 `warning` | 通常可写入，返回 `warning` | 需要可靠结果先 `desktop_window_focus` |
 | 中文/Unicode 且无 ValuePattern | — | 返回 `background_not_supported` | 前台输入或 UIA |
 | 管理员窗口 | UIPI 可能拒绝 | 同左 | `elevated=true` 或前台 |
 
@@ -330,7 +329,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_terminal_exec` | 在分身会话里执行命令并返回合并输出和退出码；`async=true` 时后台执行 | `command`；可选 `workingDirectory`、`timeoutMs`、`elevated`、`async` |
-| `desktop_stop` | 取消后台终端操作 | `operationId`；可选 `waitMs`（默认 2000） |
+| `desktop_terminal_stop` | 取消后台终端操作 | `operationId`；可选 `waitMs`（默认 2000） |
 
 命令通过临时计划任务在目标会话中启动；`elevated=true` 使用最高可用令牌，因此即使分身端代理是普通权限也能执行管理员命令。`elevated=true` 默认需要用户在桌面授权窗口中确认，除非在 MCP 菜单中开启「自动允许MCP提权」；内置 Administrator 或关闭 UAC 时没有普通权限令牌，会直接放行并记录日志。输出按 OEM 代码页解码，单次最多返回 200,000 个字符；超时后会结束整棵进程树。`timedOut=true` 表示命令被超时终止，`exitCode=-1` 表示没有拿到有效退出码。命令是真正的终端执行能力，只应把 MCP 令牌交给可信客户端。
 
@@ -340,14 +339,14 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 desktop_terminal_exec {"command":"ping -n 60 127.0.0.1","async":true}
 → {"operationId":"op-...","state":"running"}
 desktop_status {"operationId":"op-..."}   → running/completed/failed/cancelled + output
-desktop_stop {"operationId":"op-...","waitMs":2000}
+desktop_terminal_stop {"operationId":"op-...","waitMs":2000}
 ```
 
 - 同时最多 **10 个**后台终端操作；
 - 完成后保留 10 分钟，最多保留 32 个；
-- `desktop_stop` 只取消 `async=true` 启动的终端操作，并请求结束进程树；返回 `cleanup=requested` 或 `pending`，不声称清理已确认；
+- `desktop_terminal_stop` 只取消 `async=true` 启动的终端操作，并请求结束进程树；返回 `cleanup=requested` 或 `pending`，不声称清理已确认；
 - 同步 `desktop_terminal_exec` 没有 operationId，不能从另一个请求停止；
-- 应用退出时无法保证子会话命令已清理，重要任务请使用较短 `timeoutMs` 并主动 `desktop_stop`。
+- 应用退出时无法保证子会话命令已清理，重要任务请使用较短 `timeoutMs` 并主动 `desktop_terminal_stop`。
 
 ### 浏览器调试
 
@@ -399,20 +398,20 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_list_windows` | 列出分身会话的顶层窗口，返回 `bounds`（窗口矩形）、`clientBounds`（客户区）和 `ownerWindowId` | 可选 `includeHidden`、`includeUntitled` |
-| `desktop_focus_window` | 聚焦窗口；只有最小化时才还原，不会把最大化窗口退回普通尺寸；`ensureVisible` 可把屏幕外窗口移回可见区域 | `windowId`；可选 `ensureVisible` |
-| `desktop_close_window` | 向窗口发送 `WM_CLOSE` | `windowId` |
-| `desktop_list_processes` | 列出分身会话内的进程 | 可选 `includePath` |
-| `desktop_launch_process` | 在分身会话内直接启动可执行程序，可等待窗口出现 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
-| `desktop_kill_process` | 结束分身会话内的进程 | `processId`；可选 `elevated` |
+| `desktop_window_list` | 列出分身会话的顶层窗口，返回 `bounds`（窗口矩形）、`clientBounds`（客户区）和 `ownerWindowId` | 可选 `includeHidden`、`includeUntitled` |
+| `desktop_window_focus` | 聚焦窗口；只有最小化时才还原，不会把最大化窗口退回普通尺寸；`ensureVisible` 可把屏幕外窗口移回可见区域 | `windowId`；可选 `ensureVisible` |
+| `desktop_window_close` | 向窗口发送 `WM_CLOSE` | `windowId` |
+| `desktop_process_list` | 列出分身会话内的进程 | 可选 `includePath` |
+| `desktop_process_launch` | 在分身会话内直接启动可执行程序，可等待窗口出现 | `target`（exe 路径）；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
+| `desktop_process_kill` | 结束分身会话内的进程 | `processId`；可选 `elevated` |
 
-窗口完成后应用可能弹出保存确认，`desktop_close_window` 不会强制结束它。`desktop_launch_process` 可传 `waitForWindow`（`titleContains`/`className`/`processId`）和 `waitTimeoutMs`，启动成功后等待窗口出现；只有显式传 `stabilityMs>0` 时才要求同一窗口几何持续该毫秒数，默认 0 表示匹配到即返回。结果中附带 `window`、`waitElapsedMs` 和 `windowStable`；超时返回 `window_not_found` 并保留启动结果。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
+窗口完成后应用可能弹出保存确认，`desktop_window_close` 不会强制结束它。`desktop_process_launch` 可传 `waitForWindow`（`titleContains`/`className`/`processId`）和 `waitTimeoutMs`，启动成功后等待窗口出现；只有显式传 `stabilityMs>0` 时才要求同一窗口几何持续该毫秒数，默认 0 表示匹配到即返回。结果中附带 `window`、`waitElapsedMs` 和 `windowStable`；超时返回 `window_not_found` 并保留启动结果。窗口与进程操作都会校验目标位于当前子会话；窗口还必须属于当前会话的顶层窗口，启动程序不会经过 Explorer/DDE，文档和 URL 请先在分身内用对应应用打开。进程列表按当前子会话的 session ID 过滤；结束进程时也会再次校验 session ID，并且拒绝结束后台代理自身。
 
 进程操作的权限由 `elevated` 控制：
 
 - `elevated=false`（默认）：走子会话内的 `SessionAgent`。代理以管理员权限运行时，会取当前用户令牌的 linked limited token 结束普通权限进程；没有 limited token 时使用代理自身令牌。结束失败直接返回失败，不会回过头申请主进程管理员授权。
 - `elevated=true`：始终由主进程执行。启动通过临时计划任务在分身会话里以最高令牌运行目标程序，结束直接使用主进程管理员令牌；默认需要用户在授权窗口中确认，除非开启「自动允许MCP提权」。内置 Administrator 或关闭 UAC 时没有普通权限令牌，直接放行并记录日志。
-- 提权启动会尽力返回 `processId`：主进程在启动前后枚举同会话、同路径的进程并轮询新增 PID；10 秒内无法确认时返回 `processId=null` 和 `warning`，可再用 `desktop_list_processes` 查找。
+- 提权启动会尽力返回 `processId`：主进程在启动前后枚举同会话、同路径的进程并轮询新增 PID；10 秒内无法确认时返回 `processId=null` 和 `warning`，可再用 `desktop_process_list` 查找。
 - 如果当前账户没有可用的普通权限令牌（内置 Administrator 或关闭 UAC），`elevated=false` 实际仍以管理员权限执行；返回 `elevated=true` 并附 `warning`，不会假装已经降权。
 - 仍然拒绝结束 `DesktopTwin.Agent.exe` 自身和宿主进程。
 
@@ -452,7 +451,7 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 - **仅 IPv4 环回**：监听地址是 `127.0.0.1`，不监听 `0.0.0.0`、IPv6 或局域网地址。
 - **随机路径令牌**：每次需要生成时使用 256 位随机令牌；不知道 URL 就不能进入 MCP 处理流程。
 - **令牌独立存储**：令牌和「自动允许MCP提权」开关保存在 `%LocalAppData%\DesktopTwin\Secrets\mcp-token.json`；目录和文件 ACL 授予 `Administrators`/`SYSTEM` 完全控制、当前用户只读，不继承父目录权限。普通权限客户端可以读取令牌，但不能修改令牌或提权开关。
-- **提权授权**：`desktop_terminal_exec`/`desktop_launch_process` 的 `elevated=true`，以及 `desktop_kill_process` 的主进程管理员路径，默认弹出授权窗口；用户可在窗口中勾选“不再询问”并持久化开关，或在 MCP 菜单中开启「自动允许MCP提权」。内置 Administrator 或关闭 UAC 时没有普通权限令牌，跳过授权并记录日志；无法确认是否存在降权边界时按需要授权处理。其他会话工具不代表本机提权能力，不触发该授权窗口。
+- **提权授权**：`desktop_terminal_exec`/`desktop_process_launch` 的 `elevated=true`，以及 `desktop_process_kill` 的主进程管理员路径，默认弹出授权窗口；用户可在窗口中勾选“不再询问”并持久化开关，或在 MCP 菜单中开启「自动允许MCP提权」。内置 Administrator 或关闭 UAC 时没有普通权限令牌，跳过授权并记录日志；无法确认是否存在降权边界时按需要授权处理。其他会话工具不代表本机提权能力，不触发该授权窗口。
 - **工具注解**：`tools/list` 为每个工具返回 `readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint`。只读工具（截图、观察、查询、等待）可安全重试；终端、结束进程、注销和关闭窗口标记为破坏性，终端和启动程序标记为开放世界，客户端可据此弹确认。
 - **精确 Bearer 校验**：配置会附带 `Authorization: Bearer <令牌>`。请求带了错误的认证头会被拒绝；不带认证头时仍由随机 URL 路径承担主要认证，便于只配置 URL 的客户端使用。
 - **Host / Origin 校验**：拒绝非环回主机名和外部网页来源，降低 DNS rebinding 与浏览器跨站调用风险。
@@ -482,8 +481,8 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 | 显示「正在启动分身代理」 | 等待几秒；仍不消失时重新连接分身，或检查日志中 `SessionAgent` 的安装与启动错误 |
 | 工具返回 `agent_unavailable` | 子会话或控制管道尚未就绪，确认分身已连接且状态变为「MCP 已就绪」 |
 | 工具返回 `agent_version_mismatch` | 分身代理是旧版本；重新连接会话或重新安装/部署代理，确保 `agentApiVersion` 不低于 `requiredAgentApiVersion` |
-| 工具返回 `window_offscreen` | 窗口客户区完全在屏幕外；先调用 `desktop_focus_window` 并传 `ensureVisible=true` |
-| 工具返回 `invalid_coordinates` | 坐标超出分身桌面虚拟屏幕；先调用 `desktop_get_info` 获取边界 |
+| 工具返回 `window_offscreen` | 窗口客户区完全在屏幕外；先调用 `desktop_window_focus` 并传 `ensureVisible=true` |
+| 工具返回 `invalid_coordinates` | 坐标超出分身桌面虚拟屏幕；先调用 `desktop_status` 或 `desktop_observe` 获取边界 |
 | 工具返回截图或输入失败 | 确认分身没有锁屏、不是 UAC 安全桌面，且目标窗口没有以更高完整性级别阻止注入 |
 | 代理截图是黑屏/空白 | 使用 `desktop_screenshot` 的 `transport:"rdp"`；需要原始像素时加 `scale:"native"` |
 | `scale:"native"` 返回 `nativeApplied=false` | 窗口无法调整到分身分辨率；结果仍是当前视口，检查日志或改用 `viewport` |
@@ -491,7 +490,7 @@ RDP 子会话中的 SessionAgent（默认管理员权限）
 | 结束管理员进程返回 `access_denied` | `elevated=false` 只走代理；改用 `elevated=true` 由主进程结束 |
 | UIA 或键鼠返回 `access_denied` | 目标窗口的完整性级别高于代理；查看托盘是否提示代理已降级，必要时重新以管理员权限启动代理 |
 | 收到「分身端代理降级运行」通知 | 管理员权限启动失败，代理已改用普通权限；管理员窗口的 UIA/键鼠不可用，`elevated=true` 的启动/结束仍由主进程处理 |
-| 提权启动返回 `processId=null` | 计划任务已拉起进程，但 10 秒内未能确认新增 PID；用 `desktop_list_processes` 查找目标进程 |
+| 提权启动返回 `processId=null` | 计划任务已拉起进程，但 10 秒内未能确认新增 PID；用 `desktop_process_list` 查找目标进程 |
 | `elevated=false` 返回 `elevated=true` | 当前账户没有 linked limited token（内置 Administrator 或关闭 UAC），实际使用了管理员令牌；结果中的 `warning` 会说明 |
 | 无法读取 `mcp-token.json` | 令牌文件位于 `%LocalAppData%\DesktopTwin\Secrets\mcp-token.json`；确认当前用户对该文件有读取权限，且 ACL 未被其他安全软件改写 |
 | MCP 提权操作一直弹窗 | 在 MCP 菜单中开启「自动允许MCP提权」，或在授权窗口勾选“不再询问”；内置 Administrator/关闭 UAC 时本就不会弹窗 |

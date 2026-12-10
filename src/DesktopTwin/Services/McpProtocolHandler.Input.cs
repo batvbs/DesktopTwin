@@ -124,7 +124,7 @@ internal sealed partial class McpProtocolHandler
             // 读不到焦点时至少再激活一次目标窗口，避免把输入送到旧前台窗口。
             await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_focus_window",
+                    "desktop_window_focus",
                     new JsonObject { ["windowId"] = windowId },
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -150,7 +150,7 @@ internal sealed partial class McpProtocolHandler
 
         var focus = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_focus_window",
+                "desktop_window_focus",
                 new JsonObject { ["windowId"] = windowId },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -159,7 +159,7 @@ internal sealed partial class McpProtocolHandler
             return new FocusGuardResult
             {
                 State = read.State,
-                Error = DescribeAgentError("desktop_focus_window", focus)
+                Error = DescribeAgentError("desktop_window_focus", focus)
             };
         }
 

@@ -18,9 +18,8 @@ internal sealed partial class McpProtocolHandler
         "desktop_screenshot",
         "desktop_status",
         "desktop_doctor",
-        "desktop_get_info",
-        "desktop_list_windows",
-        "desktop_list_processes",
+        "desktop_window_list",
+        "desktop_process_list",
         "desktop_uia_tree",
         "desktop_uia_find",
         "desktop_uia_get",
@@ -37,8 +36,8 @@ internal sealed partial class McpProtocolHandler
         "desktop_session_set_resolution",
         "desktop_session_set_input_mode",
         "desktop_terminal_exec",
-        "desktop_close_window",
-        "desktop_kill_process"
+        "desktop_window_close",
+        "desktop_process_kill"
     };
 
     private static readonly Regex PlaceholderPattern = new(
@@ -381,9 +380,9 @@ internal sealed partial class McpProtocolHandler
 
                 var toolName = step.Type switch
                 {
-                    "launch" => "desktop_launch_process",
-                    "wait" => "desktop_wait",
-                    "focus" => "desktop_focus_window",
+                    "launch" => "desktop_process_launch",
+                    "wait" => "desktop_wait_until",
+                    "focus" => "desktop_window_focus",
                     "act" => "desktop_act",
                     _ => null
                 };
@@ -702,13 +701,13 @@ internal sealed partial class McpProtocolHandler
 
         var result = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_list_windows",
+                "desktop_window_list",
                 new JsonObject { ["includeHidden"] = false },
                 cancellationToken)
             .ConfigureAwait(false);
         if (!result.Ok)
         {
-            return (null, DescribeAgentError("desktop_list_windows", result));
+            return (null, DescribeAgentError("desktop_window_list", result));
         }
 
         var root = JsonNode.Parse(result.Result.GetRawText());
@@ -870,9 +869,9 @@ internal sealed partial class McpProtocolHandler
         {
             recorded = toolName switch
             {
-                "desktop_launch_process" => RecordLaunch(arguments),
-                "desktop_wait" => RecordWait(arguments),
-                "desktop_focus_window" => await RecordFocusAsync(arguments, cancellationToken)
+                "desktop_process_launch" => RecordLaunch(arguments),
+                "desktop_wait_until" => RecordWait(arguments),
+                "desktop_window_focus" => await RecordFocusAsync(arguments, cancellationToken)
                     .ConfigureAwait(false),
                 "desktop_act" => await RecordActAsync(arguments, procedure, cancellationToken)
                     .ConfigureAwait(false),
@@ -1166,7 +1165,7 @@ internal sealed partial class McpProtocolHandler
 
         var result = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_list_windows",
+                "desktop_window_list",
                 new JsonObject { ["includeHidden"] = false },
                 cancellationToken)
             .ConfigureAwait(false);

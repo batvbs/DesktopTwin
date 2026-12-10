@@ -45,7 +45,7 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"snapshotId":{"type":"string","minLength":1},"frameId":{"type":"string","minLength":1},"focusFirst":{"type":"boolean","default":true},"ensureForeground":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"verify":{"type":"string","enum":["none","auto","strict"],"default":"auto"},"evidence":{"type":"string","enum":["none","auto","full"],"default":"auto"},"detectWindows":{"type":"boolean","default":true},"settleMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"zoom":{"type":"integer","minimum":1,"maximum":8,"default":1},"grid":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","mouse_button","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_wait",
+                "desktop_wait_until",
                 "Wait until a window, UI Automation element and/or process appears or disappears, or fail after the timeout. window matches titleContains/className/processId; element matches windowId/name/automationId/className/controlType and can additionally require valueContains/valueEquals; process.processId with absent=true waits until the process exits. When several conditions are given, all must match in the same poll. Returns the matched objects and elapsed time.",
                 """
                 {"type":"object","properties":{"window":{"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1}},"additionalProperties":false},"element":{"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"name":{"type":"string","minLength":1},"automationId":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"controlType":{"type":"string","minLength":1},"valueContains":{"type":"string","minLength":1},"valueEquals":{"type":"string"}},"additionalProperties":false},"process":{"type":"object","properties":{"processId":{"type":"integer","minimum":1},"absent":{"type":"boolean","default":false}},"required":["processId"],"additionalProperties":false},"processId":{"type":"integer","minimum":1},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000},"intervalMs":{"type":"integer","minimum":50,"maximum":5000,"default":250}},"additionalProperties":false}
@@ -153,7 +153,7 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":100000},"workingDirectory":{"type":"string"},"timeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"elevated":{"type":"boolean","default":false},"async":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_stop",
+                "desktop_terminal_stop",
                 "Cancel a running desktop background operation. Currently only desktop_terminal_exec with async=true is supported. Returns the operation state; process-tree cleanup is requested and may complete asynchronously.",
                 """
                 {"type":"object","properties":{"operationId":{"type":"string","minLength":1},"waitMs":{"type":"integer","minimum":0,"maximum":10000,"default":2000}},"required":["operationId"],"additionalProperties":false}
@@ -175,12 +175,6 @@ internal static class McpToolCatalog
                 "Close a browser launched by DesktopTwin, optionally delete its profile directory. force=false first tries a normal window close, then falls back to ending the process tree.",
                 """
                 {"type":"object","properties":{"browserId":{"type":"string","minLength":1},"force":{"type":"boolean","default":false},"deleteProfile":{"type":"boolean","default":false}},"required":["browserId"],"additionalProperties":false}
-                """),
-            Tool(
-                "desktop_get_info",
-                "Get the child desktop geometry, virtual screen bounds, cursor position, DPI and current session id.",
-                """
-                {"type":"object","properties":{},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_screenshot",
@@ -219,7 +213,7 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"action":{"type":"string","enum":["down","up"]}},"required":["action"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_keyboard_text",
+                "desktop_keyboard_type",
                 "Type text into the focused child-desktop window or a UI Automation element. mode=auto uses UI Automation when elementId is given, otherwise Unicode SendInput. mode=clipboard uses the child-session clipboard and Ctrl+V, which is more reliable for Chinese/IME and some Electron or browser inputs; the previous clipboard text is restored when possible. delivery=background requires elementId and writes through UIA or PostMessage without changing focus. With windowId, that window is restored and activated before foreground keyboard input.",
                 """
                 {"type":"object","properties":{"text":{"type":"string","maxLength":100000},"mode":{"type":"string","enum":["auto","uia","clipboard","unicode"],"default":"auto"},"elementId":{"type":"integer","minimum":1},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["text"],"additionalProperties":false}
@@ -237,37 +231,37 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"keys":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":30},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["keys"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_list_windows",
+                "desktop_window_list",
                 "List top-level windows on the child desktop with windowId, process id, title, class name and bounds.",
                 """
                 {"type":"object","properties":{"includeHidden":{"type":"boolean","default":false},"includeUntitled":{"type":"boolean","default":false}},"additionalProperties":false}
                 """),
             Tool(
-                "desktop_focus_window",
-                "Restore and focus a child-desktop window returned by desktop_list_windows. ensureVisible moves an off-screen window back into the virtual screen (maximizing it if it is larger than the screen).",
+                "desktop_window_focus",
+                "Restore and focus a child-desktop window returned by desktop_window_list. ensureVisible moves an off-screen window back into the virtual screen (maximizing it if it is larger than the screen).",
                 """
                 {"type":"object","properties":{"windowId":{"type":"integer"},"ensureVisible":{"type":"boolean","default":false}},"required":["windowId"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_close_window",
+                "desktop_window_close",
                 "Ask a child-desktop window to close by posting WM_CLOSE. The application may prompt to save data.",
                 """
                 {"type":"object","properties":{"windowId":{"type":"integer"}},"required":["windowId"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_list_processes",
+                "desktop_process_list",
                 "List processes running in the child Windows session. Set includePath to include executable paths when accessible.",
                 """
                 {"type":"object","properties":{"includePath":{"type":"boolean","default":false}},"additionalProperties":false}
                 """),
             Tool(
-                "desktop_launch_process",
+                "desktop_process_launch",
                 "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary. waitForWindow optionally waits for a matching window and adds window/windowStable to the result; stabilityMs (default 0) requires the same window geometry to persist before returning.",
                 """
                 {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false},"waitForWindow":{"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1}},"additionalProperties":false},"stabilityMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"waitTimeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000}},"required":["target"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_kill_process",
+                "desktop_process_kill",
                 "Terminate a process by process id. Only processes in the child session may be terminated. elevated=false runs in the child session agent with a limited token when available, may use the agent's own token when no limited token exists, and does not retry through the host if termination fails; elevated=true uses the host administrator token after explicit authorization, which is skipped only when automatic MCP elevation is enabled or there is no limited token boundary.",
                 """
                 {"type":"object","properties":{"processId":{"type":"integer","minimum":1},"elevated":{"type":"boolean","default":false}},"required":["processId"],"additionalProperties":false}
@@ -335,11 +329,10 @@ internal sealed class McpToolDefinition
 {
     private static readonly HashSet<string> ReadOnlyTools = new(StringComparer.Ordinal)
     {
-        "desktop_get_info",
         "desktop_screenshot",
         "desktop_observe",
-        "desktop_list_windows",
-        "desktop_list_processes",
+        "desktop_window_list",
+        "desktop_process_list",
         "desktop_uia_tree",
         "desktop_uia_find",
         "desktop_uia_get",
@@ -348,7 +341,7 @@ internal sealed class McpToolDefinition
         "desktop_session_status",
         "desktop_status",
         "desktop_doctor",
-        "desktop_wait",
+        "desktop_wait_until",
         "desktop_procedure_list",
         "desktop_procedure_get",
         "desktop_browser_list"
@@ -356,20 +349,20 @@ internal sealed class McpToolDefinition
 
     private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)
     {
-        "desktop_close_window",
-        "desktop_kill_process",
+        "desktop_window_close",
+        "desktop_process_kill",
         "desktop_session_logoff",
         "desktop_terminal_exec",
         "desktop_procedure_delete",
         "desktop_procedure_run",
-        "desktop_stop",
+        "desktop_terminal_stop",
         "desktop_browser_close"
     };
 
     private static readonly HashSet<string> OpenWorldTools = new(StringComparer.Ordinal)
     {
         "desktop_terminal_exec",
-        "desktop_launch_process",
+        "desktop_process_launch",
         "desktop_browser_launch"
     };
 

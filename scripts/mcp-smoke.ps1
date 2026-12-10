@@ -64,7 +64,7 @@ try {
 
     $tools = Rpc 'tools/list' @{}
     $names = @($tools.result.tools | ForEach-Object { $_.name })
-    foreach ($required in @('desktop_observe', 'desktop_act', 'desktop_wait', 'desktop_status', 'desktop_doctor')) {
+    foreach ($required in @('desktop_observe', 'desktop_act', 'desktop_wait_until', 'desktop_status', 'desktop_doctor')) {
         if ($names -notcontains $required) {
             throw "Missing tool: $required (got $($names.Count) tools)"
         }
@@ -103,12 +103,12 @@ try {
     Write-Host "agent=ready"
 
     if (-not $SkipUiFlow) {
-        $launch = CallTool 'desktop_launch_process' @{
+        $launch = CallTool 'desktop_process_launch' @{
             target = 'notepad.exe'
             waitForWindow = @{ className = 'Notepad' }
             waitTimeoutMs = 15000
         } 60
-        Assert-NotError $launch 'desktop_launch_process'
+        Assert-NotError $launch 'desktop_process_launch'
         $launchPayload = Payload $launch
         $notepadPid = [int]$launchPayload.processId
         $windowId = [long]$launchPayload.window.windowId
@@ -187,7 +187,7 @@ try {
 finally {
     if ($null -ne $notepadPid) {
         try {
-            CallTool 'desktop_kill_process' @{ processId = $notepadPid } 30 | Out-Null
+            CallTool 'desktop_process_kill' @{ processId = $notepadPid } 30 | Out-Null
         }
         catch {
             Write-Warning "Failed to kill notepad ($notepadPid): $($_.Exception.Message)"

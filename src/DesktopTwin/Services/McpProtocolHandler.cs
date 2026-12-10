@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -38,7 +38,7 @@ internal sealed partial class McpProtocolHandler
         WriteIndented = true
     };
 
-    internal const int RequiredAgentApiVersion = 3;
+    internal const int RequiredAgentApiVersion = 4;
 
     private readonly object _snapshotLock = new();
     private readonly Dictionary<string, SnapshotState> _snapshots = new(StringComparer.Ordinal);
@@ -229,7 +229,7 @@ internal sealed partial class McpProtocolHandler
             ["instructions"] =
                 "Controls the isolated Windows child-session desktop hosted by DesktopTwin. "
                 + "Start with desktop_observe to get session geometry, windows, UIA elements and a screenshot in one call. "
-                + "Use desktop_act for one or more actions and desktop_wait instead of sleeping and polling. "
+                + "Use desktop_act for one or more actions and desktop_wait_until instead of sleeping and polling. "
                 + "Use the lower-level desktop_mouse_*, desktop_keyboard_*, desktop_uia_* and desktop_screenshot tools only when an explicit single action is needed. "
                 + "Use desktop_session_* to start, log off, disconnect, reconnect, mute, resize or switch input mode. "
                 + "Use desktop_terminal_exec for shell commands (elevated=true for administrator). "

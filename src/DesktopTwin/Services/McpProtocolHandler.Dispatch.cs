@@ -28,7 +28,7 @@ internal sealed partial class McpProtocolHandler
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
             response);
 
-        if (!string.Equals(toolName, "desktop_launch_process", StringComparison.Ordinal)
+        if (!string.Equals(toolName, "desktop_process_launch", StringComparison.Ordinal)
             || parameters["arguments"] is not JsonObject launchArguments
             || launchArguments["waitForWindow"] is not JsonObject windowCondition
             || IsToolError(response))
@@ -127,14 +127,14 @@ internal sealed partial class McpProtocolHandler
         {
             var windowsResult = await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_list_windows",
+                    "desktop_window_list",
                     new JsonObject { ["includeHidden"] = false },
                     cancellationToken)
                 .ConfigureAwait(false);
             if (!windowsResult.Ok)
             {
                 return (null, stopwatch.ElapsedMilliseconds,
-                    DescribeAgentError("desktop_list_windows", windowsResult), false);
+                    DescribeAgentError("desktop_window_list", windowsResult), false);
             }
 
             JsonObject? match = null;
@@ -362,7 +362,7 @@ internal sealed partial class McpProtocolHandler
             return await ActAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
 
-        if (string.Equals(toolName, "desktop_wait", StringComparison.Ordinal))
+        if (string.Equals(toolName, "desktop_wait_until", StringComparison.Ordinal))
         {
             return await WaitAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
@@ -390,7 +390,7 @@ internal sealed partial class McpProtocolHandler
                 .ConfigureAwait(false);
         }
 
-        if (string.Equals(toolName, "desktop_stop", StringComparison.Ordinal))
+        if (string.Equals(toolName, "desktop_terminal_stop", StringComparison.Ordinal))
         {
             return await StopTerminalOperationAsync(id, arguments, cancellationToken)
                 .ConfigureAwait(false);

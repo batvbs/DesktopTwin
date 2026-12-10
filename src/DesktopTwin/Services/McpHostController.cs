@@ -86,8 +86,8 @@ internal sealed class McpHostController : IMcpHostController
     /// <summary>支持 <c>elevated=true</c> 的进程工具。</summary>
     public static readonly HashSet<string> ElevatableTools = new(StringComparer.Ordinal)
     {
-        "desktop_launch_process",
-        "desktop_kill_process"
+        "desktop_process_launch",
+        "desktop_process_kill"
     };
 
     private readonly ChildSessionService _session;
@@ -142,8 +142,8 @@ internal sealed class McpHostController : IMcpHostController
                 "desktop_session_set_input_mode" => await SetInputModeAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_terminal_exec" => await TerminalExecAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_screenshot" => await RdpScreenshotAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_launch_process" => await ElevatedLaunchAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_kill_process" => await ElevatedKillAsync(arguments, cancellationToken).ConfigureAwait(false),
+                "desktop_process_launch" => await ElevatedLaunchAsync(arguments, cancellationToken).ConfigureAwait(false),
+                "desktop_process_kill" => await ElevatedKillAsync(arguments, cancellationToken).ConfigureAwait(false),
                 _ => McpHostResult.Failure("unknown_operation", "未知的主进程工具：" + toolName)
             };
         }
@@ -618,7 +618,7 @@ internal sealed class McpHostController : IMcpHostController
         {
             var denied = await AuthorizeElevatedAsync(
                 new McpElevationRequest(
-                    "desktop_launch_process",
+                    "desktop_process_launch",
                     FormatLaunchRequest(target, launchArguments, workingDirectory)),
                 cancellationToken).ConfigureAwait(false);
             if (denied is not null)
@@ -656,7 +656,7 @@ internal sealed class McpHostController : IMcpHostController
         string? warning = null;
         if (processId is null)
         {
-            warning = "程序已启动，但未能在 10 秒内确认 PID；请用 desktop_list_processes 查找。";
+            warning = "程序已启动，但未能在 10 秒内确认 PID；请用 desktop_process_list 查找。";
         }
         else if (actualElevated is null)
         {
@@ -736,7 +736,7 @@ internal sealed class McpHostController : IMcpHostController
 
             var denied = await AuthorizeElevatedAsync(
                 new McpElevationRequest(
-                    "desktop_kill_process",
+                    "desktop_process_kill",
                     FormatKillRequest(processId, imageName)),
                 cancellationToken).ConfigureAwait(false);
             if (denied is not null)

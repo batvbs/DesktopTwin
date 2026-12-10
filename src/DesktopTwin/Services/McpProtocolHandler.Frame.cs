@@ -350,7 +350,7 @@ internal sealed partial class McpProtocolHandler
 
         var windowsResult = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_list_windows",
+                "desktop_window_list",
                 new JsonObject
                 {
                     ["includeHidden"] = true,

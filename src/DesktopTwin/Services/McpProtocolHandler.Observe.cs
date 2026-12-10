@@ -190,7 +190,7 @@ internal sealed partial class McpProtocolHandler
         {
             var windows = await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_list_windows",
+                    "desktop_window_list",
                     new JsonObject
                     {
                         ["includeHidden"] = false,
@@ -208,7 +208,7 @@ internal sealed partial class McpProtocolHandler
             }
             else
             {
-                warnings.Add(DescribeAgentError("desktop_list_windows", windows));
+                warnings.Add(DescribeAgentError("desktop_window_list", windows));
             }
         }
 
@@ -528,7 +528,7 @@ internal sealed partial class McpProtocolHandler
 
         var windowsResult = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_list_windows",
+                "desktop_window_list",
                 new JsonObject
                 {
                     ["includeHidden"] = false,
@@ -593,7 +593,7 @@ internal sealed partial class McpProtocolHandler
             return (ToolError(
                 "window_offscreen",
                 "窗口客户区完全位于分身虚拟屏幕之外。"
-                + "可先调用 desktop_focus_window(ensureVisible=true) 把它移回可见区域。"), null);
+                + "可先调用 desktop_window_focus(ensureVisible=true) 把它移回可见区域。"), null);
         }
 
         windowSpace = new JsonObject

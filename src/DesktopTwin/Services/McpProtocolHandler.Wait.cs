@@ -113,7 +113,7 @@ internal sealed partial class McpProtocolHandler
             {
                 var windowsResult = await ExecuteAgentAsync(
                         pipeName,
-                        "desktop_list_windows",
+                        "desktop_window_list",
                         new JsonObject { ["includeHidden"] = false },
                         cancellationToken)
                     .ConfigureAwait(false);
@@ -142,7 +142,7 @@ internal sealed partial class McpProtocolHandler
                 }
                 else
                 {
-                    lastError = DescribeAgentError("desktop_list_windows", windowsResult);
+                    lastError = DescribeAgentError("desktop_window_list", windowsResult);
                 }
             }
 
@@ -203,7 +203,7 @@ internal sealed partial class McpProtocolHandler
             {
                 var processesResult = await ExecuteAgentAsync(
                         pipeName,
-                        "desktop_list_processes",
+                        "desktop_process_list",
                         new JsonObject(),
                         cancellationToken)
                     .ConfigureAwait(false);
@@ -226,7 +226,7 @@ internal sealed partial class McpProtocolHandler
                 }
                 else
                 {
-                    lastError = DescribeAgentError("desktop_list_processes", processesResult);
+                    lastError = DescribeAgentError("desktop_process_list", processesResult);
                 }
 
                 processMatched = processAbsent

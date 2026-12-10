@@ -140,7 +140,7 @@ internal sealed partial class McpProtocolHandler
         {
             var baseline = await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_list_windows",
+                    "desktop_window_list",
                     new JsonObject { ["includeHidden"] = false },
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -182,7 +182,7 @@ internal sealed partial class McpProtocolHandler
 
             var focus = await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_focus_window",
+                    "desktop_window_focus",
                     focusArguments,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -199,7 +199,7 @@ internal sealed partial class McpProtocolHandler
                     0,
                     0,
                     isError: true,
-                    errorText: DescribeAgentError("desktop_focus_window", focus)));
+                    errorText: DescribeAgentError("desktop_window_focus", focus)));
             }
         }
 
@@ -891,7 +891,7 @@ internal sealed partial class McpProtocolHandler
                 var arguments = new JsonObject { ["text"] = text };
                 CopyIfPresent(step, arguments, "mode");
                 CopyIfPresent(step, arguments, "elementId");
-                return ("desktop_keyboard_text", arguments, null);
+                return ("desktop_keyboard_type", arguments, null);
             }
 
             case "key":
@@ -1017,7 +1017,7 @@ internal sealed partial class McpProtocolHandler
 
                 var arguments = new JsonObject { ["windowId"] = windowId.Value };
                 CopyIfPresent(step, arguments, "ensureVisible");
-                return ("desktop_focus_window", arguments, null);
+                return ("desktop_window_focus", arguments, null);
             }
 
             default:
@@ -1049,7 +1049,7 @@ internal sealed partial class McpProtocolHandler
         var candidates = new JsonArray();
         var result = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_list_windows",
+                "desktop_window_list",
                 new JsonObject { ["includeHidden"] = false },
                 cancellationToken)
             .ConfigureAwait(false);

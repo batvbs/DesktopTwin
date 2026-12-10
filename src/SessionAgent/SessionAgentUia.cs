@@ -229,7 +229,7 @@ namespace DesktopTwinSessionAgent
                 if (window != IntPtr.Zero && DesktopNative.IsIconic(window))
                 {
                     return "目标窗口已最小化，后台点击/输入可能不生效；"
-                           + "可先 desktop_focus_window 或改用 foreground。";
+                           + "可先 desktop_window_focus 或改用 foreground。";
                 }
             }
             catch (Exception)

@@ -484,25 +484,25 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.MouseScroll(args);
                 case "desktop_mouse_button":
                     return DesktopOperations.MouseButton(args);
-                case "desktop_keyboard_text":
+                case "desktop_keyboard_type":
                     return DesktopOperations.KeyboardText(args);
                 case "desktop_keyboard_key":
                     return DesktopOperations.KeyboardKey(args);
                 case "desktop_keyboard_hotkey":
                     return DesktopOperations.KeyboardHotkey(args);
-                case "desktop_list_windows":
+                case "desktop_window_list":
                     return DesktopOperations.ListWindows(args);
-                case "desktop_focus_window":
+                case "desktop_window_focus":
                     return DesktopOperations.FocusWindow(args);
-                case "desktop_close_window":
+                case "desktop_window_close":
                     return DesktopOperations.CloseWindow(args);
-                case "desktop_list_processes":
+                case "desktop_process_list":
                     return DesktopOperations.ListProcesses(args);
-                case "desktop_launch_process":
+                case "desktop_process_launch":
                     return DesktopOperations.LaunchProcess(args);
-                case "desktop_kill_process":
+                case "desktop_process_kill":
                     return DesktopOperations.KillProcess(args);
-                case "desktop_kill_process_tree":
+                case "desktop_process_kill_tree":
                     return DesktopOperations.KillProcessTree(args);
                 case "desktop_clipboard_read":
                     return DesktopOperations.ClipboardRead();
@@ -665,7 +665,7 @@ namespace DesktopTwinSessionAgent
     /// </summary>
     internal static class DesktopOperations
     {
-        public const int ApiVersion = 3;
+        public const int ApiVersion = 4;
         private const int MaxClipboardTextCharacters = 1000000;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();
@@ -1276,7 +1276,7 @@ namespace DesktopTwinSessionAgent
                 {
                     backgroundResult["warning"] =
                         "目标窗口已最小化，后台点击/输入可能不生效；"
-                        + "可先 desktop_focus_window 或改用 foreground。";
+                        + "可先 desktop_window_focus 或改用 foreground。";
                 }
 
                 return backgroundResult;

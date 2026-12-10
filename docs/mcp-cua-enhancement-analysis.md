@@ -1,7 +1,7 @@
 # DesktopTwin MCP 与外部 CUA 项目对比及演进分析
 
 - 日期：2026-12-09
-- 基线：DesktopTwin MCP **48 个工具**（`docs/mcp.md`）
+- 基线：DesktopTwin MCP **47 个工具**（`docs/mcp.md`）
 - 合并：原 `mcp-redesign-checklist.md` 的设计原则、路线图与验收内容
 - 范围：能力对比、可借鉴功能、外部项目 MCP 进展、后续优先级
 - 说明：安全（只读、白名单、审计）按既定计划留到后续单独设计，本文只在“边界”一节说明现状，不展开方案
@@ -50,8 +50,8 @@
 - **窗口生命周期**：`launch_process` 可选 `stabilityMs`（默认 0，匹配即返回）；act 的 click/invoke 返回同进程/owner 链的 `newWindowCandidates`；`list_windows` 带 `ownerWindowId`。
 - **诊断画像**：doctor 输出 `metrics.tools`/`totals`（调用次数、失败、超时、平均/最慢耗时）。
 - **缩放网格**：`desktop_screenshot`/`observe` 的 `zoom`（1–8 倍最近邻）和 `grid`（每 10 屏幕像素）返回坐标映射。
-- **等待替代 sleep**：`desktop_wait` 可等窗口、UIA 元素（含 value 校验）、进程出现/退出，避免客户端自己轮询。
-- **长操作可查可停**：终端 `async=true` 返回 `operationId`，`desktop_status` 查询、`desktop_stop` 取消，并发 10、完成保留 10 分钟。
+- **等待替代 sleep**：`desktop_wait_until` 可等窗口、UIA 元素（含 value 校验）、进程出现/退出，避免客户端自己轮询。
+- **长操作可查可停**：终端 `async=true` 返回 `operationId`，`desktop_status` 查询、`desktop_terminal_stop` 取消，并发 10、完成保留 10 分钟。
 - **操作录制/回放**：录制 launch/wait/focus/act 步骤，保存窗口锚点和 UIA 元素锚点，回放重新解析；支持参数、`dryRun`、`speed`、`stopOnUnverified`、文本脱敏选项。
 - **后台输入**：`delivery=background` 优先 UIA/PostMessage，键和热键不支持后台；价值是减少对目标程序前台状态的打断，而不是“保护宿主”。
 - **截图参数**：PNG/JPEG、quality、maxWidth/maxHeight、includeCursor、`transport`、`scale`；观察和 act 共用。
@@ -215,7 +215,7 @@
 
 - 来源：`dsh-world`、`asdsa121/dsh-cua`、`dsh-computer-use-pro`。
 - 做法：顶部胶囊显示当前动作、窗口柔光边、双击 Esc 或按钮急停；按键浮窗显示组合键；任务栏/通知“信箱”安静 10 秒后汇总，忽略自身和指定程序。
-- 现状：没有 HUD/急停；`desktop_stop` 目前只停异步终端。
+- 现状：没有 HUD/急停；`desktop_terminal_stop` 目前只停异步终端。
 - 建议：这些是体验项，不属于安全策略；优先做“急停覆盖 act/procedure/录制”，再做 HUD；信箱只在需要“等外部事件”时考虑。
 
 ### 4.12 程序化复合执行
@@ -298,7 +298,7 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 - “打开记事本 → 输入中文 → 截图确认”≤ 3 次调用完成。
 - 点击/按键后能给出“生效/未生效/不确定”，不会把 `dispatched` 当成成功。
 - 同名控件、最小化窗口、弹窗菜单、UIA 空树都有明确结果。
-- `desktop_wait` 能替代客户端 `sleep`。
+- `desktop_wait_until` 能替代客户端 `sleep`。
 - 长操作可 `status`、可 `stop`。
 - JPEG q80 的 1280×720 截图 < 150 KB，PNG 仍可用。
 

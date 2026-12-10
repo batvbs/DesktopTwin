@@ -301,7 +301,7 @@ internal sealed partial class McpProtocolHandler
 
         var launch = await ExecuteAgentAsync(
                 pipeName,
-                "desktop_launch_process",
+                "desktop_process_launch",
                 new JsonObject
                 {
                     ["target"] = executablePath,
@@ -337,7 +337,7 @@ internal sealed partial class McpProtocolHandler
         {
             await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_kill_process_tree",
+                    "desktop_process_kill_tree",
                     new JsonObject { ["processId"] = pid },
                     CancellationToken.None)
                 .ConfigureAwait(false);
@@ -563,7 +563,7 @@ internal sealed partial class McpProtocolHandler
         {
             var windows = await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_list_windows",
+                    "desktop_window_list",
                     new JsonObject { ["includeHidden"] = true },
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -578,7 +578,7 @@ internal sealed partial class McpProtocolHandler
                     {
                         await ExecuteAgentAsync(
                                 pipeName,
-                                "desktop_close_window",
+                                "desktop_window_close",
                                 new JsonObject
                                 {
                                     ["windowId"] = ReadInteger(window["windowId"]) ?? 0
@@ -598,7 +598,7 @@ internal sealed partial class McpProtocolHandler
         {
             await ExecuteAgentAsync(
                     pipeName,
-                    "desktop_kill_process_tree",
+                    "desktop_process_kill_tree",
                     new JsonObject { ["processId"] = instance.Pid },
                     cancellationToken)
                 .ConfigureAwait(false);
