@@ -2568,6 +2568,42 @@ public sealed class McpProtocolHandlerTests
             payload["steps"]![0]!["warning"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task 截图放大返回映射和网格元数据()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 400,
+            height = 240,
+            left = 10,
+            top = 20,
+            scaleX = 0.25,
+            scaleY = 0.25,
+            screenWidth = 100,
+            screenHeight = 60,
+            zoom = 4,
+            grid = true,
+            gridStep = 40,
+            gridStepScreen = 10,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"left":10,"top":20,"width":100,"height":60,"zoom":4,"grid":true}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = response["result"]!["structuredContent"]!;
+        Assert.Equal(4, payload["zoom"]!.GetValue<int>());
+        Assert.True(payload["grid"]!.GetValue<bool>());
+        Assert.Equal(40, payload["gridStep"]!.GetValue<int>());
+        Assert.Equal(0.25, payload["coordinateSpace"]!["imageToScreenX"]!.GetValue<double>());
+        Assert.Equal(400, payload["coordinateSpace"]!["image"]!["width"]!.GetValue<int>());
+    }
+
     private sealed class RecordingHostController : IMcpHostController
     {
         public string? LastToolName { get; private set; }

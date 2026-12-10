@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -304,6 +304,8 @@ internal sealed partial class McpProtocolHandler
             CopyIfPresent(arguments, screenshotArguments, "maxHeight");
             CopyIfPresent(arguments, screenshotArguments, "maxBytes");
             CopyIfPresent(arguments, screenshotArguments, "includeCursor");
+            CopyIfPresent(arguments, screenshotArguments, "zoom");
+            CopyIfPresent(arguments, screenshotArguments, "grid");
 
             JsonObject? windowSpace = null;
             if (explicitWindowId is > 0

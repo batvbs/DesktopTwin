@@ -760,6 +760,15 @@ namespace DesktopTwinSessionAgent
                 ? GetInt(args, "maxBytes", 1024, 20 * 1024 * 1024)
                 : 0;
             var includeCursor = GetBool(args, "includeCursor", false);
+            var zoom = HasValue(args, "zoom") ? GetInt(args, "zoom", 1, 8) : 1;
+            var grid = GetBool(args, "grid", false);
+            var zoomedPixels = (long)region.Width * zoom * region.Height * zoom;
+            if (zoomedPixels > 16000000L)
+            {
+                throw new AgentOperationException(
+                    "invalid_region",
+                    "缩放后的截图过大，请缩小区域或降低 zoom。");
+            }
 
             try
             {
@@ -781,10 +790,25 @@ namespace DesktopTwinSessionAgent
                         && cursor.Y >= region.Top && cursor.Y < region.Bottom;
 
                     Bitmap scaled = null;
+                    Bitmap zoomed = null;
                     try
                     {
                         scaled = ScaleForOutput(bitmap, maxWidth, maxHeight);
                         var output = scaled ?? bitmap;
+                        if (zoom > 1)
+                        {
+                            zoomed = ZoomForOutput(output, zoom);
+                            output = zoomed;
+                        }
+
+                        var gridStep = 0;
+                        if (grid)
+                        {
+                            var scaleX = (double)region.Width / output.Width;
+                            gridStep = Math.Max(2, (int)Math.Round(10 / scaleX));
+                            DrawGrid(output, gridStep);
+                        }
+
                         if (includeCursor && cursorInRegion)
                         {
                             DrawCursorMarker(output, region, cursor);
@@ -805,8 +829,15 @@ namespace DesktopTwinSessionAgent
                             { "format", encoded.Format },
                             { "mimeType", jpeg ? "image/jpeg" : "image/png" },
                             { "bytes", (long)encoded.Bytes.Length },
+                            { "zoom", zoom },
+                            { "grid", grid },
                             { "data", Convert.ToBase64String(encoded.Bytes) }
                         };
+                        if (gridStep > 0)
+                        {
+                            payload["gridStep"] = gridStep;
+                            payload["gridStepScreen"] = 10;
+                        }
                         if (jpeg)
                         {
                             payload["quality"] = encoded.Quality;
@@ -835,6 +866,10 @@ namespace DesktopTwinSessionAgent
                             payload["scaleY"] = Math.Round(
                                 (double)region.Height / encoded.Height,
                                 4);
+                            if (zoom > 1)
+                            {
+                                payload["zoomed"] = true;
+                            }
                         }
 
                         if (hasCursor)
@@ -851,6 +886,11 @@ namespace DesktopTwinSessionAgent
                     }
                     finally
                     {
+                        if (zoomed != null)
+                        {
+                            zoomed.Dispose();
+                        }
+
                         if (scaled != null)
                         {
                             scaled.Dispose();
@@ -927,6 +967,53 @@ namespace DesktopTwinSessionAgent
             {
                 target.Dispose();
                 throw;
+            }
+        }
+
+        private static Bitmap ZoomForOutput(Bitmap source, int zoom)
+        {
+            var width = source.Width * zoom;
+            var height = source.Height * zoom;
+            var target = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            try
+            {
+                using (var graphics = Graphics.FromImage(target))
+                {
+                    // 最近邻放大，保留像素边界，便于数格子和定位小控件。
+                    graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                    graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                    graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+                    graphics.DrawImage(source, new Rectangle(0, 0, width, height));
+                }
+
+                return target;
+            }
+            catch
+            {
+                target.Dispose();
+                throw;
+            }
+        }
+
+        private static void DrawGrid(Bitmap bitmap, int step)
+        {
+            if (step < 2)
+            {
+                return;
+            }
+
+            using (var graphics = Graphics.FromImage(bitmap))
+            using (var pen = new Pen(Color.FromArgb(96, 255, 64, 64), 1))
+            {
+                for (var x = step; x < bitmap.Width; x += step)
+                {
+                    graphics.DrawLine(pen, x, 0, x, bitmap.Height - 1);
+                }
+
+                for (var y = step; y < bitmap.Height; y += step)
+                {
+                    graphics.DrawLine(pen, 0, y, bitmap.Width - 1, y);
+                }
             }
         }
 

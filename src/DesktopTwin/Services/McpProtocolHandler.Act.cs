@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -754,7 +754,7 @@ internal sealed partial class McpProtocolHandler
             foreach (var key in new[]
                      {
                          "left", "top", "width", "height", "format", "quality",
-                         "maxWidth", "maxHeight", "maxBytes", "includeCursor", "transport", "scale"
+                         "maxWidth", "maxHeight", "maxBytes", "includeCursor", "zoom", "grid", "transport", "scale"
                      })
             {
                 CopyIfPresent(arguments, screenshotArguments, key);

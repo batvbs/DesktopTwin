@@ -198,7 +198,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_get_info` | 获取分身桌面尺寸、虚拟屏幕边界、光标位置、DPI 和会话 ID | 无 |
-| `desktop_screenshot` | 截取整个分身桌面、指定区域或某个窗口的客户区，返回 PNG 或 JPEG | `windowId` 或 `left`/`top`/`width`/`height`；可选 `format`、`quality`、`maxWidth`、`maxHeight`、`includeCursor`、`transport`、`scale` |
+| `desktop_screenshot` | 截取整个分身桌面、指定区域或某个窗口的客户区，返回 PNG 或 JPEG；支持区域放大和网格 | `windowId` 或 `left`/`top`/`width`/`height`；可选 `format`、`quality`、`maxWidth`、`maxHeight`、`maxBytes`、`includeCursor`、`zoom`、`grid`、`transport`、`scale` |
 
 `desktop_screenshot` 的 MCP 结果是 `image` 内容，同时附带宽高和截图元数据的文字说明。区域必须完整落在分身虚拟屏幕内。返回的 `structuredContent` 包含 `frameId`、`frameTtlMs`、`clickable` 和 `coordinateSpace`（图像矩形、坐标换算比例、捕获区域；窗口截图还带窗口客户区）。`clickable=false` 表示这是显式区域截图，图像坐标只覆盖该区域，不代表整窗可点击。
 
@@ -209,6 +209,8 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - `maxWidth`/`maxHeight`：只缩小不放大，保持比例；缩小后返回 `screenWidth`、`screenHeight`、`scaleX`、`scaleY` 和 `downscaled=true`；
 - `maxBytes`：图片字节预算（1 KiB–20 MiB）。代理截图会自动先降 JPEG 质量、再缩小尺寸来满足预算，并返回 `bytes`、`budgetMet`、`budgetScaled`；`transport=rdp` 只能返回 `budgetMet=false` 和警告，需要更小图片时请降低 `maxWidth/maxHeight` 或改用代理截图。
 - `includeCursor`：在截图上叠加光标十字标记，并返回 `cursor` 坐标；`transport=rdp` 无法读取子会话光标，会附带 `warning`。
+- `zoom`：1–8 倍最近邻放大，适合小按钮、自绘界面和坐标校准；放大后返回 `zoom`、`screenWidth`、`screenHeight`、`scaleX/scaleY`，`scaleX = 屏幕像素 / 图像像素 = 1/zoom`。建议配合显式区域使用，缩放后总像素不得超过 1600 万；`transport=rdp` 不支持 `zoom/grid`，会返回 `invalid_arguments`。
+- `grid`：每 10 个**屏幕像素**画一条红色网格线，返回 `gridStep`（图像像素步长）和 `gridStepScreen=10`；和 `zoom` 一起用时网格间距会随放大倍数调整。`maxWidth/maxHeight` 会先缩小再放大，可能让网格和文字变糊，精确放大时不要同时设置。
 
 给 `windowId` 且没有给区域时，截图裁剪到窗口客户区；窗口部分在屏幕外时只截可见部分，完全在屏幕外时返回 `window_offscreen`，可先用 `desktop_focus_window(ensureVisible=true)` 移回屏幕。
 
@@ -290,7 +292,18 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - 非 ASCII 文本且元素没有 ValuePattern 时返回 `background_not_supported`，避免写入乱码；请改用前台输入或支持 ValuePattern 的元素；
 - 键和热键暂不支持 `background`；
 - 后台点击不改变焦点，通常只能标记 `dispatched`；后台文本可通过 UIA 回读验证为 `verified`/`unverified`；
+- 目标窗口已最小化时，后台 click/type 仍会尝试，但结果会带 `warning`；实测文本通常仍能写入（ValuePattern/PostMessage），点击可能无效；
 - `desktop_act` 使用 `delivery=background` 时 `focusFirst` 默认自动关闭。
+
+后台输入的实际兼容性（来自真机验证，供选择策略）：
+
+| 场景 | 后台 click | 后台 type | 建议 |
+| --- | --- | --- | --- |
+| Win32 标准控件（记事本等） | 可用 | 可用（含最小化，ValuePattern/ASCII PostMessage） | 优先 UIA |
+| Chromium/Electron 页面 | 不可靠 | PostMessage 通常无效，ValuePattern 视控件 | 用 `foreground` 或 CDP |
+| 最小化窗口 | 可能无效，返回 `warning` | 通常可写入，返回 `warning` | 需要可靠结果先 `desktop_focus_window` |
+| 中文/Unicode 且无 ValuePattern | — | 返回 `background_not_supported` | 前台输入或 UIA |
+| 管理员窗口 | UIPI 可能拒绝 | 同左 | `elevated=true` 或前台 |
 
 鼠标和键盘工具只走子会话内的 `SessionAgent`，不支持 RDP 传输：
 

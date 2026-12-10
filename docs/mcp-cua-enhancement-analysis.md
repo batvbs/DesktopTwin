@@ -49,6 +49,7 @@
 - **帧绑定**：截图和 observe 返回 `frameId`；act 接受 `frameId`，窗口移动/缩放、分辨率变化或帧过期时返回 `frame_stale`/`frame_expired`，帧外坐标返回 `coordinate_outside_frame`。
 - **窗口生命周期**：`launch_process` 可选 `stabilityMs`（默认 0，匹配即返回）；act 的 click/invoke 返回同进程/owner 链的 `newWindowCandidates`；`list_windows` 带 `ownerWindowId`。
 - **诊断画像**：doctor 输出 `metrics.tools`/`totals`（调用次数、失败、超时、平均/最慢耗时）。
+- **缩放网格**：`desktop_screenshot`/`observe` 的 `zoom`（1–8 倍最近邻）和 `grid`（每 10 屏幕像素）返回坐标映射。
 - **等待替代 sleep**：`desktop_wait` 可等窗口、UIA 元素（含 value 校验）、进程出现/退出，避免客户端自己轮询。
 - **长操作可查可停**：终端 `async=true` 返回 `operationId`，`desktop_status` 查询、`desktop_stop` 取消，并发 10、完成保留 10 分钟。
 - **操作录制/回放**：录制 launch/wait/focus/act 步骤，保存窗口锚点和 UIA 元素锚点，回放重新解析；支持参数、`dryRun`、`speed`、`stopOnUnverified`、文本脱敏选项。
@@ -62,7 +63,7 @@
 - 动作证据只采样目标控件附近/局部区域，复杂动效或结果发生在远处时仍可能 `unknown`；没有整窗 diff。
 - procedure 仍缺版本回退、`check/extract/allowEmpty/outward/onAlarm`。
 - act/procedure 还没有长操作 `operationId`；诊断还缺熔断和截图清理。
-- 没有 `desktop_zoom` 网格，没有录制/回看。
+- 没有录制/回看；缩放网格已作为截图参数完成。
 - 浏览器只做生命周期；如果未来做 CDP，元素引用规范尚未定义。
 
 ---
@@ -130,7 +131,7 @@
 | 等待 | wait 窗口/元素/进程 | `wait_for_idle`、语义静默等待 | 缺“稳定/静默”条件 |
 | 长操作 | 终端 async + operationId + stop | durable op + partial/uncertain + 状态跟随 | 缺 act/procedure 的长操作化 |
 | 录制回放 | 锚点 + 参数 + dryRun + stopOnUnverified | 版本回退 + check/extract/allowEmpty/onAlarm | 缺版本化与数据提取 |
-| 截图 | PNG/JPEG、quality、尺寸、光标、scale、frameId | zoom 网格、录制/回看 | 缺 zoom 与动态画面 |
+| 截图 | PNG/JPEG、quality、尺寸、光标、scale、frameId、zoom/grid | 录制/回看 | 缺动态画面 |
 | 浏览器 | 只做 launch/list/close | 元素引用 + 陈旧引用报错 + 遮挡拒绝 | 取决于是否做 CDP |
 | 诊断 | doctor 版本/耗时/最近 20 次调用 | 调用画像、熔断、版本回退、截图清理 | 缺聚合统计与自愈 |
 | 提示/急停 | 状态栏、日志 | HUD、窗口柔光、双击 Esc 急停 | 缺“可见操作/随停” |
@@ -207,8 +208,8 @@
 
 - 来源：`asdsa121/dsh-cua`（zoom 2–8 倍、10 像素网格）、`dsh-world`（swipe 路径、拖拽路线）、`Mrkennyhungry`（原生文本替换走键盘）、`dsh-computer-use-pro`（扫描码/前台升级）。
 - 做法：区域放大 + 网格 + “屏幕坐标 = 原点 + 图中坐标/倍数”；滑动路径 2–20 点；拖拽画路线；按住时长；点击后红圈。
-- 现状：截图支持缩放和光标标记，但没有 zoom 网格；drag 有 steps/holdMs，没有 swipe 路径和路线绘制。
-- 建议：先做 `desktop_zoom`（服务端裁剪+最近邻放大+网格+映射），成本低、对点击小目标收益明显；swipe/路线绘制放 P2。
+- 现状：2026-12-10 已把 `zoom`（1–8 倍最近邻）和 `grid`（每 10 屏幕像素）做成 `desktop_screenshot`/`observe` 参数，并返回坐标映射；drag 有 steps/holdMs，swipe 路径和路线绘制仍未做。
+- 建议：下一步只剩 swipe/路线绘制等输入细节；缩放网格已完成，不再新增 `desktop_zoom` 工具。
 
 ### 4.11 可操作性：HUD、急停、信箱
 
@@ -284,13 +285,13 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 ### P2：体验与扩展
 
-| 项 | 理由 | 验收 |
-| --- | --- | --- |
-| `desktop_zoom` | 小目标定位/坐标校准 | 2–8 倍、网格、返回坐标映射 |
-| 录制/回看 | 看视频/动画 | 窗口级录帧 + 12 帧拼图 + 中途停止 |
-| 急停/HUD | 可见、可停 | 双击 Esc 停止 act/procedure/录制；顶部提示当前动作 |
-| 信箱 | 等外部事件 | 任务栏/通知安静 10 秒后汇总，忽略自身 |
-| 受限 `run_steps` | 高级客户端 | 只允许白名单动作，不执行任意代码 |
+| 项 | 理由 | 验收 | 状态 |
+| --- | --- | --- | --- |
+| 缩放网格 | 小目标定位/坐标校准 | 2–8 倍、网格、返回坐标映射 | ✅ 2026-12-10（作为 screenshot/observe 参数） |
+| 录制/回看 | 看视频/动画 | 窗口级录帧 + 12 帧拼图 + 中途停止 | ❌ 不做（成本高、依赖长操作） |
+| 急停/HUD | 可见、可停 | 双击 Esc 停止 act/procedure/录制；顶部提示当前动作 | ❌ 不做（演示属性） |
+| 信箱 | 等外部事件 | 任务栏/通知安静 10 秒后汇总，忽略自身 | ❌ 不做（属于陪伴产品） |
+| 受限 `run_steps` | 高级客户端 | 只允许白名单动作，不执行任意代码 | ❌ 不做（act 已有多步） |
 
 ### 验收标准（整体）
 
@@ -322,6 +323,7 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 | 2026-12-05 | 官方 DSH | `0.2.3-alpha.4` |
 | 2026-12-09 | DesktopTwin | P0 完成：act 证据/`unknown`、同名 `index`、observe query/折叠、截图 `frameId` 与帧校验 |
 | 2026-12-09 | DesktopTwin | P1 部分：`newWindowCandidates`、`ownerWindowId`、doctor 调用画像；launch 稳定性改为 `stabilityMs` 默认 0 |
+| 2026-12-10 | DesktopTwin | P2：缩放网格作为 `screenshot`/`observe` 参数完成；录制/回看、HUD、信箱、`run_steps` 明确不做 |
 
 ### 7.2 链接
 

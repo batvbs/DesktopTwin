@@ -422,6 +422,14 @@ internal sealed partial class McpProtocolHandler
         var rdpTransport = string.Equals(transport, "rdp", StringComparison.OrdinalIgnoreCase);
         var autoTransport = string.Equals(transport, "auto", StringComparison.OrdinalIgnoreCase);
         var screenshotTool = McpHostController.ScreenshotTools.Contains(toolName);
+        if (screenshotTool
+            && rdpTransport
+            && (ReadInteger(arguments["zoom"]) is > 1 || ReadBoolean(arguments["grid"])))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "zoom/grid 只支持分身代理截图；请去掉 transport=rdp。"));
+        }
         var screenshotNative = screenshotTool
                                && string.Equals(
                                    ReadString(arguments["scale"]),
