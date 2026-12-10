@@ -467,6 +467,7 @@ internal sealed partial class McpProtocolHandler
         switch (action)
         {
             case "click":
+            case "move":
             case "scroll":
                 if (ReadInteger(step["x"]) is { } x
                     && ReadInteger(step["y"]) is { } y

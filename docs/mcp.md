@@ -60,7 +60,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 47 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
+共 44 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面的坐标系。
 
 ### 高层闭环
 
@@ -84,6 +84,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 | 动作 | 参数 |
 | --- | --- |
+| `move` | `x`、`y`；可选 `durationMs`（0–2000，默认 0 瞬移） |
 | `click` | `x`、`y`，或 `elementId`；可选 `button`、`clicks`、`holdMs` |
 | `type` | `text`；可选 `mode`、`elementId` |
 | `key` | `key`；可选 `keyAction`（press/down/up）、`repeat`、`holdMs` |
@@ -182,7 +183,6 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_session_status` | 查询连接状态、会话号、会话是否存在、静音、分辨率、观看/控制模式 | 无 |
 | `desktop_session_start` | 按「启动并连接」的完整流程启动分身 | 无 |
 | `desktop_session_logoff` | 断开 RDP 并注销分身会话 | 无 |
 | `desktop_session_disconnect` | 只断开 RDP，保留分身会话和其中的程序 | 无 |
@@ -191,7 +191,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `desktop_session_set_resolution` | 修改分身分辨率（通过重连生效） | `width`、`height` |
 | `desktop_session_set_input_mode` | 切换观看/控制模式 | `mode`：`watch` 或 `control` |
 
-`desktop_session_start` 与界面按钮共用启动项恢复、代理同步和首次告知流程；`desktop_session_reconnect` 只重连已有会话，不会新建会话。修改静音或分辨率会触发 RDP 重连，返回结果里的 `applying=true` 表示重连已经开始，随后可用 `desktop_session_status` 确认。
+`desktop_session_start` 与界面按钮共用启动项恢复、代理同步和首次告知流程；`desktop_session_reconnect` 只重连已有会话，不会新建会话。修改静音或分辨率会触发 RDP 重连，返回结果里的 `applying=true` 表示重连已经开始，随后可用 `desktop_status` 确认。
 
 ### 桌面与截图
 
@@ -245,13 +245,13 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_mouse_move` | 移动分身桌面的鼠标指针 | `x`、`y`；可选 `windowId`、`activate` |
+| `desktop_mouse_move` | 移动分身桌面的鼠标指针 | `x`、`y`；可选 `windowId`、`activate`、`durationMs`（0–2000，默认 0 瞬移） |
 | `desktop_mouse_click` | 移动到坐标并点击 | `x`、`y`；可选 `button`、`clicks`、`holdMs`、`delivery`、`windowId`、`activate` |
 | `desktop_mouse_drag` | 按住按钮从一点拖到另一点 | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`steps`、`holdMs`、`windowId`、`activate` |
 | `desktop_mouse_scroll` | 在指定位置滚动 | `x`、`y`、`delta`；可选 `horizontal`、`windowId`、`activate` |
 | `desktop_mouse_button` | 只按下或释放鼠标按钮，不移动指针 | `action`：`down`/`up`；可选 `button` |
 
-鼠标按钮为 `left`、`right` 或 `middle`。点击次数为 1–3 次，拖拽时长为 0–10000 毫秒；`holdMs` 控制按下到释放之间的停留，`steps` 控制拖拽插值步数。需要跨多次调用拖拽时，用 `desktop_mouse_button` 先 `down`、再移动、最后 `up`。
+鼠标按钮为 `left`、`right` 或 `middle`。点击次数为 1–3 次，拖拽时长为 0–10000 毫秒；`holdMs` 控制按下到释放之间的停留，`steps` 控制拖拽插值步数。需要跨多次调用拖拽时，用 `desktop_mouse_button` 先 `down`、再移动、最后 `up`。`desktop_mouse_move` 的 `durationMs` 大于 0 时会按约 15ms 插值移动，期间会阻塞代理并触发路径上的 hover 事件；默认 0 保持瞬移。
 
 所有鼠标工具支持可选的 `windowId` 和 `activate`：
 
@@ -315,14 +315,12 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_uia_tree` | 读取窗口的 UIA 树 | 可选 `windowId`、`maxDepth`、`maxNodes` |
 | `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找元素；可用 `index`（0 起）选同名项 | 至少一个条件；可选 `windowId`、`index`、`maxResults` |
-| `desktop_uia_get` | 读取元素属性、屏幕区域和支持的模式 | `elementId` |
+| `desktop_uia_get` | 读取元素属性、屏幕区域和支持的模式；可同时读取文本 | `elementId`；可选 `includeText`、`maxLength` |
 | `desktop_uia_invoke` | 执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click | `elementId`；可选 `action`、`delivery` |
 | `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
-| `desktop_uia_get_text` | 通过 TextPattern/ValuePattern/名称读取文本 | `elementId`；可选 `maxLength` |
 
-`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_tree` 和 `desktop_uia_find` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。`SessionAgent` 以管理员权限运行时可以读取和操作同一用户的管理员窗口；代理降级为普通权限后，管理员窗口的 UIA 和输入会被 UIPI 拦截并返回 `access_denied`。
+`windowId` 省略时使用分身桌面的前台窗口。`desktop_uia_find` 和 `desktop_observe` 返回的 `elementId` 在代理进程内缓存 5 分钟；代理重启或窗口关闭后需要重新读取。`SessionAgent` 以管理员权限运行时可以读取和操作同一用户的管理员窗口；代理降级为普通权限后，管理员窗口的 UIA 和输入会被 UIPI 拦截并返回 `access_denied`。
 
 ### 终端
 

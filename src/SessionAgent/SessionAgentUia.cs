@@ -561,6 +561,40 @@ namespace DesktopTwinSessionAgent
                 throw new AgentOperationException("element_stale", "元素已经失效。");
             }
 
+            if (GetBool(args, "includeText", false))
+            {
+                var maxLength = GetInt(args, "maxLength", 1, 1000000, DefaultTextLimit);
+                try
+                {
+                    TextPattern textPattern;
+                    if (TryGetPattern(element, TextPattern.Pattern, out textPattern))
+                    {
+                        described["text"] = textPattern.DocumentRange.GetText(maxLength);
+                        described["textSource"] = "textPattern";
+                    }
+                    else
+                    {
+                        ValuePattern valuePattern;
+                        if (TryGetPattern(element, ValuePattern.Pattern, out valuePattern))
+                        {
+                            described["text"] = Truncate(valuePattern.Current.Value, maxLength);
+                            described["textSource"] = "valuePattern";
+                        }
+                        else
+                        {
+                            described["text"] = Truncate(
+                                element.Current.Name ?? String.Empty,
+                                maxLength);
+                            described["textSource"] = "name";
+                        }
+                    }
+                }
+                catch (Exception exception)
+                {
+                    described["textError"] = exception.Message;
+                }
+            }
+
             return described;
         }
 
@@ -1680,6 +1714,28 @@ namespace DesktopTwinSessionAgent
             }
 
             return value;
+        }
+
+        private static bool GetBool(
+            Dictionary<string, object> args,
+            string name,
+            bool defaultValue)
+        {
+            if (!args.ContainsKey(name) || args[name] == null)
+            {
+                return defaultValue;
+            }
+
+            var value = args[name];
+            if (value is bool)
+            {
+                return (bool)value;
+            }
+
+            bool parsed;
+            return bool.TryParse(Convert.ToString(value), out parsed)
+                ? parsed
+                : defaultValue;
         }
 
         private static int GetInt(

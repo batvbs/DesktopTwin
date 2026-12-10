@@ -665,7 +665,7 @@ namespace DesktopTwinSessionAgent
     /// </summary>
     internal static class DesktopOperations
     {
-        public const int ApiVersion = 4;
+        public const int ApiVersion = 5;
         private const int MaxClipboardTextCharacters = 1000000;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();
@@ -1213,12 +1213,68 @@ namespace DesktopTwinSessionAgent
         {
             var x = GetInt(args, "x", -100000, 100000);
             var y = GetInt(args, "y", -100000, 100000);
+            var durationMs = HasValue(args, "durationMs")
+                ? GetInt(args, "durationMs", 0, 2000)
+                : 0;
             long windowId;
             var point = ResolveWindowPoint(args, x, y, out windowId);
-            MoveMouse(point.X, point.Y);
+            var steps = 0;
+            long elapsedMs = 0;
+            if (durationMs > 0)
+            {
+                steps = MoveMouseSmooth(point.X, point.Y, durationMs, out elapsedMs);
+            }
+            else
+            {
+                MoveMouse(point.X, point.Y);
+            }
+
             var result = new Dictionary<string, object> { { "x", x }, { "y", y } };
+            if (durationMs > 0)
+            {
+                result["durationMs"] = durationMs;
+                result["steps"] = steps;
+                result["elapsedMs"] = elapsedMs;
+            }
+
             AddPointDetails(result, windowId, point);
             return result;
+        }
+
+        private static int MoveMouseSmooth(
+            int targetX,
+            int targetY,
+            int durationMs,
+            out long elapsedMs)
+        {
+            DesktopNative.Point start;
+            if (!DesktopNative.GetCursorPos(out start))
+            {
+                MoveMouse(targetX, targetY);
+                elapsedMs = 0;
+                return 1;
+            }
+
+            var steps = Math.Max(2, Math.Min(120, durationMs / 15));
+            var stopwatch = Stopwatch.StartNew();
+            for (var index = 1; index <= steps; index++)
+            {
+                var ratio = (double)index / steps;
+                var x = (int)Math.Round(start.X + (targetX - start.X) * ratio);
+                var y = (int)Math.Round(start.Y + (targetY - start.Y) * ratio);
+                MoveMouse(x, y);
+                var dueMs = (long)Math.Round((double)durationMs * index / steps);
+                var remaining = dueMs - stopwatch.ElapsedMilliseconds;
+                if (remaining > 0)
+                {
+                    Thread.Sleep((int)remaining);
+                }
+            }
+
+            // 最后一步精确落在目标上，避免取整误差。
+            MoveMouse(targetX, targetY);
+            elapsedMs = stopwatch.ElapsedMilliseconds;
+            return steps;
         }
 
         public static object MouseClick(

@@ -1,7 +1,7 @@
 # DesktopTwin MCP 与外部 CUA 项目对比及演进分析
 
 - 日期：2026-12-09
-- 基线：DesktopTwin MCP **47 个工具**（`docs/mcp.md`）
+- 基线：DesktopTwin MCP **44 个工具**（`docs/mcp.md`）
 - 合并：原 `mcp-redesign-checklist.md` 的设计原则、路线图与验收内容
 - 范围：能力对比、可借鉴功能、外部项目 MCP 进展、后续优先级
 - 说明：安全（只读、白名单、审计）按既定计划留到后续单独设计，本文只在“边界”一节说明现状，不展开方案
@@ -22,19 +22,19 @@
 
 ## 1. 当前基线
 
-### 1.1 工具面（48）
+### 1.1 工具面（44）
 
 | 分组 | 数量 | 工具 |
 | --- | --- | --- |
-| 高层闭环 | 7 | `observe`、`act`、`wait`、`status`、`stop`、`doctor`、`get_info` |
+| 高层闭环 | 5 | `observe`、`act`、`wait_until`、`status`、`doctor` |
 | 截图 | 1 | `screenshot` |
-| 会话 | 8 | `session_start`、`session_status`、`session_disconnect`、`session_reconnect`、`session_logoff`、`session_set_muted`、`session_set_resolution`、`session_set_input_mode` |
-| 窗口/进程 | 6 | `list_windows`、`focus_window`、`close_window`、`list_processes`、`launch_process`、`kill_process` |
+| 会话 | 7 | `session_start`、`session_disconnect`、`session_reconnect`、`session_logoff`、`session_set_muted`、`session_set_resolution`、`session_set_input_mode` |
+| 窗口/进程 | 6 | `window_list`、`window_focus`、`window_close`、`process_list`、`process_launch`、`process_kill` |
 | 鼠标 | 5 | `mouse_move`、`mouse_click`、`mouse_button`、`mouse_drag`、`mouse_scroll` |
-| 键盘 | 3 | `keyboard_key`、`keyboard_hotkey`、`keyboard_text` |
-| UIA | 6 | `uia_tree`、`uia_find`、`uia_get`、`uia_get_text`、`uia_invoke`、`uia_set_value` |
+| 键盘 | 3 | `keyboard_key`、`keyboard_hotkey`、`keyboard_type` |
+| UIA | 4 | `uia_find`、`uia_get`（可含文本）、`uia_invoke`、`uia_set_value` |
 | 剪贴板 | 2 | `clipboard_read`、`clipboard_write` |
-| 终端 | 1 | `terminal_exec`（`async=true` 走后台操作） |
+| 终端 | 2 | `terminal_exec`（`async=true` 走后台操作）、`terminal_stop` |
 | 操作录制 | 6 | `procedure_record_start`、`record_stop`、`list`、`get`、`delete`、`run` |
 | 浏览器 | 3 | `browser_launch`、`browser_list`、`browser_close` |
 
@@ -42,7 +42,7 @@
 
 - **观看模式**：MCP 启用后默认自动进入观看模式；键鼠和文本注入在子会话 `SessionAgent` 内执行，不要求 RDP 窗口在前台，也不向宿主桌面发送输入。
 - **一次观察拿够上下文**：`desktop_observe` 同时返回会话、前台窗口、焦点元素、窗口列表、UIA 树、截图和坐标映射，返回 `snapshotId`；支持 `diffFromSnapshotId` 增量。
-- **多步动作 + 读回**：`desktop_act` 支持 click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus/wait，每步返回 `effect`：`verified`/`unverified`/`dispatched`/`unknown`/`failed`；支持 `verify=auto|strict|none`、`settleMs`、`focusFirst`、`ensureForeground`、`screenshotAfter`。
+- **多步动作 + 读回**：`desktop_act` 支持 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus/wait，每步返回 `effect`：`verified`/`unverified`/`dispatched`/`unknown`/`failed`；支持 `verify=auto|strict|none`、`settleMs`、`focusFirst`、`ensureForeground`、`screenshotAfter`。
 - **动作证据**：`evidence=auto|full|none`；click/invoke 读回目标控件前后状态（value/toggle/selected/expand/range/enabled/focus），必要时截取局部区域比较哈希和像素变化；状态或画面变化时提升为 `verified`，都不变化时返回 `unknown` 和原因。
 - **同名控件选择**：`desktop_uia_find` 与 act 的 click/invoke/set_value/type 支持 `index`，命中多个时返回 `resolvedElement`/候选表，越界报 `element_index_out_of_range`。
 - **观察投影**：`desktop_observe` 支持 `query` 只返回匹配分支和祖先、`collapse` 折叠同角色兄弟、`includeImage=auto` 控制截图。
@@ -324,6 +324,7 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 | 2026-12-09 | DesktopTwin | P0 完成：act 证据/`unknown`、同名 `index`、observe query/折叠、截图 `frameId` 与帧校验 |
 | 2026-12-09 | DesktopTwin | P1 部分：`newWindowCandidates`、`ownerWindowId`、doctor 调用画像；launch 稳定性改为 `stabilityMs` 默认 0 |
 | 2026-12-10 | DesktopTwin | P2：缩放网格作为 `screenshot`/`observe` 参数完成；录制/回看、HUD、信箱、`run_steps` 明确不做 |
+| 2026-12-10 | DesktopTwin | 工具清理：删除 `uia_tree`/`session_status`，`get_text` 并入 `uia_get(includeText)`；act 增加 `move`；工具数 44 |
 
 ### 7.2 链接
 

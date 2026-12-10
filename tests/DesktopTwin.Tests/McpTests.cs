@@ -65,7 +65,7 @@ public sealed class McpProtocolHandlerTests
             """), CancellationToken.None);
         var tools = response!["result"]!["tools"]!.AsArray();
 
-        Assert.Equal(47, tools.Count);
+        Assert.Equal(44, tools.Count);
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_screenshot");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_observe");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_act");
@@ -74,7 +74,6 @@ public sealed class McpProtocolHandlerTests
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_clipboard_write");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_start");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_session_set_resolution");
-        Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_tree");
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_invoke");
 
         var screenshot = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_screenshot")!;
@@ -210,7 +209,7 @@ public sealed class McpProtocolHandlerTests
         var handler = new McpProtocolHandler(bridge, () => null, host);
 
         var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_session_status","arguments":{}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_status","arguments":{}}}
             """), CancellationToken.None);
 
         Assert.Equal("desktop_session_status", host.LastToolName);
@@ -1135,7 +1134,7 @@ public sealed class McpProtocolHandlerTests
         var bridge = new RecordingBridge();
         bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
         {
-            apiVersion = 4,
+            apiVersion = 5,
             sessionId = 3,
             foregroundWindowId = 10
         });
@@ -1160,7 +1159,7 @@ public sealed class McpProtocolHandlerTests
         Assert.True(payload["session"]!["connected"]!.GetValue<bool>());
         Assert.True(payload["agentAvailable"]!.GetValue<bool>());
         Assert.True(payload["agentCompatible"]!.GetValue<bool>());
-        Assert.Equal(4, payload["requiredAgentApiVersion"]!.GetValue<int>());
+        Assert.Equal(5, payload["requiredAgentApiVersion"]!.GetValue<int>());
     }
 
     [Fact]
@@ -2604,6 +2603,56 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal(400, payload["coordinateSpace"]!["image"]!["width"]!.GetValue<int>());
     }
 
+    [Fact]
+    public async Task act的move步骤转发坐标和时长()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_mouse_move"] = JsonSerializer.SerializeToElement(new
+        {
+            x = 120,
+            y = 240,
+            durationMs = 200,
+            steps = 14,
+            elapsedMs = 205
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"move","x":120,"y":240,"durationMs":200}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_mouse_move"];
+        Assert.Equal(120, arguments.GetProperty("x").GetInt32());
+        Assert.Equal(240, arguments.GetProperty("y").GetInt32());
+        Assert.Equal(200, arguments.GetProperty("durationMs").GetInt32());
+    }
+
+    [Fact]
+    public async Task uia_get可按需读取文本()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_get"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            name = "编辑框",
+            text = "hello",
+            textSource = "valuePattern"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_uia_get","arguments":{"elementId":5,"includeText":true,"maxLength":100}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_uia_get"];
+        Assert.True(arguments.GetProperty("includeText").GetBoolean());
+        Assert.Equal(100, arguments.GetProperty("maxLength").GetInt32());
+        var payload = GetToolPayloadFromResponse(response);
+        Assert.Equal("hello", payload["text"]!.GetValue<string>());
+    }
+
     private sealed class RecordingHostController : IMcpHostController
     {
         public string? LastToolName { get; private set; }
@@ -2987,10 +3036,10 @@ public sealed class McpLoopbackServerTests
         var list = await PostJsonAsync(client, server,
             """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         Assert.Contains(list["result"]!["tools"]!.AsArray(),
-            node => node!["name"]!.GetValue<string>() == "desktop_session_status");
+            node => node!["name"]!.GetValue<string>() == "desktop_status");
 
         var call = await PostJsonAsync(client, server,
-            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_session_status","arguments":{}}}""");
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_status","arguments":{}}}""");
         Assert.Equal("desktop_session_status", host.LastToolName);
         Assert.False(call["result"]!["isError"]!.GetValue<bool>());
         Assert.Contains("connected",

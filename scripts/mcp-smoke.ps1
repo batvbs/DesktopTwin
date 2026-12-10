@@ -71,8 +71,8 @@ try {
     }
     Write-Host "tools=$($names.Count)"
 
-    $status = CallTool 'desktop_session_status' @{}
-    Assert-NotError $status 'desktop_session_status'
+    $status = CallTool 'desktop_status' @{}
+    Assert-NotError $status 'desktop_status'
     if (-not (Payload $status).connected) {
         $reconnect = CallTool 'desktop_session_reconnect' @{} 120
         if ($reconnect.result.isError) {
@@ -80,8 +80,8 @@ try {
             Assert-NotError $start 'desktop_session_start'
             $startedSession = $true
         }
-        $status = CallTool 'desktop_session_status' @{}
-        Assert-NotError $status 'desktop_session_status'
+        $status = CallTool 'desktop_status' @{}
+        Assert-NotError $status 'desktop_status'
         if (-not (Payload $status).connected) {
             throw "Child session is not connected."
         }
@@ -162,11 +162,12 @@ try {
             }
         }
 
-        $getText = CallTool 'desktop_uia_get_text' @{
+        $getText = CallTool 'desktop_uia_get' @{
             elementId = $edit.elementId
+            includeText = $true
             maxLength = 2000
         } 30
-        Assert-NotError $getText 'desktop_uia_get_text'
+        Assert-NotError $getText 'desktop_uia_get'
         if (-not (Payload $getText).text.Contains($marker)) {
             throw "Typed marker not found in element text."
         }

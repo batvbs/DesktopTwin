@@ -857,6 +857,23 @@ internal sealed partial class McpProtocolHandler
     {
         switch (action)
         {
+            case "move":
+            {
+                if (ReadInteger(step["x"]) is not { } moveX
+                    || ReadInteger(step["y"]) is not { } moveY)
+                {
+                    return (null, null, "move 需要 x 和 y。");
+                }
+
+                var moveArguments = new JsonObject
+                {
+                    ["x"] = moveX,
+                    ["y"] = moveY
+                };
+                CopyIfPresent(step, moveArguments, "durationMs");
+                return ("desktop_mouse_move", moveArguments, null);
+            }
+
             case "click":
             {
                 if (ReadInteger(step["elementId"]) is { } elementId)

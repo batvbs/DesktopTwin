@@ -42,7 +42,7 @@ internal static class McpToolCatalog
                 "desktop_act",
                 "Execute one or more actions against the child desktop in order. Actions may use coordinates or UI Automation element ids from the latest desktop_observe snapshot. click accepts x/y or elementId; type accepts text plus optional mode/elementId; invoke and set_value use elementId. verify checks the result and returns effect=verified|unverified|dispatched|unknown; evidence collects element state and local visual changes; strict stops on unverified/unknown. Steps may pass name/automationId/className/controlType plus index instead of elementId; frameId binds coordinates to a screenshot frame; detectWindows (default true) reports new same-process/owner windows after click/invoke. Optionally returns a screenshot after the sequence. This high-level tool reduces round trips; use the lower-level desktop_mouse_*, desktop_keyboard_* and desktop_uia_* tools when a single explicit action is needed.",
                 """
-                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"snapshotId":{"type":"string","minLength":1},"frameId":{"type":"string","minLength":1},"focusFirst":{"type":"boolean","default":true},"ensureForeground":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"verify":{"type":"string","enum":["none","auto","strict"],"default":"auto"},"evidence":{"type":"string","enum":["none","auto","full"],"default":"auto"},"detectWindows":{"type":"boolean","default":true},"settleMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"zoom":{"type":"integer","minimum":1,"maximum":8,"default":1},"grid":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","hotkey","scroll","drag","mouse_button","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"snapshotId":{"type":"string","minLength":1},"frameId":{"type":"string","minLength":1},"focusFirst":{"type":"boolean","default":true},"ensureForeground":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"verify":{"type":"string","enum":["none","auto","strict"],"default":"auto"},"evidence":{"type":"string","enum":["none","auto","full"],"default":"auto"},"detectWindows":{"type":"boolean","default":true},"settleMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"screenshotAfter":{"type":"boolean","default":false},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"includeCursor":{"type":"boolean","default":false},"zoom":{"type":"integer","minimum":1,"maximum":8,"default":1},"grid":{"type":"boolean","default":false},"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","move","type","key","hotkey","scroll","drag","mouse_button","invoke","set_value","focus","wait"]}},"required":["action"],"additionalProperties":true}}},"required":["steps"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_wait_until",
@@ -97,12 +97,6 @@ internal static class McpToolCatalog
                 "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverified/unknown step by default. dryRun only resolves anchors without executing.",
                 """
                 {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
-                """),
-            Tool(
-                "desktop_session_status",
-                "Get the hosting state of the child desktop: whether it is connected, the Windows session id, whether the session exists, desktop visibility, watch/control mode, audio mute and resolution.",
-                """
-                {"type":"object","properties":{},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_session_start",
@@ -186,13 +180,13 @@ internal static class McpToolCatalog
                 "desktop_mouse_move",
                 "Move the mouse pointer on the child desktop. Without windowId, x and y are absolute child-desktop screen coordinates. With windowId, x and y are client-area coordinates of that window; the window is restored and optionally activated first.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true},"durationMs":{"type":"integer","minimum":0,"maximum":2000,"default":0}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_click",
                 "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3. With windowId, x and y are client-area coordinates and the window is activated first. delivery=background posts mouse messages to windowId without activating it.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":20},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":20},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true},"durationMs":{"type":"integer","minimum":0,"maximum":2000,"default":0}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_drag",
@@ -267,12 +261,6 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"processId":{"type":"integer","minimum":1},"elevated":{"type":"boolean","default":false}},"required":["processId"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_uia_tree",
-                "Read the UI Automation tree of a child-desktop window. windowId defaults to the foreground child window. Returns elementId values usable by the other desktop_uia_* tools. Pass index (0-based) to select one of several same-name matches; the result then includes selected and candidateCount.",
-                """
-                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300}},"additionalProperties":false}
-                """),
-            Tool(
                 "desktop_uia_find",
                 "Find UI Automation elements in a child-desktop window by name, automationId, className and/or controlType. Returns elementId values usable by the other desktop_uia_* tools. Pass index (0-based) to select one of several same-name matches; the result then includes selected and candidateCount.",
                 """
@@ -280,9 +268,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_uia_get",
-                "Read properties, bounds and supported UI Automation patterns of a cached element.",
+                "Read properties, bounds, supported UI Automation patterns and optionally text of a cached element.",
                 """
-                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1}},"required":["elementId"],"additionalProperties":false}
+                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"includeText":{"type":"boolean","default":false},"maxLength":{"type":"integer","minimum":1,"maximum":1000000,"default":10000}},"required":["elementId"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_uia_invoke",
@@ -295,12 +283,6 @@ internal static class McpToolCatalog
                 "Write text into a cached element that supports UI Automation ValuePattern.",
                 """
                 {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"text":{"type":"string","maxLength":100000}},"required":["elementId","text"],"additionalProperties":false}
-                """),
-            Tool(
-                "desktop_uia_get_text",
-                "Read text from a cached element using TextPattern, ValuePattern or its name. maxLength bounds the returned string.",
-                """
-                {"type":"object","properties":{"elementId":{"type":"integer","minimum":1},"maxLength":{"type":"integer","minimum":1,"maximum":1000000,"default":10000}},"required":["elementId"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_clipboard_read",
@@ -333,12 +315,9 @@ internal sealed class McpToolDefinition
         "desktop_observe",
         "desktop_window_list",
         "desktop_process_list",
-        "desktop_uia_tree",
         "desktop_uia_find",
         "desktop_uia_get",
-        "desktop_uia_get_text",
         "desktop_clipboard_read",
-        "desktop_session_status",
         "desktop_status",
         "desktop_doctor",
         "desktop_wait_until",
