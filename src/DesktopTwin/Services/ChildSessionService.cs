@@ -337,11 +337,6 @@ public sealed class ChildSessionService : IDisposable
     public bool SmartSizingEnabled => _settings.Current.Session.SmartSizing;
 
     /// <summary>
-    /// 是否保持宽高比。
-    /// </summary>
-    public bool KeepAspectRatio => _settings.Current.Session.KeepAspectRatio;
-
-    /// <summary>
     /// 分身声音是否关闭。
     /// </summary>
     public bool AudioMuted => _settings.Current.Session.AudioMuted;
@@ -1545,17 +1540,6 @@ public sealed class ChildSessionService : IDisposable
         }
 
         RefreshState(enabled ? Locale.Get("Svc.Status.Adaptive") : Locale.Get("Svc.Status.OneToOne"));
-    }
-
-    /// <summary>
-    /// 切换是否保持宽高比。
-    /// </summary>
-    public void SetKeepAspectRatio(bool enabled)
-    {
-        ThrowIfDisposed();
-        _settings.Current.Session.KeepAspectRatio = enabled;
-        _settings.SaveSoon();
-        RefreshState(enabled ? Locale.Get("Svc.Status.KeepAspect") : Locale.Get("Svc.Status.NoAspect"));
     }
 
     /// <summary>

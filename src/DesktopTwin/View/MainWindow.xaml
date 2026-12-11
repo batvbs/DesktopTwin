@@ -275,10 +275,6 @@
                                                  Header="{loc:Loc Menu.Adaptive}"
                                                  IsCheckable="True"
                                                  IsChecked="{Binding IsAdaptive, Mode=OneWay}" />
-                                    <ui:MenuItem Command="{Binding ToggleKeepAspectRatioCommand}"
-                                                 Header="{loc:Loc Menu.KeepAspectRatio}"
-                                                 IsCheckable="True"
-                                                 IsChecked="{Binding KeepAspectRatio, Mode=OneWay}" />
                                     <Separator />
                                     <ui:MenuItem Command="{Binding ToggleLocalGraphicsAccelerationCommand}"
                                                  Header="{loc:Loc Menu.LocalGraphicsAcceleration}"
@@ -492,7 +488,7 @@
 
             <view:DesktopViewport x:Name="RdpViewport"
                                   AspectRatio="{Binding DesktopAspectRatio}"
-                                  KeepAspectRatio="{Binding EffectiveKeepAspectRatio}"
+                                  KeepAspectRatio="{Binding IsAdaptive}"
                                   Visibility="{Binding IsConnectionPromptVisible, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                 <view:DesktopViewport.Style>
                     <Style TargetType="{x:Type view:DesktopViewport}">

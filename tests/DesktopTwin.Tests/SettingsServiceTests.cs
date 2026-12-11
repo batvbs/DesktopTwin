@@ -29,7 +29,6 @@ public sealed class SettingsServiceTests : IDisposable
 
         // 显示比例默认 1:1（文字最清晰的一档）；自适应缩放需要用户主动选
         Assert.False(settings.Session.SmartSizing);
-        Assert.True(settings.Session.KeepAspectRatio);
         Assert.False(settings.Session.LocalGraphicsAcceleration);
         Assert.Empty(settings.Launch.Targets);
 

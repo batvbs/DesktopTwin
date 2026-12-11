@@ -95,6 +95,26 @@ public sealed class DesktopViewportTests
         AssertClose(1000, child.ActualHeight);
     });
 
+    [Fact]
+    public void NegativeMarginExpandsChildBeyondViewport() => RunOnSta(() =>
+    {
+        var child = new Border
+        {
+            Margin = new Thickness(0, 0, -4, -4)
+        };
+        var viewport = new DesktopViewport
+        {
+            Child = child,
+            KeepAspectRatio = false
+        };
+        var size = new Size(100, 100);
+        viewport.Measure(size);
+        viewport.Arrange(new Rect(size));
+
+        AssertClose(104, child.ActualWidth);
+        AssertClose(104, child.ActualHeight);
+    });
+
     private static void AssertClose(double expected, double actual) =>
         Assert.InRange(Math.Abs(expected - actual), 0, 0.01);
 
