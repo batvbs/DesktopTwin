@@ -52,6 +52,20 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// 由服务在挂载控件时注入读取器，连接时再取值，默认保留 RDP 原有行为。
     /// </summary>
     private Func<bool>? _clipboardIsolationProvider;
+    private Func<DesktopTwin.Models.WorkspaceSettings>? _workspaceOptions;
+
+    internal void SetWorkspaceOptionsProvider(Func<DesktopTwin.Models.WorkspaceSettings> provider) =>
+        _workspaceOptions = provider;
+
+    internal RdpLocalGraphicsOptions.Acceptance? GraphicsOptionsAccepted { get; private set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<bool>? WorkspaceRecoveryGate { get; set; }
+
+    internal void RefreshVisiblePicture()
+    {
+        _smartSizing.ScheduleRefresh();
+        Invalidate(invalidateChildren: true);
+    }
 
     /// <summary>
     /// 待重连的代际号。取消（DisconnectSession / ResetDisconnectState）时自增，
@@ -81,6 +95,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             : Math.Abs(pending.Width - reported.Width) > 2
               || Math.Abs(pending.Height - reported.Height) > 2;
     private bool _smartSizingEnabled = true;
+    private bool _fixedResolution;
     private readonly RdpSmartSizingController _smartSizing;
     private bool _displayReady;
     private int _initialDesktopWidth;
@@ -303,7 +318,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// </summary>
     internal void ConnectToChildSession(DrawingSize desktopSize)
     {
-        if (ConnectedState != 0)
+        if (ConnectedState != 0 || WorkspaceRecoveryGate?.Invoke() == false)
         {
             return;
         }
@@ -502,6 +517,24 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                     $"RDP 剪贴板重定向读回 {actual ?? "(空)"}，拒绝建立隔离。");
             }
         });
+        if (_workspaceOptions?.Invoke() is { } workspace)
+        {
+            SetComProperty(advancedSettings, "RedirectDrives", workspace.RedirectDrives);
+            SetComProperty(advancedSettings, "RedirectPrinters", workspace.RedirectPrinters);
+            try
+            {
+                SetComProperty(advancedSettings, "MinutesToIdleTimeout", 0);
+                SetComProperty(advancedSettings, "keepAliveInterval", 30_000);
+                // 由宿主统一校验原会话身份并限制重试次数。
+                SetComProperty(advancedSettings, "EnableAutoReconnect", false);
+            }
+            catch (Exception error) when (error is COMException or MissingMemberException
+                or TargetInvocationException { InnerException: COMException })
+            {
+                AppLog.Warn("RDP 控件未接受客户端保活或重连设置。", error);
+            }
+        }
+
         RunComStep(Locale.Get("Rdp.Step.RemoteWindowsKey"), () =>
             SetComProperty(advancedSettings, "EnableWindowsKey", 1));
         ApplyAbsoluteMouseMode(client, advancedSettings);
@@ -514,13 +547,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             var extendedSettings = (IMsRdpExtendedSettings)client;
             TrySetExtendedProperty(extendedSettings, "EnableZoom", true);
-            TrySetExtendedProperty(extendedSettings, nameof(DesktopScaleFactor), DesktopScaleFactor);
+            TrySetExtendedProperty(extendedSettings, nameof(DesktopScaleFactor), _fixedResolution ? 100u : DesktopScaleFactor);
             TrySetExtendedProperty(extendedSettings, "DeviceScaleFactor", (uint)100);
             var accepted = RdpLocalGraphicsOptions.Apply((name, enabled) =>
             {
                 object value = enabled;
                 extendedSettings.set_Property(name, ref value);
             }, _localGraphicsEnabled);
+            GraphicsOptionsAccepted = accepted;
             AppLog.Info(
                 $"硬件加速：{(_localGraphicsEnabled ? "请求开启" : "显式关闭")}；"
                 + $"共享帧缓冲属性接受={accepted.FrameBuffer}，"
@@ -550,6 +584,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                     _connectionAttemptInProgress = false;
                     return;
                 }
+
+                if (WorkspaceRecoveryGate?.Invoke() == false)
+                    return;
 
                 _connectionAttemptInProgress = true;
                 try
@@ -614,8 +651,20 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// <summary>连接时是否请求本机画面加速属性；切换需重连。</summary>
     internal void SetLocalGraphicsEnabled(bool enabled) => _localGraphicsEnabled = enabled;
 
+    internal void SetDisplayMode(bool fixedResolution, bool smartSizing)
+    {
+        if (_fixedResolution != fixedResolution)
+        {
+            _fixedResolution = fixedResolution;
+            _displayRequests.Reset();
+        }
+
+        SetSmartSizing(smartSizing);
+    }
+
     internal void SetSmartSizing(bool enabled)
     {
+        enabled |= _fixedResolution;
         _smartSizingEnabled = enabled;
         if (!IsHandleCreated)
         {
@@ -661,8 +710,13 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         Sent
     }
 
-    internal RdpDisplayUpdateResult RequestDesktopDisplay(RdpDisplaySettings settings)
+    internal RdpDisplayUpdateResult RequestDesktopDisplay(RdpDisplaySettings settings, bool fixedResolution = false)
     {
+        if (fixedResolution != _fixedResolution)
+        {
+            return RdpDisplayUpdateResult.NotConnected;
+        }
+
         try
         {
             // ConnectedState 是 COM 读取，也可能瞬时失败；放进 try 里，
@@ -681,7 +735,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
             if (_displayRequests.Request(settings, ReportedDesktopSize))
             {
-                AppLog.Info($"已请求窗口桌面尺寸 {settings.DesktopSize.Width}×{settings.DesktopSize.Height}，"
+                AppLog.Info($"已请求分身桌面尺寸 {settings.DesktopSize.Width}×{settings.DesktopSize.Height}，"
                     + $"DPI={settings.ScaleFactor}%；实际尺寸等待 RDP 回调确认。");
                 return RdpDisplayUpdateResult.Sent;
             }

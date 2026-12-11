@@ -79,6 +79,8 @@ public sealed class SettingsService : IDisposable
             SaveSoon();
         }
 
+        ApplyStagedWorkspaceConfiguration();
+
         // 迁移过就立刻写回，否则每次启动都要再迁一遍，而且用户看到的是被临时改过的值。
         if (_migrated)
         {
@@ -234,6 +236,33 @@ public sealed class SettingsService : IDisposable
         }
     }
 
+    private string StagedWorkspacePath => Path.Combine(SettingsDirectory, "workspace.pending.json");
+
+    internal void StageWorkspaceConfiguration(PortableWorkspaceConfiguration configuration)
+    {
+        Directory.CreateDirectory(SettingsDirectory);
+        var temporary = StagedWorkspacePath + ".tmp";
+        configuration.Write(temporary);
+        File.Move(temporary, StagedWorkspacePath, overwrite: true);
+    }
+
+    private void ApplyStagedWorkspaceConfiguration()
+    {
+        if (!File.Exists(StagedWorkspacePath))
+            return;
+        try
+        {
+            var configuration = PortableWorkspaceConfiguration.Read(StagedWorkspacePath);
+            configuration.ApplyTo(Current);
+            if (!_legacyTokenMigrationPending && WriteToDisk())
+                File.Delete(StagedWorkspacePath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            AppLog.Warn("应用暂存工作空间配置失败。", error);
+        }
+    }
+
     private AppSettings Load()
     {
         try
@@ -288,6 +317,12 @@ public sealed class SettingsService : IDisposable
         if (settings.Automation is null)
         {
             settings.Automation = new AutomationSettings();
+            changed = true;
+        }
+
+        if (settings.Workspace is null)
+        {
+            settings.Workspace = new WorkspaceSettings();
             changed = true;
         }
 
@@ -370,6 +405,12 @@ public sealed class SettingsService : IDisposable
             launch.RunAsAdministrator = false;
             launch.ElevatedAutoLaunchConsent = null;
             launch.RecentTargets.Clear();
+        }
+
+        // 旧版的 true 是共享启动项处理模式的默认值。升级为分身专属模式时启用抑制。
+        if (settings.SettingsVersion < 4)
+        {
+            settings.Session.StartupAppsEnabled = false;
         }
 
         settings.SettingsVersion = AppSettings.CurrentVersion;

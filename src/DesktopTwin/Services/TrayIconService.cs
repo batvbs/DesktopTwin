@@ -1,6 +1,9 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
+using DesktopTwin.Models;
+using DesktopTwin.ViewModel;
 using System.Windows;
 using DesktopTwin.Localization;
 using DesktopTwin.View;
@@ -24,6 +27,12 @@ internal sealed class TrayIconService : IDisposable
     private readonly Forms.ContextMenuStrip _menu;
     private readonly Forms.ToolStripMenuItem _showItem;
     private readonly Forms.ToolStripMenuItem _hideItem;
+    private readonly Forms.ToolStripMenuItem _disconnectItem;
+    private readonly Forms.ToolStripMenuItem _programsItem;
+    private readonly Forms.ToolStripMenuItem _muteItem;
+    private readonly Forms.ToolStripMenuItem _reconnectItem;
+    private readonly Forms.ToolStripMenuItem _performanceItem;
+    private readonly Icon _icon;
     private bool _disposed;
 
     /// <summary>
@@ -36,25 +45,52 @@ internal sealed class TrayIconService : IDisposable
 
         _showItem = new Forms.ToolStripMenuItem(Locale.Get("Tray.Show"), image: null, OnShowClicked);
         _hideItem = new Forms.ToolStripMenuItem(Locale.Get("Tray.Hide"), image: null, OnHideClicked);
-        var fullscreenItem = new Forms.ToolStripMenuItem(Locale.Get("Tray.Fullscreen"), image: null, OnFullscreenClicked);
+        _programsItem = new Forms.ToolStripMenuItem(Locale.Get("Workspace.Programs"));
+        _muteItem = new Forms.ToolStripMenuItem(Locale.Get("Workspace.Mute"), null, (_, _) =>
+            _childSessionService.Window?.ToggleWorkspaceMute());
+        _reconnectItem = new Forms.ToolStripMenuItem(Locale.Get("Workspace.Reconnect"), null, (_, _) =>
+            _ = _childSessionService.RecoverWorkspaceAsync());
+        _performanceItem = new Forms.ToolStripMenuItem(Locale.Get("Workspace.Performance"));
+        foreach (var mode in Enum.GetValues<WorkspacePerformance>())
+        {
+            var item = new Forms.ToolStripMenuItem(WorkspacePreferencesWindow.PerformanceLabel(mode))
+            {
+                Tag = mode
+            };
+            item.Click += (_, _) =>
+            {
+                _childSessionService.SetWorkspacePerformance(mode);
+                UpdateMenuState();
+            };
+            _performanceItem.DropDownItems.Add(item);
+        }
+
+        var settingsItem = new Forms.ToolStripMenuItem(Locale.Get("Tray.Settings"), image: null, OnSettingsClicked);
+        _disconnectItem = new Forms.ToolStripMenuItem(Locale.Get("Tray.Disconnect"), image: null, OnDisconnectClicked);
         var exitItem = new Forms.ToolStripMenuItem(Locale.Get("Tray.Exit"), image: null, OnExitClicked);
 
         _menu = new Forms.ContextMenuStrip();
         _menu.Items.Add(_showItem);
         _menu.Items.Add(_hideItem);
-        _menu.Items.Add(fullscreenItem);
+        _menu.Items.Add(_programsItem);
+        _menu.Items.Add(_performanceItem);
+        _menu.Items.Add(_muteItem);
+        _menu.Items.Add(settingsItem);
+        _menu.Items.Add(_reconnectItem);
+        _menu.Items.Add(_disconnectItem);
+        _menu.Opening += (_, _) => UpdateProgramMenu();
         _menu.Items.Add(new Forms.ToolStripSeparator());
         _menu.Items.Add(exitItem);
 
+        _icon = LoadTrayIcon();
         _notifyIcon = new Forms.NotifyIcon
         {
-            Icon = LoadTrayIcon(),
+            Icon = _icon,
             Text = Locale.Get("Main.Title"),
             Visible = true,
             ContextMenuStrip = _menu
         };
-        _notifyIcon.MouseClick += OnIconMouseClick;
-        _notifyIcon.DoubleClick += OnIconDoubleClick;
+        _notifyIcon.MouseDoubleClick += OnIconDoubleClick;
 
         _childSessionService.StateChanged += OnStateChanged;
         UpdateMenuState();
@@ -73,10 +109,13 @@ internal sealed class TrayIconService : IDisposable
 
         // 先隐藏再释放：否则图标会一直留到用户把鼠标划过通知区域才消失。
         _notifyIcon.Visible = false;
-        _notifyIcon.MouseClick -= OnIconMouseClick;
-        _notifyIcon.DoubleClick -= OnIconDoubleClick;
+        _notifyIcon.MouseDoubleClick -= OnIconDoubleClick;
         _notifyIcon.Dispose();
         _menu.Dispose();
+        if (_icon != SystemIcons.Application)
+        {
+            _icon.Dispose();
+        }
     }
 
     /// <summary>
@@ -109,17 +148,12 @@ internal sealed class TrayIconService : IDisposable
         }
     }
 
-    private void OnIconMouseClick(object? sender, Forms.MouseEventArgs e)
+    private void OnIconDoubleClick(object? sender, Forms.MouseEventArgs e)
     {
         if (e.Button == Forms.MouseButtons.Left)
         {
             ShowWindow();
         }
-    }
-
-    private void OnIconDoubleClick(object? sender, EventArgs e)
-    {
-        ShowWindow();
     }
 
     private void OnShowClicked(object? sender, EventArgs e)
@@ -140,17 +174,23 @@ internal sealed class TrayIconService : IDisposable
         }
     }
 
-    private void OnFullscreenClicked(object? sender, EventArgs e)
+    private void OnSettingsClicked(object? sender, EventArgs e)
+    {
+        ShowWindow();
+        _childSessionService.Window?.ShowWorkspaceSettings();
+    }
+
+    private void OnDisconnectClicked(object? sender, EventArgs e)
     {
         try
         {
-            _childSessionService.ShowWindow();
-            _childSessionService.Window?.EnterFullscreen();
+            _childSessionService.DisconnectDesktopForSwitch(System.Threading.CancellationToken.None);
         }
-        catch (Exception exception) when (exception is ObjectDisposedException
-                                              or InvalidOperationException)
+        catch (Exception exception) when (exception is InvalidOperationException
+                                              or System.Runtime.InteropServices.COMException)
         {
-            AppLog.Warn("从托盘进入全屏失败。", exception);
+            AppLog.Warn("从托盘断开分身连接失败。", exception);
+            ShowBalloon(Locale.Get("Tray.Disconnect"), Locale.Get("Svc.Status.DisconnectFailed"));
         }
     }
 
@@ -183,6 +223,26 @@ internal sealed class TrayIconService : IDisposable
         UpdateMenuState();
     }
 
+    private MainWindowViewModel? WindowViewModel => _childSessionService.Window?.DataContext as MainWindowViewModel;
+
+    private void UpdateProgramMenu()
+    {
+        foreach (var item in _programsItem.DropDownItems.Cast<Forms.ToolStripItem>().ToArray())
+            item.Dispose();
+        _programsItem.DropDownItems.Clear();
+        if (WindowViewModel is not { } model)
+            return;
+
+        foreach (var target in model.LaunchTargets)
+        {
+            var item = new Forms.ToolStripMenuItem(target.MenuHeader.Replace("&", "&&"));
+            item.Enabled = _childSessionService.ChildSessionId.HasValue;
+            item.Click += (_, _) => model.LaunchConfiguredTargetCommand.Execute(target);
+            _programsItem.DropDownItems.Add(item);
+        }
+        _programsItem.Enabled = _programsItem.DropDownItems.Count != 0;
+    }
+
     private void UpdateMenuState()
     {
         if (_disposed)
@@ -193,6 +253,11 @@ internal sealed class TrayIconService : IDisposable
         var visible = _childSessionService.IsDesktopVisible;
         _showItem.Enabled = !visible;
         _hideItem.Enabled = visible;
+        _disconnectItem.Enabled = _childSessionService.ConnectedState != 0 || _childSessionService.WorkspaceRecovering;
+        _reconnectItem.Enabled = _childSessionService.ChildSessionId.HasValue && !_childSessionService.WorkspaceRecovering;
+        _muteItem.Checked = _childSessionService.AudioMuted;
+        foreach (var item in _performanceItem.DropDownItems.OfType<Forms.ToolStripMenuItem>())
+            item.Checked = item.Tag is WorkspacePerformance mode && mode == _childSessionService.Workspace.Performance;
         _notifyIcon.Text = visible
             ? Locale.Get("Tray.ToolTip.Visible")
             : Locale.Get("Tray.ToolTip.Hidden");
@@ -203,11 +268,6 @@ internal sealed class TrayIconService : IDisposable
         try
         {
             _childSessionService.ShowWindow();
-            var window = _childSessionService.Window;
-            if (window is not null)
-            {
-                window.Activate();
-            }
         }
         catch (Exception exception) when (exception is ObjectDisposedException
                                               or InvalidOperationException)
@@ -219,8 +279,7 @@ internal sealed class TrayIconService : IDisposable
     /// <summary>
     /// 取托盘图标。
     ///
-    /// 显式指定 32×32：ico 里的 256 档是 PNG 压缩的，<see cref="Icon"/> 的解析器对
-    /// PNG 编码的目录项支持有限，按尺寸取可以稳定命中 BMP 编码的那几档。
+    /// 和任务栏使用同一份多尺寸图标。
     /// </summary>
     private static Icon LoadTrayIcon()
     {

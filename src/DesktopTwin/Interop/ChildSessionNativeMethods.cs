@@ -642,6 +642,17 @@ internal static class ChildSessionNativeMethods
     /// <summary>
     /// 读会话的登录用户名。取不到时返回空串。
     /// </summary>
+    internal static string? QuerySessionStationName(uint sessionId)
+    {
+        const int wtsWinStationName = 6;
+        if (!WTSQuerySessionInformationW(CurrentServerHandle, sessionId, wtsWinStationName,
+                out var buffer, out _) || buffer == IntPtr.Zero)
+            return null;
+
+        try { return Marshal.PtrToStringUni(buffer); }
+        finally { WTSFreeMemory(buffer); }
+    }
+
     private static string QuerySessionUserName(uint sessionId) =>
         TryQuerySessionUserName(sessionId, out var userName) ? userName : string.Empty;
 
@@ -944,6 +955,13 @@ internal static class ChildSessionNativeMethods
     {
         var inputWindow = FindRdpInputWindow(rdpHostWindow, out _);
         return inputWindow != IntPtr.Zero && GetFocus() == inputWindow;
+    }
+
+    internal static bool HasRdpClientFocus(IntPtr rdpHostWindow)
+    {
+        var focus = GetFocus();
+        return rdpHostWindow != IntPtr.Zero && focus != IntPtr.Zero
+            && (focus == rdpHostWindow || IsChild(rdpHostWindow, focus));
     }
 
     internal static IntPtr GetRdpInputWindow(IntPtr rdpHostWindow) =>

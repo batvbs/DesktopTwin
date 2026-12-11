@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using DesktopTwin.Services;
@@ -29,7 +29,13 @@ internal static class AudioSessionMute
     private const int DeviceStateActive = 1;
     private const int ClsCtxAll = 23;
 
-    internal static AudioSessionMuteOutcome TrySetMuteForCurrentProcess(bool muted)
+    internal static AudioSessionMuteOutcome TrySetMuteForCurrentProcess(bool muted, float? level = null) =>
+        ApplyForCurrentProcess(muted, level);
+
+    internal static AudioSessionMuteOutcome TrySetVolumeForCurrentProcess(float level) =>
+        ApplyForCurrentProcess(null, level);
+
+    private static AudioSessionMuteOutcome ApplyForCurrentProcess(bool? muted, float? level)
     {
         var processId = (uint)Environment.ProcessId;
         var seenSessions = 0;
@@ -115,7 +121,7 @@ internal static class AudioSessionMute
 
             foreach (var device in devices)
             {
-                var result = MuteDevice(device, processId, muted);
+                var result = MuteDevice(device, processId, muted, level);
                 seenSessions += result.Seen;
                 processSessions += result.Process;
                 appliedSessions += result.Applied;
@@ -200,7 +206,7 @@ internal static class AudioSessionMute
             : AudioSessionMuteOutcome.Failed;
     }
 
-    private static MuteResult MuteDevice(IMMDevice device, uint processId, bool muted)
+    private static MuteResult MuteDevice(IMMDevice device, uint processId, bool? muted, float? level)
     {
         var managerId = typeof(IAudioSessionManager2).GUID;
         if (device.Activate(
@@ -276,17 +282,15 @@ internal static class AudioSessionMute
                         }
 
                         var context = Guid.Empty;
-                        if (volume.SetMute(muted, ref context) != 0
-                            || volume.GetMute(out var actual) != 0)
+                        if ((level.HasValue && volume.SetMasterVolume(level.Value, ref context) != 0)
+                            || (muted is { } desired && (volume.SetMute(desired, ref context) != 0
+                                || volume.GetMute(out var actual) != 0 || actual != desired)))
                         {
                             result.ProcessFailed = true;
                             continue;
                         }
 
-                        if (actual == muted)
-                        {
-                            result.Applied++;
-                        }
+                        result.Applied++;
                     }
                     finally
                     {

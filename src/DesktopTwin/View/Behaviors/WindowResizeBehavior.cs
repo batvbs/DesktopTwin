@@ -215,6 +215,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
 
         _activeSmallWindowMode = IsSmallWindowMode;
         _window.LocationChanged += OnWindowLocationChanged;
+        _window.SizeChanged += OnWindowLocationChanged;
         _window.IsVisibleChanged += OnWindowIsVisibleChanged;
         _window.Closing += OnWindowClosing;
         _savePositionTimer = new DispatcherTimer(DispatcherPriority.Background, _window.Dispatcher)
@@ -238,6 +239,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         if (_window is not null)
         {
             _window.LocationChanged -= OnWindowLocationChanged;
+            _window.SizeChanged -= OnWindowLocationChanged;
             _window.IsVisibleChanged -= OnWindowIsVisibleChanged;
             _window.Closing -= OnWindowClosing;
         }
@@ -368,7 +370,8 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             return;
         }
 
-        UpdateStoredPosition(isSmallWindowMode, bounds.Left, bounds.Top);
+        UpdateStoredPosition(isSmallWindowMode, bounds.Left, bounds.Top, _window.ActualWidth,
+            _window.ActualHeight, FormsScreen.FromRectangle(bounds).DeviceName);
     }
 
     private void RestoreWindowPosition(bool isSmallWindowMode)
@@ -381,6 +384,13 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         var storedPosition = isSmallWindowMode ? SmallWindowPosition : NormalWindowPosition;
         var desiredLeft = storedPosition?.Left ?? windowBounds.Left;
         var desiredTop = storedPosition?.Top ?? windowBounds.Top;
+        if (storedPosition?.Monitor is { } monitor
+            && FormsScreen.AllScreens.FirstOrDefault(screen => screen.DeviceName == monitor) is { } screen
+            && !screen.WorkingArea.Contains(desiredLeft, desiredTop))
+        {
+            desiredLeft = screen.WorkingArea.Left;
+            desiredTop = screen.WorkingArea.Top;
+        }
         var correctedPosition = EnsureVisiblePosition(
             desiredLeft,
             desiredTop,
@@ -394,9 +404,12 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             WindowNativeMethods.MoveWindow(handle, correctedPosition.Left, correctedPosition.Top);
         }
 
-        if (storedPosition is not null)
+        if (storedPosition is not null && _window?.WindowState == WindowState.Normal)
         {
-            UpdateStoredPosition(isSmallWindowMode, correctedPosition.Left, correctedPosition.Top);
+            if (storedPosition.Width is { } width && double.IsFinite(width))
+                _window.Width = Math.Clamp(width, _window.MinWidth, _window.MaxWidth);
+            if (storedPosition.Height is { } height && double.IsFinite(height))
+                _window.Height = Math.Clamp(height, _window.MinHeight, _window.MaxHeight);
         }
     }
 
@@ -418,15 +431,17 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         return bounds.Width > 0 && bounds.Height > 0;
     }
 
-    private void UpdateStoredPosition(bool isSmallWindowMode, int left, int top)
+    private void UpdateStoredPosition(bool isSmallWindowMode, int left, int top,
+        double width, double height, string monitor)
     {
         var currentPosition = isSmallWindowMode ? SmallWindowPosition : NormalWindowPosition;
-        if (currentPosition?.Matches(new WindowPosition(left, top)) == true)
+        if (currentPosition?.Matches(new WindowPosition(left, top)) == true
+            && currentPosition.Width == width && currentPosition.Height == height && currentPosition.Monitor == monitor)
         {
             return;
         }
 
-        var newPosition = new WindowPosition(left, top);
+        var newPosition = new WindowPosition(left, top) { Width = width, Height = height, Monitor = monitor };
         var positionProperty = isSmallWindowMode
             ? SmallWindowPositionProperty
             : NormalWindowPositionProperty;

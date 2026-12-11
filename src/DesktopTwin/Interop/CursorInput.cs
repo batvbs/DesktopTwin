@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
@@ -14,10 +14,17 @@ internal static class CursorInput
         if (!SetCursorPos(x, y)) throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
+    internal static bool TryCursor(out (int X, int Y) position)
+    {
+        var success = GetCursorPos(out var point);
+        position = (point.X, point.Y);
+        return success;
+    }
+
     internal static (int X, int Y) Cursor()
     {
-        if (!GetCursorPos(out var point)) throw new Win32Exception(Marshal.GetLastPInvokeError());
-        return (point.X, point.Y);
+        if (!TryCursor(out var position)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        return position;
     }
 
     [StructLayout(LayoutKind.Sequential)]

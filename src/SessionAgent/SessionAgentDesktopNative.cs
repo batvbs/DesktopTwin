@@ -98,6 +98,53 @@ namespace DesktopTwinSessionAgent
         [DllImport("user32.dll")]
         public static extern int GetSystemMetrics(int index);
 
+        // DEVMODEW 的固定大小及以下成员在 x86/x64 布局中相同。
+        [StructLayout(LayoutKind.Explicit, Size = 220)]
+        private struct DisplayMode
+        {
+            [FieldOffset(68)] public ushort Size;
+            [FieldOffset(172)] public int Width;
+            [FieldOffset(176)] public int Height;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumDisplaySettings(string device, int mode, ref DisplayMode settings);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForSystem();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        internal static int[] ReadDisplay()
+        {
+            const int currentSettings = -1;
+            const int screenWidth = 0;
+            const int screenHeight = 1;
+            var mode = new DisplayMode { Size = (ushort)Marshal.SizeOf(typeof(DisplayMode)) };
+            if (!EnumDisplaySettings(null, currentSettings, ref mode))
+                return null;
+
+            IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PerMonitorV2
+            if (previous == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                int dpi = (int)GetDpiForSystem();
+                if (SetThreadDpiAwarenessContext(new IntPtr(-1)) == IntPtr.Zero) // Unaware
+                    return null;
+
+                return new[] { mode.Width, mode.Height, GetSystemMetrics(screenWidth),
+                    GetSystemMetrics(screenHeight), dpi };
+            }
+            finally
+            {
+                SetThreadDpiAwarenessContext(previous);
+            }
+        }
+
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 

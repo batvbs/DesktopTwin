@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Windows.Forms;
 using DesktopTwin.Input;
@@ -13,6 +13,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private RawMouseNative.Device? _previousRegistration;
     private WindowNativeMethods.NativeRect _clip;
     private bool _ownsClip;
+    private nint _inputWindow;
     private nint _surface;
     private bool _filterAttached;
     private bool _restorePending;
@@ -27,24 +28,34 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     internal void ClearLegacyButtons() => _legacyButtons = 0;
     internal bool Active { get; private set; }
 
-    internal void Observe(nint inputWindow, nint surface)
+    internal bool Observe(nint inputWindow, nint surface)
     {
-        if (Handle != inputWindow)
+        var replaced = _inputWindow != inputWindow;
+        if (replaced)
         {
-            // 输入窗口已变化：若还有活动捕获，先让接收端释放按住的
-            // 相对鼠标按键，再解绑旧窗口，避免把拖拽状态带到新控件。
             if (Active) _releasePointer();
             Detach();
-            AssignHandle(inputWindow);
         }
+        else if (!Active && Handle != 0)
+        {
+            // 在下一次同步时解绑，避免在正在分发的原生消息里改动窗口过程。
+            ReleaseHandle();
+            _observedPending = false;
+        }
+
+        _inputWindow = inputWindow;
         _surface = surface;
-        if (_filterAttached) return;
-        Application.AddMessageFilter(this);
-        _filterAttached = true;
+        if (!_filterAttached)
+        {
+            Application.AddMessageFilter(this);
+            _filterAttached = true;
+        }
+        return replaced;
     }
     internal void Start(nint inputWindow, WindowNativeMethods.NativeRect bounds)
     {
-        if (Handle != inputWindow) throw new InvalidOperationException("Observe the RDP surface before capturing it.");
+        if (_inputWindow != inputWindow || inputWindow == 0)
+            throw new InvalidOperationException("Observe the RDP surface before capturing it.");
         if (Active) return;
         // 上一次恢复可能失败，或已由其他组件接管注册；先解决旧状态，
         // 再保存当前注册作为本次捕获的恢复目标。
@@ -60,13 +71,16 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         if (!_restorePending) _previousRegistration = RawMouseNative.RegisteredMouse();
         try
         {
+            // 只有真正处理相对鼠标时才接管原生窗口过程。
+            if (Handle == 0)
+                AssignHandle(inputWindow);
             RawMouseNative.Register(new RawMouseNative.Device { Page = 1, Usage = 2, Window = inputWindow });
             // Register 成功后才记录目标窗口并标记活动；失败时保留旧的
             // _registrationWindow，让 Stop/Detach 仍能回滚原注册。
             _registrationWindow = inputWindow;
             Active = true;
             _deltas.Reset();
-            Constrain(bounds);
+            ConstrainCenter(bounds);
         }
         catch
         {
@@ -74,31 +88,50 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             throw;
         }
     }
-    internal void Constrain(WindowNativeMethods.NativeRect bounds)
+    internal void ConstrainCenter(WindowNativeMethods.NativeRect bounds)
     {
         var x = bounds.Left + (bounds.Right - bounds.Left) / 2;
         var y = bounds.Top + (bounds.Bottom - bounds.Top) / 2;
-        // 目标点没变也要确认裁剪区仍是我们设的；别的程序可能已经改掉它。
-        if (_ownsClip && _clip.Left == x && _clip.Top == y
-            && RawMouseNative.GetClipCursor(out var current)
-            && current.Left == _clip.Left && current.Top == _clip.Top
-            && current.Right == _clip.Right && current.Bottom == _clip.Bottom)
+        var center = new WindowNativeMethods.NativeRect
         {
-            return;
-        }
-        ReleaseConfinement();
-        var clip = new WindowNativeMethods.NativeRect
-        {
-            Left = x,
-            Top = y,
-            Right = x + 1,
-            Bottom = y + 1
+            Left = x, Top = y, Right = x + 1, Bottom = y + 1
         };
+
+        if (OwnsCurrentClip(center))
+            return;
+
+        ReleaseConfinement();
         CursorInput.MoveTo(x, y);
-        if (!RawMouseNative.ClipCursor(ref clip)) throw new System.ComponentModel.Win32Exception();
-        _clip = clip;
-        _ownsClip = true;
+        if (!SetClip(center)) throw new System.ComponentModel.Win32Exception();
     }
+
+    // 普通 RDP 鼠标维持绝对坐标。只限制可活动区域，不把光标移动到中心。
+    internal bool TryConstrainViewport(WindowNativeMethods.NativeRect bounds)
+    {
+        if (OwnsCurrentClip(bounds) || SetClip(bounds))
+            return true;
+
+        ReleaseConfinement();
+        return false;
+    }
+
+    private bool OwnsCurrentClip(WindowNativeMethods.NativeRect bounds) =>
+        _ownsClip && SameClip(_clip, bounds) && RawMouseNative.GetClipCursor(out var current)
+        && SameClip(current, _clip);
+
+    private bool SetClip(WindowNativeMethods.NativeRect bounds)
+    {
+        if (!RawMouseNative.ClipCursor(ref bounds))
+            return false;
+
+        _clip = bounds;
+        _ownsClip = true;
+        return true;
+    }
+
+    private static bool SameClip(WindowNativeMethods.NativeRect first, WindowNativeMethods.NativeRect second) =>
+        first.Left == second.Left && first.Top == second.Top
+        && first.Right == second.Right && first.Bottom == second.Bottom;
     private void ReleaseConfinement()
     {
         if (!_ownsClip) return;
@@ -107,8 +140,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             // 读不到当前裁剪区就无法确认状态，保留所有权等下次重试。
             return;
         }
-        if (current.Left != _clip.Left || current.Top != _clip.Top
-            || current.Right != _clip.Right || current.Bottom != _clip.Bottom)
+        if (!SameClip(current, _clip))
         {
             // 已被别的程序替换，不再归我们所有。
             _ownsClip = false;
@@ -154,6 +186,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         Stop();
         if (_filterAttached) Application.RemoveMessageFilter(this);
         _filterAttached = false;
+        _inputWindow = 0;
         _surface = 0;
         _observedPending = false;
         ClearLegacyButtons();
@@ -172,10 +205,10 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
         }
 
         ObserveMessage(message, alt);
-        var consumed = Active && !alt && FilterMouse(message);
+        var consumed = Active && !alt && TryHandleRelativeMouse(message);
         // 未消费的消息还会走到 WndProc；记下它，避免同一条消息被观察两次。
         // 已消费的消息不会进入 WndProc，不能留作待匹配项。
-        _observedPending = !consumed;
+        _observedPending = !consumed && Handle == message.HWnd;
         if (_observedPending)
         {
             _observedHwnd = message.HWnd;
@@ -209,13 +242,9 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 _legacyButtons = ((uint)message.WParam & 3) | (((uint)message.WParam & 0x70) >> 2);
             var button = ButtonNumber(message);
             if (button != 0)
-            {
-                var bit = 1u << (button - 1);
-                if (IsButtonUp(message.Msg)) _legacyButtons &= ~bit;
-                else _legacyButtons |= bit;
-            }
+                TrackNativeButton(1u << (button - 1), IsButtonUp(message.Msg));
         }
-        if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105 or 0x201 or 0x203)
+        if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105 || CaptureReleaseGesture.IsCaptureClick(message.Msg))
             observe(message.Msg, (int)message.WParam, alt);
     }
     protected override void WndProc(ref Message message)
@@ -231,7 +260,8 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
 
         // 经过消息过滤器的消息已在 PreFilterMessage 观察过；只有没经过
         // 过滤器的消息（例如同步 SendMessage）才在这里补观察。
-        if (!ConsumePendingObservation(message)) ObserveMessage(message, alt);
+        var passedFilter = ConsumePendingObservation(message);
+        if (!passedFilter) ObserveMessage(message, alt);
         if (!Active) { base.WndProc(ref message); return; }
         if (alt)
         {
@@ -248,30 +278,51 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
                 var area = (packet.Mouse.Flags & 2) != 0 ? SystemInformation.VirtualScreen : Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
                 var delta = _deltas.Read(packet.Header.Device, packet.Mouse.Flags,
                     packet.Mouse.X, packet.Mouse.Y, area.Width, area.Height);
-                if (delta != (0, 0)) send(new InputPacket(InputOperation.Move, delta.X, delta.Y));
+                if (delta != (0, 0)) SendOrStop(new InputPacket(InputOperation.Move, delta.X, delta.Y));
             }
             message.Result = RawMouseNative.DefWindowProc(message.HWnd, (uint)message.Msg, message.WParam, message.LParam);
             return;
         }
-        if (!alt && FilterMouse(message))
+        if (!passedFilter && !alt && TryHandleRelativeMouse(message))
         {
             message.Result = message.Msg is 0x20B or 0x20C or 0x20D ? new IntPtr(1) : IntPtr.Zero;
             return;
         }
         base.WndProc(ref message);
     }
-    private bool FilterMouse(Message message)
+    internal bool TryHandleRelativeMouse(Message message)
     {
         if (message.Msg == 0x200) return true;
         if (message.Msg is 0x20A or 0x20E)
         {
-            send(new InputPacket(InputOperation.Wheel, message.Msg == 0x20A ? 0 : 1, (short)((long)message.WParam >> 16)));
-            return true;
+            return SendOrStop(new InputPacket(InputOperation.Wheel, message.Msg == 0x20A ? 0 : 1,
+                (short)((long)message.WParam >> 16)));
         }
+
         var button = ButtonNumber(message);
         if (button == 0) return false;
-        send(new InputPacket(InputOperation.Button, button, IsButtonUp(message.Msg) ? 0 : 1));
-        return true;
+        var bit = 1u << (button - 1);
+        var up = IsButtonUp(message.Msg);
+        // 开始拖动后才隐藏光标时，原生 RDP 仍负责这次按键的抬起。
+        if ((_legacyButtons & bit) == 0 && SendOrStop(new InputPacket(InputOperation.Button, button, up ? 0 : 1)))
+            return true;
+
+        TrackNativeButton(bit, up);
+        return false;
+    }
+
+    private bool SendOrStop(InputPacket packet)
+    {
+        if (send(packet)) return true;
+        _releasePointer();
+        Stop();
+        return false;
+    }
+
+    private void TrackNativeButton(uint bit, bool up)
+    {
+        if (up) _legacyButtons &= ~bit;
+        else _legacyButtons |= bit;
     }
     private static bool IsButtonUp(int message) => message is 0x202 or 0x205 or 0x208 or 0x20C;
     private static int ButtonNumber(Message message) => message.Msg switch

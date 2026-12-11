@@ -361,7 +361,7 @@ public static class ChildSessionProcessLauncher
         return result;
     }
 
-    private static string ValidateWorkingDirectory(string workingDirectory)
+    internal static string ValidateWorkingDirectory(string workingDirectory)
     {
         var fullPath = Path.GetFullPath(workingDirectory);
         if (!Path.IsPathFullyQualified(fullPath)

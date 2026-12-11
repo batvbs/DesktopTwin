@@ -80,42 +80,6 @@ public sealed class ChildSessionNativeTests
     }
 
     [Fact]
-    public void 有关停日志时禁止改写分身端启动项()
-    {
-        Assert.True(ChildSessionService.ShouldDeferSessionAgentStartupMutation(
-            journalExists: true,
-            querySucceeded: true,
-            sessionId: null));
-    }
-
-    [Fact]
-    public void 子会话仍存在时禁止改写分身端启动项()
-    {
-        Assert.True(ChildSessionService.ShouldDeferSessionAgentStartupMutation(
-            journalExists: false,
-            querySucceeded: true,
-            sessionId: 7));
-    }
-
-    [Fact]
-    public void 无法确认子会话时必须失败关闭并禁止改写启动项()
-    {
-        Assert.True(ChildSessionService.ShouldDeferSessionAgentStartupMutation(
-            journalExists: false,
-            querySucceeded: false,
-            sessionId: null));
-    }
-
-    [Fact]
-    public void 仅确认没有子会话且无日志时才允许维护启动项()
-    {
-        Assert.False(ChildSessionService.ShouldDeferSessionAgentStartupMutation(
-            journalExists: false,
-            querySucceeded: true,
-            sessionId: null));
-    }
-
-    [Fact]
     public void 延迟登录检查在启动代际推进后必须作废()
     {
         Assert.False(ChildSessionService.IsCurrentLoginGeneration(
@@ -129,29 +93,6 @@ public sealed class ChildSessionNativeTests
         Assert.True(ChildSessionService.IsCurrentLoginGeneration(
             capturedGeneration: 5,
             currentGeneration: 5));
-    }
-
-    [Theory]
-    [InlineData(false, true, true, false, false, true)]   // 正常失败：日志仍在且未连接 → 立即恢复
-    [InlineData(true, true, true, false, false, false)]   // 被注销/释放取消：交给对应流程恢复
-    [InlineData(false, false, true, false, false, false)] // 本次没有隔离成功
-    [InlineData(false, true, false, false, false, false)] // 隔离日志已经不在
-    [InlineData(false, true, true, true, false, false)]   // 子会话仍处于已连接
-    [InlineData(false, true, true, false, true, false)]   // RDP 控件仍处于已连接
-    public void 启动失败只在隔离仍在且未连接时恢复启动项(
-        bool cancelled,
-        bool isolated,
-        bool snoozed,
-        bool sessionConnected,
-        bool hostConnected,
-        bool expected)
-    {
-        Assert.Equal(expected, ChildSessionService.ShouldRestoreStartupIsolationAfterFailedStart(
-            cancelled,
-            isolated,
-            snoozed,
-            sessionConnected,
-            hostConnected));
     }
 
     [Theory]

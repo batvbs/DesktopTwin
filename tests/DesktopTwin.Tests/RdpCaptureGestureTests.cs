@@ -1,5 +1,6 @@
-﻿using System.Runtime.ExceptionServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using DesktopTwin.Input;
 using DesktopTwin.Interop;
 
 namespace DesktopTwin.Tests;
@@ -8,10 +9,50 @@ namespace DesktopTwin.Tests;
 public sealed class RdpCaptureGestureTests
 {
     [Fact]
-    public void NativeObserverKeepsReceivingReleasedClicksAndDetachesFromReplacedWindows() => RunOnSta(CheckObserver);
+    public void OrdinaryMouseDeliversPressDragAndReleaseToTheOriginalWindow() => RunOnSta(CheckObserver);
 
     [Fact]
     public void MessageFilterObservesNestedRdpMouseWindowsBeforeNativePreprocessing() => RunOnSta(CheckNestedFilter);
+
+    [Fact]
+    public void SwitchingToRelativeMotionDuringDragLeavesTheNativeButtonReleaseIntact() => RunOnSta(() =>
+    {
+        var window = new MouseWindow();
+        window.CreateHandle(new System.Windows.Forms.CreateParams { Parent = (nint)(-3) });
+        try
+        {
+            var relayed = new List<InputPacket>();
+            using var capture = new RelativeMouseCapture(packet => { relayed.Add(packet); return true; }, (_, _, _) => { });
+            capture.Observe(window.Handle, window.Handle);
+            Dispatch(window.Handle, 0x204, 2, 0);
+
+            Assert.True(capture.HasLegacyButtons);
+            Assert.True(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(window.Handle, 0x200, 2, 0)));
+            var rightUp = System.Windows.Forms.Message.Create(window.Handle, 0x205, 0, 0);
+            Assert.False(capture.TryHandleRelativeMouse(rightUp));
+            SendMessage(window.Handle, rightUp.Msg, rightUp.WParam, rightUp.LParam);
+            Assert.Equal(new[] { 0x204, 0x205 }, window.MouseMessages.Select(message => message.Item1));
+            Assert.Empty(relayed);
+            Assert.False(capture.HasLegacyButtons);
+
+            Assert.True(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(window.Handle, 0x201, 1, 0)));
+            Assert.True(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(window.Handle, 0x202, 0, 0)));
+            Assert.Equal(new[] { new InputPacket(InputOperation.Button, 1, 1), new InputPacket(InputOperation.Button, 1, 0) }, relayed);
+        }
+        finally { window.DestroyHandle(); }
+    });
+
+    [Fact]
+    public void RejectedRelativeClickFallsThroughToTheNativeWindow() => RunOnSta(() =>
+    {
+        var released = false;
+        using var capture = new RelativeMouseCapture(_ => false, (_, _, _) => { }, () => released = true);
+        Assert.False(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(0, 0x201, 1, 0)));
+        Assert.True(released);
+        Assert.True(capture.HasLegacyButtons);
+        Assert.False(capture.TryHandleRelativeMouse(System.Windows.Forms.Message.Create(0, 0x202, 0, 0)));
+        Assert.False(capture.HasLegacyButtons);
+    });
 
     [Fact]
     public void RegisteredMouseSizeQueryIsNotTreatedAsFailure()
@@ -60,17 +101,18 @@ public sealed class RdpCaptureGestureTests
                 var rightUp = System.Windows.Forms.Message.Create(child.Handle, 0x205, 0, 0);
                 System.Windows.Forms.Application.FilterMessage(ref rightUp);
                 Assert.False(capture.HasLegacyButtons);
+                Assert.Equal(2, clicks); // 左键和右键的拖动都能在按下时捕获。
                 var outside = System.Windows.Forms.Message.Create(0, 0x201, 1, 0);
                 Assert.False(System.Windows.Forms.Application.FilterMessage(ref outside));
-                Assert.Equal(1, clicks);
+                Assert.Equal(2, clicks);
                 capture.Stop();
                 Assert.False(System.Windows.Forms.Application.FilterMessage(ref message));
-                Assert.Equal(2, clicks);
+                Assert.Equal(3, clicks);
                 Assert.True(capture.HasLegacyButtons);
                 capture.Detach();
                 Assert.False(capture.HasLegacyButtons);
                 Assert.False(System.Windows.Forms.Application.FilterMessage(ref message));
-                Assert.Equal(2, clicks);
+                Assert.Equal(3, clicks);
             }
             finally { child.DestroyHandle(); }
         }
@@ -79,8 +121,8 @@ public sealed class RdpCaptureGestureTests
 
     private static void CheckObserver()
     {
-        var first = new System.Windows.Forms.NativeWindow();
-        var second = new System.Windows.Forms.NativeWindow();
+        var first = new MouseWindow();
+        var second = new MouseWindow();
         first.CreateHandle(new System.Windows.Forms.CreateParams { Parent = (nint)(-3) });
         try
         {
@@ -91,22 +133,52 @@ public sealed class RdpCaptureGestureTests
                 using var capture = new RelativeMouseCapture(_ => throw new InvalidOperationException("Unexpected injection"),
                     (message, _, _) => observed.Add(message));
                 capture.Observe(first.Handle, first.Handle);
-                capture.Stop();
-                SendMessage(first.Handle, 0x201, 1, 0);
-                SendMessage(first.Handle, 0x202, 0, 0);
-                Assert.False(capture.Active);
+                Assert.Equal(0, capture.Handle);
+                Assert.Same(first, System.Windows.Forms.NativeWindow.FromHandle(first.Handle));
+                Dispatch(first.Handle, 0x201, 1, 0x006400c8);
+                Dispatch(first.Handle, 0x200, 1, 0x006500c9);
+                Dispatch(first.Handle, 0x202, 0, 0x006500c9);
+                SendMessage(first.Handle, 0x204, 2, 0x006600ca);
+                SendMessage(first.Handle, 0x205, 0, 0x006600ca);
+                Assert.Equal(
+                    new (int, nint, nint)[] { (0x201, 1, 0x006400c8), (0x200, 1, 0x006500c9),
+                        (0x202, 0, 0x006500c9), (0x204, 2, 0x006600ca), (0x205, 0, 0x006600ca) },
+                    first.MouseMessages);
                 Assert.Equal(new[] { 0x201 }, observed);
+                Assert.False(capture.HasLegacyButtons);
+
                 capture.Observe(second.Handle, second.Handle);
-                SendMessage(first.Handle, 0x201, 1, 0);
-                SendMessage(second.Handle, 0x104, 0x12, 0);
+                Dispatch(first.Handle, 0x201, 1, 0);
+                Dispatch(second.Handle, 0x104, 0x12, 0);
                 Assert.Equal(new[] { 0x201, 0x104 }, observed);
+
                 capture.Detach();
-                SendMessage(second.Handle, 0x201, 1, 0);
+                Dispatch(second.Handle, 0x201, 1, 0);
                 Assert.Equal(2, observed.Count);
+                Assert.Single(second.MouseMessages);
             }
             finally { second.DestroyHandle(); }
         }
         finally { first.DestroyHandle(); }
+    }
+
+    private static void Dispatch(nint window, int id, nint wParam, nint lParam)
+    {
+        var message = System.Windows.Forms.Message.Create(window, id, wParam, lParam);
+        Assert.False(System.Windows.Forms.Application.FilterMessage(ref message));
+        SendMessage(message.HWnd, message.Msg, message.WParam, message.LParam);
+    }
+
+    private sealed class MouseWindow : System.Windows.Forms.NativeWindow
+    {
+        internal List<(int, nint, nint)> MouseMessages { get; } = [];
+
+        protected override void WndProc(ref System.Windows.Forms.Message message)
+        {
+            if (message.Msg is >= 0x200 and <= 0x20E)
+                MouseMessages.Add((message.Msg, message.WParam, message.LParam));
+            base.WndProc(ref message);
+        }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]

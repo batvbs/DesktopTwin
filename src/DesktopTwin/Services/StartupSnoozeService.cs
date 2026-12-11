@@ -4298,7 +4298,7 @@ public sealed class StartupSnoozeService
                         executable,
                         allowedRoots))
                 {
-                    AppLog.Info("放行微软 Edge 清理项：" + name + " -> " + commandLine);
+                    AppLog.Info("放行微软 Edge 清理项：" + name);
                     continue;
                 }
 

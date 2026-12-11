@@ -1,9 +1,23 @@
-﻿using DesktopTwin.Interop;
+using DesktopTwin.Interop;
 
 namespace DesktopTwin.Tests;
 
 public sealed class RdpDisplaySettingsTests
 {
+    [Theory]
+    [InlineData(1280, 720)]
+    [InlineData(1600, 900)]
+    [InlineData(1920, 1080)]
+    [InlineData(2560, 1440)]
+    [InlineData(1680, 1050)]
+    public void FixedModeRequestsExactPhysicalPixelsAtOneHundredPercent(int width, int height)
+    {
+        var settings = RdpDisplaySettings.FromFixedSize(width, height);
+
+        Assert.Equal(new System.Drawing.Size(width, height), settings.DesktopSize);
+        Assert.Equal(100u, settings.ScaleFactor);
+    }
+
     [Theory]
     [InlineData(954, 1005, 1, 954, 1005, 100)]
     // 954 × 1.5 = 1431；RDP 显示器布局要求宽度为偶数，向下取到 1430。

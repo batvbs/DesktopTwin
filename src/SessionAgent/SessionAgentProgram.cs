@@ -351,6 +351,20 @@ namespace DesktopTwinSessionAgent
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 2 && args[0] == "--read-display"
+                && string.Equals(Path.GetFileName(Application.ExecutablePath),
+                    "DesktopTwin.Agent.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                int[] display = DesktopNative.ReadDisplay();
+                if (display == null)
+                    return 1;
+
+                string report = Process.GetCurrentProcess().SessionId.ToString(CultureInfo.InvariantCulture)
+                    + "," + string.Join(",", display);
+                WriteAllTextNoReparse(args[1], report, Encoding.UTF8);
+                return 0;
+            }
+
             // 门卫模式必须在解析普通代理参数、创建数据目录之前分流。
             // HKCU Winlogon Shell 只能保存一个不带参数的映像路径，因此固定
             // 文件名就是正常登录时的身份标识；显式参数仅用于本地验证，

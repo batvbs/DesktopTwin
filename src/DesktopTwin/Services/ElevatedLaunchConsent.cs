@@ -23,9 +23,9 @@ internal static class ElevatedLaunchConsent
     /// <param name="targetPath">被授权的程序路径。</param>
     /// <param name="arguments">被授权的命令行参数。</param>
     /// <returns>DPAPI 加密后的 Base64；加密失败返回 null。</returns>
-    public static string? Issue(string targetPath, string arguments)
+    public static string? Issue(string targetPath, string arguments, string? workingDirectory = null)
     {
-        return DpapiProtector.Protect(BuildPayload(targetPath, arguments));
+        return DpapiProtector.Protect(BuildPayload(targetPath, arguments, workingDirectory));
     }
 
     /// <summary>
@@ -34,7 +34,7 @@ internal static class ElevatedLaunchConsent
     /// <param name="consent">已保存的授权（DPAPI 加密的 Base64）。</param>
     /// <param name="targetPath">当前目标程序路径。</param>
     /// <param name="arguments">当前参数。</param>
-    public static bool IsValid(string? consent, string targetPath, string arguments)
+    public static bool IsValid(string? consent, string targetPath, string arguments, string? workingDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(consent))
         {
@@ -47,14 +47,16 @@ internal static class ElevatedLaunchConsent
             return false;
         }
 
-        return string.Equals(plain, BuildPayload(targetPath, arguments), StringComparison.Ordinal);
+        return string.Equals(plain, BuildPayload(targetPath, arguments, workingDirectory), StringComparison.Ordinal);
     }
 
-    private static string BuildPayload(string targetPath, string arguments)
+    private static string BuildPayload(string targetPath, string arguments, string? workingDirectory)
     {
         // 路径比较不区分大小写（Windows 语义），参数保持原样；
         // NUL 作为分隔符，避免「路径 + 参数」拼接后出现歧义。
         var normalizedPath = Path.GetFullPath(targetPath).ToLowerInvariant();
-        return normalizedPath + "\0" + (arguments ?? string.Empty);
+        var payload = normalizedPath + "\0" + (arguments ?? string.Empty);
+        return string.IsNullOrWhiteSpace(workingDirectory) ? payload
+            : payload + "\0" + workingDirectory.ToLowerInvariant();
     }
 }
