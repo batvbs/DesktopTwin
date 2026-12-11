@@ -128,7 +128,10 @@ internal sealed partial class McpProtocolHandler
             var redactPasswords = arguments["redactPasswords"] is not null
                                   && ReadBoolean(arguments["redactPasswords"]);
 
-        if (!overwrite && _procedureStore.Exists(name))
+        // Exists 会先校验名称；即使用 overwrite=true 也必须走一次，避免非法名称
+        // 拖到停止录制时才在保存阶段失败。
+        var exists = _procedureStore.Exists(name);
+        if (!overwrite && exists)
         {
             return Result(id, ToolError(
                 "procedure_exists",

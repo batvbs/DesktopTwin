@@ -1220,6 +1220,14 @@ namespace DesktopTwinSessionAgent
                 : 0;
             long windowId;
             var point = ResolveWindowPoint(args, x, y, out windowId);
+            var desktop = GetVirtualScreen();
+            if (!desktop.Contains(point.X, point.Y))
+            {
+                throw new AgentOperationException(
+                    "invalid_coordinates",
+                    "鼠标终点不在分身桌面虚拟屏幕范围内。");
+            }
+
             var steps = 0;
             long elapsedMs = 0;
             if (durationMs > 0)
@@ -1685,26 +1693,24 @@ namespace DesktopTwinSessionAgent
                 {
                     SendVirtualKey(0x11, false, false);
                 }
-            }
 
-            // 给目标程序读取剪贴板的时间，然后尽量恢复原文本。
-            Thread.Sleep(120);
-            if (!hadPrevious)
-            {
-                return;
-            }
-
-            try
-            {
-                RetryClipboard(delegate
+                // 给目标程序读取剪贴板的时间；即使粘贴失败也尽量恢复原文本。
+                Thread.Sleep(120);
+                if (hadPrevious)
                 {
-                    Clipboard.SetText(previous);
-                    return null;
-                });
-            }
-            catch (AgentOperationException)
-            {
-                // 恢复失败不影响已经粘贴的文本。
+                    try
+                    {
+                        RetryClipboard(delegate
+                        {
+                            Clipboard.SetText(previous);
+                            return null;
+                        });
+                    }
+                    catch (AgentOperationException)
+                    {
+                        // 恢复失败不影响已经粘贴的文本。
+                    }
+                }
             }
         }
 
@@ -1997,7 +2003,10 @@ namespace DesktopTwinSessionAgent
 
             if (width > desktop.Width || height > desktop.Height)
             {
-                if (!DesktopNative.ShowWindow(window, DesktopNative.SwMaximize))
+                // 隐藏窗口的 ShowWindow 可能返回 false 但实际已最大化；只有仍处于
+                // 最小化状态才算失败。
+                if (!DesktopNative.ShowWindow(window, DesktopNative.SwMaximize)
+                    && DesktopNative.IsIconic(window))
                 {
                     return "failed";
                 }

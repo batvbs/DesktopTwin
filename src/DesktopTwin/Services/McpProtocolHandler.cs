@@ -528,7 +528,8 @@ internal sealed partial class McpProtocolHandler
         JsonNode? id,
         string toolName,
         JsonObject arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        JsonObject? screenshotWindowSpace = null)
     {
         var hostResult = await _hostController!
             .ExecuteAsync(toolName, arguments, cancellationToken)
@@ -543,7 +544,7 @@ internal sealed partial class McpProtocolHandler
         return Result(
             id,
             toolName == "desktop_screenshot"
-                ? BuildScreenshotResponse(hostResult.Payload, arguments)
+                ? BuildScreenshotResponse(hostResult.Payload, arguments, screenshotWindowSpace)
                 : BuildJsonResult(hostResult.Payload));
     }
 
@@ -685,6 +686,49 @@ internal sealed partial class McpProtocolHandler
                     {
                         return error;
                     }
+                }
+            }
+        }
+
+        if (value is JsonObject objectValue
+            && schema["properties"] is JsonObject objectProperties)
+        {
+            var allowsAdditional = !(schema["additionalProperties"] is JsonValue additional
+                && additional.TryGetValue<bool>(out var additionalAllowed)
+                && !additionalAllowed);
+            if (schema["required"] is JsonArray requiredProperties)
+            {
+                foreach (var requiredNode in requiredProperties)
+                {
+                    var name = ReadString(requiredNode);
+                    if (string.IsNullOrEmpty(name) || !objectValue.ContainsKey(name))
+                    {
+                        return $"缺少必填参数：{path}.{name}。";
+                    }
+                }
+            }
+
+            foreach (var pair in objectValue)
+            {
+                if (!objectProperties.TryGetPropertyValue(pair.Key, out var propertyNode))
+                {
+                    if (allowsAdditional)
+                    {
+                        continue;
+                    }
+
+                    return $"未知参数：{path}.{pair.Key}。";
+                }
+
+                if (propertyNode is not JsonObject propertySchema)
+                {
+                    continue;
+                }
+
+                var error = ValidateValue(pair.Value, propertySchema, $"{path}.{pair.Key}");
+                if (error is not null)
+                {
+                    return error;
                 }
             }
         }

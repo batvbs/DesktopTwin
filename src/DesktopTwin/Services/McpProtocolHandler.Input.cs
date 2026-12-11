@@ -268,13 +268,12 @@ internal sealed partial class McpProtocolHandler
                     10000,
                     cancellationToken)
                 .ConfigureAwait(false);
-            // 前台输入要求观察到变化；输入前就已经包含目标内容时，读回相同内容
-            // 不能证明本次输入生效。后台输入允许内容不变，只按回读匹配验证。
+            // 前台输入要求观察到变化；没有输入前基线时无法证明本次输入生效。
             if (afterText is not null
                 && ContainsExpectedText(afterText, expectedText)
                 && (!requireChange
-                    || beforeText is null
-                    || !string.Equals(afterText, beforeText, StringComparison.Ordinal)))
+                    || (beforeText is not null
+                        && !string.Equals(afterText, beforeText, StringComparison.Ordinal))))
             {
                 return true;
             }

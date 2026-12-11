@@ -538,7 +538,7 @@ internal sealed partial class McpProtocolHandler
                 new JsonObject
                 {
                     ["includeHidden"] = false,
-                    ["includeUntitled"] = false
+                    ["includeUntitled"] = true
                 },
                 cancellationToken)
             .ConfigureAwait(false);

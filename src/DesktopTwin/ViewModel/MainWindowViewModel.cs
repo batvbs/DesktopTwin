@@ -1436,7 +1436,10 @@ public partial class MainWindowViewModel : ObservableObject
             {
                 try
                 {
-                    SyncSessionAgent(startInChildSession: true);
+                    if (!SyncSessionAgent(startInChildSession: true))
+                    {
+                        AppLog.Warn("启动时补做分身端参数同步未完成。");
+                    }
                 }
                 catch (Exception exception)
                 {

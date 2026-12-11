@@ -217,6 +217,22 @@ internal sealed partial class McpProtocolHandler
                 ? Path.Combine(profileRoot, browserId)
                 : preferred;
         }
+        else
+        {
+            // 统一成绝对路径，避免相对路径在分身会话的工作目录下被解析到别处。
+            try
+            {
+                profileDir = Path.GetFullPath(profileDir);
+            }
+            catch (Exception exception) when (exception is ArgumentException
+                                                  or NotSupportedException
+                                                  or PathTooLongException)
+            {
+                return Result(id, ToolError(
+                    "invalid_arguments",
+                    "profileDir 不是有效路径：" + exception.Message));
+            }
+        }
         var port = portFromExtra
                    ?? (int)(ReadInteger(arguments["port"]) ?? 0);
         if (port is < 0 or > 65535)
@@ -335,11 +351,13 @@ internal sealed partial class McpProtocolHandler
             .ConfigureAwait(false);
         if (endpoint is null)
         {
+            // 清理不能无限等待，否则启动失败会一直卡在这里。
+            using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await ExecuteAgentAsync(
                     pipeName,
                     "desktop_process_kill_tree",
                     new JsonObject { ["processId"] = pid },
-                    CancellationToken.None)
+                    cleanupCts.Token)
                 .ConfigureAwait(false);
             return Result(id, ToolError(
                 "browser_start_failed",
@@ -707,7 +725,8 @@ internal sealed partial class McpProtocolHandler
                         port.Value,
                         cancellationToken)
                     .ConfigureAwait(false);
-                if (version is not null)
+                if (version is not null
+                    && !string.IsNullOrWhiteSpace(version.Value.WebSocketDebuggerUrl))
                 {
                     return (port.Value, version.Value.Version, version.Value.WebSocketDebuggerUrl);
                 }

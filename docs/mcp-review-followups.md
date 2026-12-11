@@ -226,4 +226,8 @@ coderabbit review --committed --base github/main --fresh --agent
 - #15 [Major] 默认折叠必须处理代理树中的深度跳级。
 - #17 [Major] 在后续步骤参数无效时保留已执行步骤。
 - #65 [Minor] 不要在检查文本条件前丢弃后续候选。
+### 第四轮已修复
 
+#2 #3 #4 #10 #13 #20 #26 #29 #36 #42 #44 #46 #49 #50 #52 #53 #55 #56 #58 #68 #72 #75 #81 #87
+
+#76 已在现有实现中满足（RecordFocusAsync 会保存 ensureVisible）。

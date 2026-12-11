@@ -70,11 +70,11 @@ internal sealed partial class McpProtocolHandler
                 .ConfigureAwait(false);
         }
 
-        if (wait.Window is not null)
+        if (wait.Window is not null && wait.Stable)
         {
             payload["window"] = wait.Window.DeepClone();
             payload["waitElapsedMs"] = wait.ElapsedMs;
-            payload["windowStable"] = wait.Stable;
+            payload["windowStable"] = true;
             return await CompleteToolAsync(
                     toolName,
                     launchArguments,
@@ -84,11 +84,25 @@ internal sealed partial class McpProtocolHandler
         }
 
         payload["waitTimedOut"] = true;
+        payload["waitErrorCode"] = wait.Window is null
+            ? "window_not_found"
+            : "window_not_stable";
+        if (wait.Window is not null)
+        {
+            // 匹配到窗口但没达到 stabilityMs：保留窗口信息，但明确标记未稳定。
+            payload["window"] = wait.Window.DeepClone();
+            payload["waitElapsedMs"] = wait.ElapsedMs;
+            payload["windowStable"] = false;
+        }
+
         if (wait.Error is not null)
         {
             payload["waitError"] = wait.Error;
         }
 
+        var waitMessage = wait.Window is null
+            ? "window_not_found: 程序已启动，但等待窗口超时。"
+            : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
         return await CompleteToolAsync(
                 toolName,
                 launchArguments,
@@ -96,7 +110,7 @@ internal sealed partial class McpProtocolHandler
                     response,
                     payload,
                     isError: true,
-                    errorText: "window_not_found: 程序已启动，但等待窗口超时。"
+                    errorText: waitMessage
                                + (wait.Error is null ? string.Empty : " " + wait.Error)),
                 cancellationToken)
             .ConfigureAwait(false);
@@ -215,10 +229,11 @@ internal sealed partial class McpProtocolHandler
     }
 
     private static bool IsToolError(JsonObject response) =>
-        response["result"] is JsonObject result
-        && result["isError"] is JsonValue value
-        && value.TryGetValue<bool>(out var isError)
-        && isError;
+        response["error"] is not null
+        || (response["result"] is JsonObject result
+            && result["isError"] is JsonValue value
+            && value.TryGetValue<bool>(out var isError)
+            && isError);
 
     private static JsonObject? TryReadToolPayload(JsonObject response)
     {
@@ -457,7 +472,12 @@ internal sealed partial class McpProtocolHandler
             && (!screenshotTool || rdpTransport)
             && (!elevatableTool || elevated))
         {
-            return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+            return await ExecuteHostToolAsync(
+                    id,
+                    toolName,
+                    arguments,
+                    cancellationToken,
+                    screenshotWindowSpace)
                 .ConfigureAwait(false);
         }
 
@@ -470,7 +490,12 @@ internal sealed partial class McpProtocolHandler
                 && screenshotNative
                 && _hostController is not null)
             {
-                return await ExecuteHostToolAsync(id, toolName, arguments, cancellationToken)
+                return await ExecuteHostToolAsync(
+                        id,
+                        toolName,
+                        arguments,
+                        cancellationToken,
+                        screenshotWindowSpace)
                     .ConfigureAwait(false);
             }
 

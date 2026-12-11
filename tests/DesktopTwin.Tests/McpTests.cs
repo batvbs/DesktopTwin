@@ -86,11 +86,12 @@ public sealed class McpProtocolHandlerTests
         Assert.True(terminal["annotations"]!["openWorldHint"]!.GetValue<bool>());
 
         var browserList = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_browser_list")!;
-        Assert.True(browserList["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.False(browserList["annotations"]!["readOnlyHint"]!.GetValue<bool>());
         Assert.False(browserList["annotations"]!["destructiveHint"]!.GetValue<bool>());
 
         var browserLaunch = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_browser_launch")!;
         Assert.False(browserLaunch["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.True(browserLaunch["annotations"]!["destructiveHint"]!.GetValue<bool>());
         Assert.True(browserLaunch["annotations"]!["openWorldHint"]!.GetValue<bool>());
 
         var browserClose = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_browser_close")!;
@@ -1590,6 +1591,56 @@ public sealed class McpProtocolHandlerTests
         Assert.Contains(
             "wait_timeout",
             response["result"]!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task process_launch的waitForWindow子字段类型错误被拒绝()
+    {
+        var bridge = new RecordingBridge();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"processId":"42"}}}}
+            """), CancellationToken.None);
+
+        Assert.Equal(-32602, response!["error"]!["code"]!.GetValue<int>());
+        Assert.DoesNotContain("desktop_window_list", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task process_launch稳定性未达到时返回window_not_stable()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_process_launch"] = JsonSerializer.SerializeToElement(new
+        {
+            processId = 123
+        });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 123,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 400, height = 300 },
+                    clientBounds = new { left = 0, top = 0, width = 400, height = 300 }
+                }
+            },
+            count = 1
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"className":"Notepad"},"stabilityMs":5000,"waitTimeoutMs":200}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        var structured = response["result"]!["structuredContent"]!;
+        Assert.Equal("window_not_stable", structured["waitErrorCode"]!.GetValue<string>());
+        Assert.False(structured["windowStable"]!.GetValue<bool>());
     }
 
     [Fact]

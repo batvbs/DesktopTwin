@@ -384,6 +384,16 @@ internal sealed partial class McpProtocolHandler
                 var clickWindowId = ReadInteger(step["windowId"]) ?? targetWindowId;
                 if (clickWindowId is > 0)
                 {
+                    if (frame?.WindowId is > 0
+                        && frame.WindowId.Value != clickWindowId.Value)
+                    {
+                        return Result(id, ActValidationFailure(
+                            stepResults,
+                            index,
+                            "frame_window_mismatch",
+                            $"第 {index} 个动作：后台点击窗口 {clickWindowId.Value} 与帧窗口 {frame.WindowId.Value} 不一致。"));
+                    }
+
                     stepArguments["windowId"] = clickWindowId.Value;
                 }
             }
@@ -894,7 +904,8 @@ internal sealed partial class McpProtocolHandler
             {
                 ["steps"] = completedSteps,
                 ["failedStep"] = failedIndex,
-                ["errorCode"] = errorCode
+                ["errorCode"] = errorCode,
+                ["message"] = message
             },
             null,
             null,

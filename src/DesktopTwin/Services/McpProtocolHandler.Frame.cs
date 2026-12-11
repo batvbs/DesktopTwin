@@ -259,6 +259,13 @@ internal sealed partial class McpProtocolHandler
             note = "窗口部分位于屏幕外，截图只包含可见部分。";
         }
 
+        var data = ReadNullableString(result["data"]);
+        var mimeType = ReadNullableString(result["mimeType"]) ?? "image/png";
+        if (string.IsNullOrWhiteSpace(data))
+        {
+            return ToolError("invalid_screenshot", "截图结果缺少图像数据。");
+        }
+
         var frameId = RememberFrame(
             windowId,
             metadata,
@@ -280,13 +287,6 @@ internal sealed partial class McpProtocolHandler
             {
                 metadata["coordinateSpace"] = BuildFramePayload(frame)["coordinateSpace"]!.DeepClone();
             }
-        }
-
-        var data = ReadNullableString(result["data"]);
-        var mimeType = ReadNullableString(result["mimeType"]) ?? "image/png";
-        if (string.IsNullOrWhiteSpace(data))
-        {
-            return ToolError("invalid_screenshot", "截图结果缺少图像数据。");
         }
 
         return new JsonObject
@@ -323,15 +323,31 @@ internal sealed partial class McpProtocolHandler
                     new JsonObject(),
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (infoResult.Ok
-                && JsonNode.Parse(infoResult.Result.GetRawText()) is JsonObject info
-                && info["virtualScreen"] is JsonObject currentScreen
-                && TryReadScreenRect(currentScreen, out var screenLeft, out var screenTop,
-                    out var screenWidth, out var screenHeight)
-                && (screenLeft != frame.ScreenLeft
-                    || screenTop != frame.ScreenTop
-                    || screenWidth != frame.ScreenWidth
-                    || screenHeight != frame.ScreenHeight))
+            if (!infoResult.Ok)
+            {
+                return ToolError(
+                    "frame_unverifiable",
+                    "无法读取分身桌面几何，旧截图坐标无法校验；请重新 observe 或截图。");
+            }
+
+            if (JsonNode.Parse(infoResult.Result.GetRawText()) is not JsonObject info
+                || info["virtualScreen"] is not JsonObject currentScreen
+                || !TryReadScreenRect(
+                    currentScreen,
+                    out var screenLeft,
+                    out var screenTop,
+                    out var screenWidth,
+                    out var screenHeight))
+            {
+                return ToolError(
+                    "frame_unverifiable",
+                    "分身桌面几何不完整，旧截图坐标无法校验；请重新 observe 或截图。");
+            }
+
+            if (screenLeft != frame.ScreenLeft
+                || screenTop != frame.ScreenTop
+                || screenWidth != frame.ScreenWidth
+                || screenHeight != frame.ScreenHeight)
             {
                 return FrameStaleError(
                     "分身桌面分辨率或虚拟屏幕位置已变化，请重新 observe 或截图。",

@@ -322,8 +322,7 @@ internal sealed class McpToolDefinition
         "desktop_doctor",
         "desktop_wait_until",
         "desktop_procedure_list",
-        "desktop_procedure_get",
-        "desktop_browser_list"
+        "desktop_procedure_get"
     };
 
     private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)
@@ -335,7 +334,8 @@ internal sealed class McpToolDefinition
         "desktop_procedure_delete",
         "desktop_procedure_run",
         "desktop_terminal_stop",
-        "desktop_browser_close"
+        "desktop_browser_close",
+        "desktop_browser_launch"
     };
 
     private static readonly HashSet<string> OpenWorldTools = new(StringComparer.Ordinal)

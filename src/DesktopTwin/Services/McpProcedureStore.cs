@@ -73,6 +73,16 @@ internal sealed class McpProcedureStore
                     continue;
                 }
 
+                // 列表里的名称必须能按文件名重新读取，否则 procedure_get 会失败。
+                if (!string.Equals(
+                        procedure.Name,
+                        Path.GetFileNameWithoutExtension(path),
+                        StringComparison.Ordinal)
+                    || procedure.Steps is null)
+                {
+                    continue;
+                }
+
                 summaries.Add(new McpProcedureSummary
                 {
                     Name = procedure.Name,
