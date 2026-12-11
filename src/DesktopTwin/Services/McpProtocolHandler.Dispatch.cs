@@ -175,8 +175,15 @@ internal sealed partial class McpProtocolHandler
             }
 
             var elapsed = stopwatch.ElapsedMilliseconds;
-            if (match is not null && elapsed <= timeoutMs)
+            if (match is not null)
             {
+                if (elapsed > timeoutMs)
+                {
+                    // 已经超过等待预算：不再接受为成功，但保留匹配到的窗口，
+                    // 让调用方报告“未稳定/超时”而不是“没找到”。
+                    return (match, elapsed, null, false);
+                }
+
                 if (stabilityMs <= 0)
                 {
                     // 默认不做稳定性等待：匹配到即返回，和旧行为一致。

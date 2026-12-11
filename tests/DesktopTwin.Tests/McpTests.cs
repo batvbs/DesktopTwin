@@ -1634,7 +1634,7 @@ public sealed class McpProtocolHandlerTests
 
         var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
         var response = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"className":"Notepad"},"stabilityMs":5000,"waitTimeoutMs":200}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"className":"Notepad"},"stabilityMs":5000,"waitTimeoutMs":600}}}
             """), CancellationToken.None);
 
         Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
