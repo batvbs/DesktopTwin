@@ -72,16 +72,20 @@ internal sealed partial class McpProtocolHandler
 
     private sealed class SnapshotState
     {
-        public SnapshotState(long? windowId, JsonObject? uia)
+        public SnapshotState(long? windowId, JsonObject? uia, bool projected)
         {
             WindowId = windowId;
             Uia = uia;
+            Projected = projected;
             CreatedAt = DateTimeOffset.UtcNow;
         }
 
         public long? WindowId { get; }
 
         public JsonObject? Uia { get; }
+
+        /// <summary>保存的树是否经过折叠/查询投影，与客户端收到的树一致。</summary>
+        public bool Projected { get; }
 
         public DateTimeOffset CreatedAt { get; }
     }
@@ -335,11 +339,11 @@ internal sealed partial class McpProtocolHandler
         return width > 0 && height > 0;
     }
 
-    private void RememberSnapshot(string id, long? windowId, JsonObject? uia)
+    private void RememberSnapshot(string id, long? windowId, JsonObject? uia, bool projected = false)
     {
         lock (_snapshotLock)
         {
-            _snapshots[id] = new SnapshotState(windowId, uia);
+            _snapshots[id] = new SnapshotState(windowId, uia, projected);
             _snapshotOrder.Enqueue(id);
             PurgeExpiredSnapshotsLocked();
             while (_snapshots.Count > MaxSnapshots && _snapshotOrder.Count > 0)

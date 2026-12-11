@@ -1204,7 +1204,7 @@ public sealed class McpProtocolHandlerTests
 
         var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
         var first = await handler.HandleAsync(JsonNode.Parse("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"includeScreenshot":false,"includeWindows":false}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"includeScreenshot":false,"includeWindows":false,"collapse":false}}}
             """), CancellationToken.None);
         var firstPayload = GetToolPayloadFromResponse(first!);
         var snapshotId = firstPayload["snapshotId"]!.GetValue<string>();
@@ -1230,6 +1230,46 @@ public sealed class McpProtocolHandlerTests
         Assert.Single(secondPayload["uiaDiff"]!["added"]!.AsArray());
         Assert.Single(secondPayload["uiaDiff"]!["changed"]!.AsArray());
         Assert.Empty(secondPayload["uiaDiff"]!["removed"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task observe折叠快照的diff返回完整树()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            nodes = new[] { new { elementId = 1, name = "A", controlType = "Edit" } },
+            count = 1,
+            truncated = false
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var first = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"includeScreenshot":false,"includeWindows":false,"includeFocus":false}}}
+            """), CancellationToken.None);
+        var snapshotId = GetToolPayloadFromResponse(first!)["snapshotId"]!.GetValue<string>();
+
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            nodes = new[]
+            {
+                new { elementId = 1, name = "A2", controlType = "Edit" },
+                new { elementId = 2, name = "B", controlType = "Button" }
+            },
+            count = 2,
+            truncated = false
+        });
+
+        var second = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_observe\",\"arguments\":{\"includeScreenshot\":false,\"includeWindows\":false,\"includeFocus\":false,\"diffFromSnapshotId\":\""
+            + snapshotId + "\",\"diffOnly\":true}}}"), CancellationToken.None);
+        var payload = GetToolPayloadFromResponse(second!);
+
+        Assert.Null(payload["uiaDiff"]);
+        Assert.NotNull(payload["uia"]!["nodes"]);
+        Assert.Contains(
+            payload["warnings"]!.AsArray(),
+            node => node!.GetValue<string>().Contains("snapshot_projected"));
     }
 
     [Fact]

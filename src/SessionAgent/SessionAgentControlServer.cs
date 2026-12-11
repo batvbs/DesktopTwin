@@ -1691,7 +1691,14 @@ namespace DesktopTwinSessionAgent
             {
                 if (ctrlDown)
                 {
-                    SendVirtualKey(0x11, false, false);
+                    try
+                    {
+                        SendVirtualKey(0x11, false, false);
+                    }
+                    catch (AgentOperationException)
+                    {
+                        // 释放 Ctrl 失败也要继续恢复剪贴板。
+                    }
                 }
 
                 // 给目标程序读取剪贴板的时间；即使粘贴失败也尽量恢复原文本。
@@ -1964,6 +1971,13 @@ namespace DesktopTwinSessionAgent
             var visibility = GetBool(args, "ensureVisible", false)
                 ? EnsureWindowVisible(window)
                 : "unchanged";
+
+            if (string.Equals(visibility, "failed", StringComparison.Ordinal))
+            {
+                throw new AgentOperationException(
+                    "window_move_failed",
+                    "无法将目标窗口移回可见区域。");
+            }
 
             ActivateWindow(window);
             return new Dictionary<string, object>

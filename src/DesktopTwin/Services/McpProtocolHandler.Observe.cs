@@ -213,6 +213,7 @@ internal sealed partial class McpProtocolHandler
         }
 
         JsonObject? currentUia = null;
+        var projectedUia = false;
         if (includeUia)
         {
             var uiaArguments = new JsonObject
@@ -243,6 +244,7 @@ internal sealed partial class McpProtocolHandler
                     if (!string.IsNullOrWhiteSpace(query))
                     {
                         displayedUia = ApplyUiaQuery(currentUia, query!, out _);
+                        projectedUia = true;
                     }
                     else if (collapse && string.IsNullOrWhiteSpace(diffFromSnapshotId))
                     {
@@ -250,6 +252,7 @@ internal sealed partial class McpProtocolHandler
                             currentUia,
                             collapseThreshold,
                             out _);
+                        projectedUia = true;
                     }
 
                     payload["uia"] = displayedUia.DeepClone();
@@ -268,16 +271,26 @@ internal sealed partial class McpProtocolHandler
                 && baseSnapshot is not null
                 && baseSnapshot.Uia is not null)
             {
-                payload["uiaDiff"] = BuildUiaDiff(baseSnapshot.Uia, currentUia);
-                if (diffOnly)
+                if (baseSnapshot.Projected)
                 {
-                    payload["uia"] = new JsonObject
+                    // 客户端拿到的是折叠/过滤后的树，与保存的完整树不一致；
+                    // 此时返回完整当前树，让客户端替换本地基准，而不是给出空差异。
+                    warnings.Add(
+                        "snapshot_projected: 基础快照经过折叠或查询，已返回完整 UIA，请替换本地基准。");
+                }
+                else
+                {
+                    payload["uiaDiff"] = BuildUiaDiff(baseSnapshot.Uia, currentUia);
+                    if (diffOnly)
                     {
-                        ["count"] = currentUia["count"]?.DeepClone() ?? 0,
-                        ["truncated"] = currentUia["truncated"]?.DeepClone() ?? false,
-                        ["diff"] = true,
-                        ["baseSnapshotId"] = diffFromSnapshotId
-                    };
+                        payload["uia"] = new JsonObject
+                        {
+                            ["count"] = currentUia["count"]?.DeepClone() ?? 0,
+                            ["truncated"] = currentUia["truncated"]?.DeepClone() ?? false,
+                            ["diff"] = true,
+                            ["baseSnapshotId"] = diffFromSnapshotId
+                        };
+                    }
                 }
             }
             else
@@ -449,7 +462,11 @@ internal sealed partial class McpProtocolHandler
                     }
 
                     var hasRegion = HasAnyRegion(arguments);
-                    var frameClickable = !hasRegion && !windowCropSkipped;
+                    // 指定了窗口但没拿到裁剪几何时，图像仍是整张桌面，不能标为可点击。
+                    var frameClickable = !hasRegion
+                                         && !windowCropSkipped
+                                         && (explicitWindowId is not > 0
+                                             || windowSpace is not null);
                     string? frameNote = null;
                     if (hasRegion)
                     {
@@ -499,7 +516,7 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
-        RememberSnapshot(snapshotId, targetWindowId, currentUia);
+        RememberSnapshot(snapshotId, targetWindowId, currentUia, projectedUia);
 
         if (warnings.Count > 0)
         {

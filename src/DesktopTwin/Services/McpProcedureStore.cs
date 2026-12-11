@@ -27,7 +27,7 @@ internal sealed class McpProcedureStore
     private const int MaxFileBytes = 1024 * 1024;
     private const int MaxSteps = 200;
     private static readonly Regex NamePattern = new(
-        "^[A-Za-z0-9_-]{1,64}$",
+        @"^[A-Za-z0-9_-]{1,64}\z",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly JsonSerializerOptions JsonOptions = new()

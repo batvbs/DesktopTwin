@@ -15,7 +15,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $builtAgent = Join-Path $repoRoot "src\DesktopTwin\obj\$Configuration\net10.0-windows10.0.19041.0\DesktopTwin.Agent.exe"
-$targetDirectory = 'C:\ProgramData\DesktopTwin\Agent'
+$targetDirectory = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'DesktopTwin\Agent'
 $targetAgent = Join-Path $targetDirectory 'DesktopTwin.Agent.exe'
 $appExe = Join-Path $repoRoot "src\DesktopTwin\bin\$Configuration\net10.0-windows10.0.19041.0\DesktopTwin.exe"
 

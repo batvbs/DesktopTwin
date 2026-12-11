@@ -28,8 +28,12 @@ function Rpc([string]$Method, $Params, [int]$TimeoutSec = 60) {
     if ($null -ne $Params) { $body.params = $Params }
     $json = $body | ConvertTo-Json -Depth 20 -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($json)
-    return Invoke-RestMethod -Method Post -Uri $script:Uri -Headers $script:Headers `
+    $response = Invoke-RestMethod -Method Post -Uri $script:Uri -Headers $script:Headers `
         -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec $TimeoutSec
+    if ($null -ne $response.error) {
+        throw "JSON-RPC error $($response.error.code): $($response.error.message)"
+    }
+    return $response
 }
 
 function CallTool([string]$Name, $Arguments, [int]$TimeoutSec = 60) {

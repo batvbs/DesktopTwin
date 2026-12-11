@@ -445,7 +445,8 @@ internal sealed partial class McpProtocolHandler
                         instance.Port,
                         cancellationToken)
                     .ConfigureAwait(false);
-                if (version is not null)
+                if (version is not null
+                    && !string.IsNullOrWhiteSpace(version.Value.WebSocketDebuggerUrl))
                 {
                     if (instance.State != "running"
                         || !string.Equals(
