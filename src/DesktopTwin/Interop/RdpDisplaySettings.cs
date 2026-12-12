@@ -6,6 +6,13 @@ namespace DesktopTwin.Interop;
 
 internal readonly record struct RdpDisplaySettings(Size DesktopSize, uint ScaleFactor)
 {
+    /// <summary>
+    /// 固定分辨率：用户设置的宽高就是远端桌面的物理像素，不能再乘本机 DPI。
+    /// 始终按 100% 提交，否则控件会用缩放后的尺寸覆盖固定值。
+    /// </summary>
+    internal static RdpDisplaySettings FromFixedSize(int width, int height) =>
+        FromPixels(width, height, 1);
+
     internal static RdpDisplaySettings FromViewport(double width, double height, double dpiScale)
     {
         if (!double.IsFinite(dpiScale) || dpiScale <= 0) dpiScale = 1;

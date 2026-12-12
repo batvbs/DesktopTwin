@@ -81,6 +81,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             : Math.Abs(pending.Width - reported.Width) > 2
               || Math.Abs(pending.Height - reported.Height) > 2;
     private bool _smartSizingEnabled = true;
+
+    /// <summary>
+    /// 当前是否使用固定分辨率。固定模式下远端桌面尺寸就是用户设置的物理像素，
+    /// 连接时必须按 100% 缩放提交，不能再让本机 DPI 改写桌面尺寸。
+    /// </summary>
+    private bool _fixedResolution;
     private readonly RdpSmartSizingController _smartSizing;
     private bool _displayReady;
     private int _initialDesktopWidth;
@@ -514,7 +520,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             var extendedSettings = (IMsRdpExtendedSettings)client;
             TrySetExtendedProperty(extendedSettings, "EnableZoom", true);
-            TrySetExtendedProperty(extendedSettings, nameof(DesktopScaleFactor), DesktopScaleFactor);
+            TrySetExtendedProperty(extendedSettings, nameof(DesktopScaleFactor), _fixedResolution ? 100u : DesktopScaleFactor);
             TrySetExtendedProperty(extendedSettings, "DeviceScaleFactor", (uint)100);
             var accepted = RdpLocalGraphicsOptions.Apply((name, enabled) =>
             {
@@ -614,6 +620,21 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// <summary>连接时是否请求本机画面加速属性；切换需重连。</summary>
     internal void SetLocalGraphicsEnabled(bool enabled) => _localGraphicsEnabled = enabled;
 
+    /// <summary>
+    /// 切换显示模式。固定分辨率下连接和直接切换都按 100% 物理像素提交；
+    /// 模式变化时作废上一轮显示请求，避免把旧模式的目标当成当前目标确认。
+    /// </summary>
+    internal void SetDisplayMode(bool fixedResolution, bool smartSizing)
+    {
+        if (_fixedResolution != fixedResolution)
+        {
+            _fixedResolution = fixedResolution;
+            _displayRequests.Reset();
+        }
+
+        SetSmartSizing(smartSizing);
+    }
+
     internal void SetSmartSizing(bool enabled)
     {
         _smartSizingEnabled = enabled;
@@ -661,8 +682,17 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         Sent
     }
 
-    internal RdpDisplayUpdateResult RequestDesktopDisplay(RdpDisplaySettings settings)
+    internal RdpDisplayUpdateResult RequestDesktopDisplay(
+        RdpDisplaySettings settings,
+        bool fixedResolution = false)
     {
+        // 固定分辨率请求只能走固定模式：否则本机 DPI 会参与缩放，
+        // 提交的尺寸和用户设置的物理像素不一致。
+        if (fixedResolution != _fixedResolution)
+        {
+            return RdpDisplayUpdateResult.NotConnected;
+        }
+
         try
         {
             // ConnectedState 是 COM 读取，也可能瞬时失败；放进 try 里，
