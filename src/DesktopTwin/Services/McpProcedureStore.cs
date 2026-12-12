@@ -80,7 +80,7 @@ internal sealed class McpProcedureStore
                         StringComparison.Ordinal)
                     || procedure.Steps is null
                     || procedure.Steps.Count > MaxSteps
-                    || procedure.Steps.Any(step => step is null))
+                    || procedure.Steps.Any(step => step is null || step.Arguments is null))
                 {
                     continue;
                 }
@@ -92,7 +92,7 @@ internal sealed class McpProcedureStore
                     CreatedAt = procedure.CreatedAt,
                     UpdatedAt = procedure.UpdatedAt,
                     StepCount = procedure.Steps.Count,
-                    WarningCount = procedure.Warnings.Count
+                    WarningCount = procedure.Warnings?.Count ?? 0
                 });
             }
             catch (Exception)

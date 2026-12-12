@@ -77,7 +77,7 @@ public sealed class McpProtocolHandlerTests
         Assert.Contains(tools, node => node!["name"]!.GetValue<string>() == "desktop_uia_invoke");
 
         var screenshot = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_screenshot")!;
-        Assert.True(screenshot["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.False(screenshot["annotations"]!["readOnlyHint"]!.GetValue<bool>());
         Assert.False(screenshot["annotations"]!["destructiveHint"]!.GetValue<bool>());
 
         var terminal = tools.First(node => node!["name"]!.GetValue<string>() == "desktop_terminal_exec")!;

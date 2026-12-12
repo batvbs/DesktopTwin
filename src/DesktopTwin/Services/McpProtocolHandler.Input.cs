@@ -265,7 +265,7 @@ internal sealed partial class McpProtocolHandler
             var afterText = await TryReadElementTextAsync(
                     pipeName,
                     elementId,
-                    10000,
+                    100000,
                     cancellationToken)
                 .ConfigureAwait(false);
             // 前台输入要求观察到变化；没有输入前基线时无法证明本次输入生效。

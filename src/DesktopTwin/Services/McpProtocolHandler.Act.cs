@@ -368,6 +368,16 @@ internal sealed partial class McpProtocolHandler
                         $"第 {index} 个动作：focus 需要前台激活，不支持 background。"));
                 }
 
+                if (action is "drag" or "move" or "scroll" or "mouse_button")
+                {
+                    // 这些动作没有后台实现，代理会退化成全局鼠标输入。
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "background_not_supported",
+                        $"第 {index} 个动作：{action} 暂不支持 background。"));
+                }
+
                 if (string.Equals(action, "click", StringComparison.Ordinal)
                     && step["elementId"] is null
                     && targetWindowId is null
@@ -471,7 +481,7 @@ internal sealed partial class McpProtocolHandler
                 beforeText = await TryReadElementTextAsync(
                         pipeName,
                         targetElementId,
-                        10000,
+                        100000,
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -482,7 +492,7 @@ internal sealed partial class McpProtocolHandler
                 beforeText = await TryReadElementTextAsync(
                         pipeName,
                         focusedElementId,
-                        10000,
+                        100000,
                         cancellationToken)
                     .ConfigureAwait(false);
             }

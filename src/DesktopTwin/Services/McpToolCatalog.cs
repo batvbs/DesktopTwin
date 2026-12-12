@@ -311,7 +311,6 @@ internal sealed class McpToolDefinition
 {
     private static readonly HashSet<string> ReadOnlyTools = new(StringComparer.Ordinal)
     {
-        "desktop_screenshot",
         "desktop_observe",
         "desktop_window_list",
         "desktop_process_list",

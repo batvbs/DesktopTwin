@@ -352,13 +352,21 @@ internal sealed partial class McpProtocolHandler
         if (endpoint is null)
         {
             // 清理不能无限等待，否则启动失败会一直卡在这里。
-            using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await ExecuteAgentAsync(
-                    pipeName,
-                    "desktop_process_kill_tree",
-                    new JsonObject { ["processId"] = pid },
-                    cleanupCts.Token)
-                .ConfigureAwait(false);
+            try
+            {
+                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await ExecuteAgentAsync(
+                        pipeName,
+                        "desktop_process_kill_tree",
+                        new JsonObject { ["processId"] = pid },
+                        cleanupCts.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // 清理超时也返回结构化的启动失败，而不是把取消冒泡成 408。
+            }
+
             return Result(id, ToolError(
                 "browser_start_failed",
                 "浏览器已启动，但 120 秒内没有开放 CDP 调试端口。"
@@ -1077,10 +1085,18 @@ internal sealed partial class McpProtocolHandler
         }
 
         var escaped = value.Replace("\"", "\\\"");
-        // 结尾反斜杠会转义闭合引号，必须再补一个反斜杠。
-        if (escaped.EndsWith("\\", StringComparison.Ordinal))
+        // 结尾的每个反斜杠都会转义闭合引号；成对补足，避免改变后续参数边界。
+        var trailingBackslashes = 0;
+        for (var index = escaped.Length - 1;
+             index >= 0 && escaped[index] == '\\';
+             index--)
         {
-            escaped += "\\";
+            trailingBackslashes++;
+        }
+
+        if (trailingBackslashes > 0)
+        {
+            escaped += new string('\\', trailingBackslashes);
         }
 
         return "\"" + escaped + "\"";

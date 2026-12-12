@@ -1679,6 +1679,8 @@ namespace DesktopTwinSessionAgent
                 return null;
             });
 
+            Exception pasteError = null;
+            Exception releaseError = null;
             var ctrlDown = false;
             try
             {
@@ -1687,37 +1689,50 @@ namespace DesktopTwinSessionAgent
                 Thread.Sleep(20);
                 SendKeyPress(0x56, false);
             }
-            finally
+            catch (Exception exception)
             {
-                if (ctrlDown)
-                {
-                    try
-                    {
-                        SendVirtualKey(0x11, false, false);
-                    }
-                    catch (AgentOperationException)
-                    {
-                        // 释放 Ctrl 失败也要继续恢复剪贴板。
-                    }
-                }
+                pasteError = exception;
+            }
 
-                // 给目标程序读取剪贴板的时间；即使粘贴失败也尽量恢复原文本。
-                Thread.Sleep(120);
-                if (hadPrevious)
+            if (ctrlDown)
+            {
+                try
                 {
-                    try
-                    {
-                        RetryClipboard(delegate
-                        {
-                            Clipboard.SetText(previous);
-                            return null;
-                        });
-                    }
-                    catch (AgentOperationException)
-                    {
-                        // 恢复失败不影响已经粘贴的文本。
-                    }
+                    SendVirtualKey(0x11, false, false);
                 }
+                catch (Exception exception)
+                {
+                    releaseError = exception;
+                }
+            }
+
+            // 给目标程序读取剪贴板的时间；即使粘贴失败也尽量恢复原文本。
+            Thread.Sleep(120);
+            if (hadPrevious)
+            {
+                try
+                {
+                    RetryClipboard(delegate
+                    {
+                        Clipboard.SetText(previous);
+                        return null;
+                    });
+                }
+                catch (AgentOperationException)
+                {
+                    // 恢复失败不影响已经粘贴的文本。
+                }
+            }
+
+            if (pasteError != null)
+            {
+                throw pasteError;
+            }
+
+            if (releaseError != null)
+            {
+                // 粘贴成功但 Ctrl 未能释放：必须把错误报给调用方。
+                throw releaseError;
             }
         }
 

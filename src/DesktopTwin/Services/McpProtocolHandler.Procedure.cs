@@ -188,6 +188,15 @@ internal sealed partial class McpProtocolHandler
 
         if (procedure.Steps.Count == 0)
         {
+            // 空录制没有保存价值，直接清除，避免之后无法开始新录制。
+            lock (_procedureLock)
+            {
+                if (ReferenceEquals(_recording, procedure))
+                {
+                    _recording = null;
+                }
+            }
+
             return Result(id, ToolError(
                 "procedure_empty",
                 "没有录到任何可重放步骤。"));
