@@ -664,6 +664,7 @@ internal sealed partial class McpProtocolHandler
                     {
                         ["windowId"] = windowId.Value,
                         ["ensureVisible"] = ensureVisible
+                                           || ReadBoolean(step.Arguments["ensureVisible"])
                     },
                     Description = $"windowId={windowId.Value}"
                 };

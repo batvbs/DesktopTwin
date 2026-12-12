@@ -84,9 +84,12 @@ internal sealed partial class McpProtocolHandler
         }
 
         payload["waitTimedOut"] = true;
-        payload["waitErrorCode"] = wait.Window is null
-            ? "window_not_found"
-            : "window_not_stable";
+        var queryFailed = wait.Window is null && wait.Error is not null;
+        payload["waitErrorCode"] = queryFailed
+            ? "window_query_failed"
+            : wait.Window is null
+                ? "window_not_found"
+                : "window_not_stable";
         if (wait.Window is not null)
         {
             // 匹配到窗口但没达到 stabilityMs：保留窗口信息，但明确标记未稳定。
@@ -100,9 +103,11 @@ internal sealed partial class McpProtocolHandler
             payload["waitError"] = wait.Error;
         }
 
-        var waitMessage = wait.Window is null
-            ? "window_not_found: 程序已启动，但等待窗口超时。"
-            : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
+        var waitMessage = queryFailed
+            ? "window_query_failed: 程序已启动，但读取窗口列表失败。"
+            : wait.Window is null
+                ? "window_not_found: 程序已启动，但等待窗口超时。"
+                : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
         return await CompleteToolAsync(
                 toolName,
                 launchArguments,

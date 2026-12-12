@@ -145,7 +145,16 @@ internal sealed partial class McpProtocolHandler
             PurgeExpiredFramesLocked();
             if (_frames.TryGetValue(id, out frame))
             {
-                return true;
+                // 队列顺序可能和创建时间不一致，按时间再校验一次。
+                if (frame is not null
+                    && DateTimeOffset.UtcNow - frame.CreatedAt <= SnapshotLifetime)
+                {
+                    return true;
+                }
+
+                _frames.Remove(id);
+                frame = null;
+                return false;
             }
 
             frame = null;

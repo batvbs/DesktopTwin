@@ -78,7 +78,9 @@ internal sealed class McpProcedureStore
                         procedure.Name,
                         Path.GetFileNameWithoutExtension(path),
                         StringComparison.Ordinal)
-                    || procedure.Steps is null)
+                    || procedure.Steps is null
+                    || procedure.Steps.Count > MaxSteps
+                    || procedure.Steps.Any(step => step is null))
                 {
                     continue;
                 }

@@ -1238,8 +1238,10 @@ public sealed class McpProtocolHandlerTests
         var bridge = new RecordingBridge();
         bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
         {
-            nodes = new[] { new { elementId = 1, name = "A", controlType = "Edit" } },
-            count = 1,
+            nodes = Enumerable.Range(1, 15)
+                .Select(i => new { elementId = i, name = "A" + i, controlType = "Edit" })
+                .ToArray(),
+            count = 15,
             truncated = false
         });
 
@@ -1251,12 +1253,10 @@ public sealed class McpProtocolHandlerTests
 
         bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
         {
-            nodes = new[]
-            {
-                new { elementId = 1, name = "A2", controlType = "Edit" },
-                new { elementId = 2, name = "B", controlType = "Button" }
-            },
-            count = 2,
+            nodes = Enumerable.Range(1, 16)
+                .Select(i => new { elementId = i, name = "A" + i, controlType = "Edit" })
+                .ToArray(),
+            count = 16,
             truncated = false
         });
 

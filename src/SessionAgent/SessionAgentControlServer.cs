@@ -2057,7 +2057,7 @@ namespace DesktopTwinSessionAgent
             DesktopNative.Rect moved;
             if (!DesktopNative.GetWindowRect(window, out moved))
             {
-                return "moved";
+                return "unknown";
             }
 
             var movedRect = new Rectangle(

@@ -41,8 +41,12 @@ function Rpc([string]$Method, $Params, [int]$TimeoutSec = 120) {
     if ($null -ne $Params) { $body.params = $Params }
     $json = $body | ConvertTo-Json -Depth 30 -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($json)
-    return Invoke-RestMethod -Method Post -Uri $uri -Headers $headers `
+    $response = Invoke-RestMethod -Method Post -Uri $uri -Headers $headers `
         -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec $TimeoutSec
+    if ($null -ne $response.error) {
+        throw "JSON-RPC error $($response.error.code): $($response.error.message)"
+    }
+    return $response
 }
 
 Rpc 'initialize' @{

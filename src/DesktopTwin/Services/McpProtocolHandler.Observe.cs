@@ -194,7 +194,8 @@ internal sealed partial class McpProtocolHandler
                     new JsonObject
                     {
                         ["includeHidden"] = false,
-                        ["includeUntitled"] = false
+                        // 显式 windowId 截图时，无标题窗口也必须能被定位和裁剪。
+                        ["includeUntitled"] = explicitWindowId is > 0
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -251,8 +252,9 @@ internal sealed partial class McpProtocolHandler
                         displayedUia = ApplyUiaCollapse(
                             currentUia,
                             collapseThreshold,
-                            out _);
-                        projectedUia = true;
+                            out var collapsedSiblings);
+                        // 只有实际折叠了节点才需要禁用增量基准。
+                        projectedUia = collapsedSiblings > 0;
                     }
 
                     payload["uia"] = displayedUia.DeepClone();

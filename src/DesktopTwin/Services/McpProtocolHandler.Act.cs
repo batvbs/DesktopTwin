@@ -221,7 +221,11 @@ internal sealed partial class McpProtocolHandler
                 var milliseconds = (int)(ReadInteger(step["milliseconds"]) ?? 0);
                 if (milliseconds is < 0 or > 10000)
                 {
-                    return Result(id, ToolError("invalid_arguments", "wait.milliseconds 必须在 0–10000 之间。"));
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "invalid_arguments",
+                        $"第 {index} 个动作：wait.milliseconds 必须在 0–10000 之间。"));
                 }
 
                 if (milliseconds > 0)
