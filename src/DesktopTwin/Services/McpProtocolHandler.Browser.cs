@@ -1076,7 +1076,14 @@ internal sealed partial class McpProtocolHandler
             return value;
         }
 
-        return "\"" + value.Replace("\"", "\\\"") + "\"";
+        var escaped = value.Replace("\"", "\\\"");
+        // 结尾反斜杠会转义闭合引号，必须再补一个反斜杠。
+        if (escaped.EndsWith("\\", StringComparison.Ordinal))
+        {
+            escaped += "\\";
+        }
+
+        return "\"" + escaped + "\"";
     }
 
     private static List<string> ReadStringArray(JsonNode? node)

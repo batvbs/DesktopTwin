@@ -186,7 +186,7 @@ internal static class McpToolCatalog
                 "desktop_mouse_click",
                 "Move to x,y and click a mouse button on the child desktop. clicks may be 1-3. With windowId, x and y are client-area coordinates and the window is activated first. delivery=background posts mouse messages to windowId without activating it.",
                 """
-                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":20},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true},"durationMs":{"type":"integer","minimum":0,"maximum":2000,"default":0}},"required":["x","y"],"additionalProperties":false}
+                {"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clicks":{"type":"integer","minimum":1,"maximum":3,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":20},"delivery":{"type":"string","enum":["auto","background","foreground"],"default":"auto"},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["x","y"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_mouse_drag",
@@ -335,7 +335,8 @@ internal sealed class McpToolDefinition
         "desktop_procedure_run",
         "desktop_terminal_stop",
         "desktop_browser_close",
-        "desktop_browser_launch"
+        "desktop_browser_launch",
+        "desktop_clipboard_write"
     };
 
     private static readonly HashSet<string> OpenWorldTools = new(StringComparer.Ordinal)

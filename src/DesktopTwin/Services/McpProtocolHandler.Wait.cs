@@ -208,6 +208,12 @@ internal sealed partial class McpProtocolHandler
                                 break;
                             }
                         }
+
+                        if (matchedElement is null
+                            && ReadBoolean(findObject["truncated"]))
+                        {
+                            lastError = "uia_find 结果被截断，可能还有未检查的候选元素。";
+                        }
                     }
                 }
                 else

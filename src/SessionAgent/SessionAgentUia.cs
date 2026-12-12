@@ -1314,7 +1314,14 @@ namespace DesktopTwinSessionAgent
 
             for (var i = 0; i < text.Length; i++)
             {
-                var character = text[i] == '\n' ? '\r' : text[i];
+                var source = text[i];
+                // CRLF 只投递一次换行。
+                if (source == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                var character = source == '\n' ? '\r' : source;
                 if (!DesktopNative.PostMessage(
                         hwnd,
                         DesktopNative.WmChar,

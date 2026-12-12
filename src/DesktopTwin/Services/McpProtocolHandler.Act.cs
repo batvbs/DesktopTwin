@@ -359,6 +359,15 @@ internal sealed partial class McpProtocolHandler
                         $"第 {index} 个动作：键和热键暂不支持 background，请使用 UIA 或前台输入。"));
                 }
 
+                if (string.Equals(action, "focus", StringComparison.Ordinal))
+                {
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "background_not_supported",
+                        $"第 {index} 个动作：focus 需要前台激活，不支持 background。"));
+                }
+
                 if (string.Equals(action, "click", StringComparison.Ordinal)
                     && step["elementId"] is null
                     && targetWindowId is null
