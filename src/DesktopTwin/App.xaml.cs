@@ -128,6 +128,8 @@ public partial class App : Application
         _ = Task.Run(ChildSessionProcessLauncher.SweepOrphanTasks);
 
         _settings = new SettingsService();
+        var integratedLaunch = MaaPetitIntegration.IsRequested(e.Args)
+            && MaaPetitIntegration.ConfigureForCurrentClient(_settings);
 
         // 深扫义务跨重启保持：上次没跑完一次干净的完整深扫时，这次启动接着深扫。
         ChildSessionEnvironmentCheck.RestoreDeepScanObligation(
@@ -191,6 +193,31 @@ public partial class App : Application
 
         // 恢复结果要看得见：托盘图标建好之后才弹，否则提示会掉在地上。
         _ = ShowStartupRecoveryNoticeAsync(startupRecovery);
+
+        if (integratedLaunch)
+        {
+            // 由原生客户端的“桌面分身”按钮启动：先显示独立桌面窗口，再走助手
+            // 已有的无人值守启动流程。连接/启动失败由助手自己的状态与诊断界面承接。
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
+            {
+                try
+                {
+                    if (_mainWindow?.DataContext is not MainWindowViewModel viewModel)
+                    {
+                        AppLog.Warn("MaaPetit 集成模式：主窗口尚未准备好，取消自动连接。");
+                        return;
+                    }
+
+                    AppLog.Info("MaaPetit 集成模式：开始连接独立桌面。");
+                    var connected = await viewModel.StartFromMcpAsync(CancellationToken.None);
+                    AppLog.Info($"MaaPetit 集成模式：连接流程返回 {connected}。");
+                }
+                catch (Exception exception)
+                {
+                    AppLog.Error("MaaPetit 集成模式：自动连接发生异常。", exception);
+                }
+            }));
+        }
     }
 
     /// <summary>
