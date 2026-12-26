@@ -4749,6 +4749,15 @@ public sealed class ChildSessionService : IDisposable
             RefreshState();
             if (ConnectedState == 1 && ChildSessionId is not null)
             {
+                // MaaPetit 集成入口：RDP 首登完成通知早于子桌面可交互。
+                // 立刻拉起客户端会让 WebView2 与锁屏探测拿到尚未就绪的桌面；
+                // 等 Explorer/输入桌面稳定后再自动启动，避免客户端刚开就退出。
+                if (MaaPetitIntegration.IsRequested(Environment.GetCommandLineArgs()))
+                {
+                    AppLog.Info("MaaPetit 集成模式：等待子桌面可交互后启动客户端。");
+                    await Task.Delay(20000);
+                }
+
                 var skipped = new List<string>();
                 var targets = _settings.Current.Launch.Targets
                     .Where(target => target.LaunchOnConnect && !string.IsNullOrWhiteSpace(target.Path))
