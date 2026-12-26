@@ -1,6 +1,6 @@
 # Desktop Twin · UI language file (English)
 #
-# 773 entries · for Desktop Twin 0.6.1 · see Localization/README.md
+# 780 entries · for Desktop Twin 0.6.1 · see Localization/README.md
 #
 # How to use: rename this file to DesktopTwin.lng and put it next to
 # DesktopTwin.exe (same base name as the executable). There is no language
@@ -451,7 +451,14 @@ Dialog.SelectProgram.PathLabel=Program path
 Dialog.SelectProgram.PathPlaceholder=Full path, for example C:\\Games\\game.exe
 Dialog.SelectProgram.RunAsAdmin=Run as administrator
 LaunchManager.Title=Startup manager
-LaunchManager.Intro=Configure the programs to launch in the twin after connecting, and whether to block startup items.
+LaunchManager.Intro=Configure DesktopTwin startup behavior, the programs to launch in the twin after connecting, and whether to block startup items.
+LaunchManager.AutoStartDesktopTwin=Start DesktopTwin at sign-in
+LaunchManager.AutoStartDesktopTwin.ToolTip=Starts silently in the background after signing in to Windows, showing only the tray icon and no main window; MCP still works when enabled. Applies only to the console session by default; set AllowAutoStartInAnySession in settings.json to allow a remote main session.
+LaunchManager.ConnectOnLaunch=Connect to the twin after launch
+LaunchManager.ConnectOnLaunch.ToolTip=Connects the twin automatically after DesktopTwin starts, without clicking Start and connect again. Applies when launching the exe or shortcut, opening it again while already running but disconnected, and on sign-in auto-start; it tries only once per launch.
+LaunchManager.AutoStartFailed.Title=Failed to change sign-in auto-start
+LaunchManager.AutoStartEnableFailed=Could not create the auto-start task: {0}
+LaunchManager.AutoStartDisableFailed=Could not remove the auto-start task: {0}
 LaunchManager.TargetsHeader=Programs launched in the twin
 LaunchManager.ClickToEditHint=Double-click a file name or click Edit to change the full path, command-line arguments, and working directory.
 LaunchManager.Edit=Edit

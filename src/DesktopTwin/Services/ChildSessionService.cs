@@ -1167,6 +1167,41 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 在隐藏状态初始化主窗口及其服务（托盘常驻/静默启动用）。
+    ///
+    /// 主窗口需要完成一次 Loaded，MCP 监听、全局热键和消息钩子才会挂上；
+    /// 这里让窗口以不可见、不激活、不占任务栏的方式完成加载，然后立即隐藏。
+    /// 之后由用户从托盘或再次启动唤回，或在隐藏状态下后台连接分身。
+    /// </summary>
+    public Task InitializeHiddenWindowAsync()
+    {
+        ThrowIfDisposed();
+        if (!_dispatcher.CheckAccess())
+        {
+            return _dispatcher.InvokeAsync(InitializeHiddenWindowAsync).Task.Unwrap();
+        }
+
+        _windowHiddenByUser = true;
+        var window = EnsureDesktopWindow();
+        return InitializeHiddenWindowCoreAsync(window);
+    }
+
+    private async Task InitializeHiddenWindowCoreAsync(MainWindow window)
+    {
+        if (!window.IsLoaded)
+        {
+            await window.PrepareHiddenAsync().ConfigureAwait(true);
+        }
+        else if (window.IsVisible)
+        {
+            window.Hide();
+        }
+
+        _windowHiddenByUser = true;
+        RefreshState(Locale.Get("Svc.Status.Hidden"));
+    }
+
+    /// <summary>
     /// 断开分身桌面，但保留会话（桌面里的程序继续运行）。
     ///
     /// 供 UU 视角切换使用：UU 的被控端只会挑会话号最大的已登录桌面，
@@ -4108,7 +4143,7 @@ public sealed class ChildSessionService : IDisposable
     /// 时间里状态还没变成 2，只看它会误判成「不在连接中」而把刚启动的凭据框监听停掉。
     /// 设置变更后的自动重连也要算进来——那段时间状态同样是 0，但它确实还会再连一次。
     /// </summary>
-    private bool IsConnectionAttemptInProgress()
+    internal bool IsConnectionAttemptInProgress()
     {
         return (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
                || _connectionAttemptCompletionSource is { Task.IsCompleted: false }

@@ -58,6 +58,28 @@ public sealed class SettingsServiceTests : IDisposable
         // 开机自启动项隔离默认不启用：允许启动项照常在分身里运行，避免升级后行为悄然变化
         Assert.True(settings.Session.StartupAppsEnabled);
         Assert.False(settings.Session.Topmost);
+
+        // DesktopTwin 自身开机自启和启动后连接默认关闭；高级会话范围默认仅控制台
+        Assert.False(settings.Startup.AutoStartWithWindows);
+        Assert.False(settings.Startup.ConnectOnLaunch);
+        Assert.False(settings.Startup.AllowAutoStartInAnySession);
+    }
+
+    [Fact]
+    public void 启动选项可持久化并在重启后读回()
+    {
+        using (var writer = new SettingsService(_directory))
+        {
+            writer.Current.Startup.AutoStartWithWindows = true;
+            writer.Current.Startup.ConnectOnLaunch = true;
+            writer.Current.Startup.AllowAutoStartInAnySession = true;
+            Assert.True(writer.Flush());
+        }
+
+        using var reader = new SettingsService(_directory);
+        Assert.True(reader.Current.Startup.AutoStartWithWindows);
+        Assert.True(reader.Current.Startup.ConnectOnLaunch);
+        Assert.True(reader.Current.Startup.AllowAutoStartInAnySession);
     }
 
     [Fact]

@@ -27,6 +27,8 @@ internal sealed class LaunchManagerWindow : FluentWindow
 {
     private readonly MainWindowViewModel _viewModel;
     private readonly StackPanel _targetPanel = new();
+    private readonly CheckBox _autoStartToggle;
+    private readonly CheckBox _connectOnLaunchToggle;
     private readonly CheckBox _blockToggle;
     private readonly TextBlock _previewStatus = new();
     private readonly StackPanel _previewPanel = new();
@@ -38,13 +40,38 @@ internal sealed class LaunchManagerWindow : FluentWindow
 
         Title = Locale.Get("LaunchManager.Title");
         Width = 660;
-        Height = 720;
+        Height = 770;
         MinWidth = 560;
-        MinHeight = 520;
+        MinHeight = 560;
         ResizeMode = ResizeMode.CanResize;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Dialogs.AttachOwner(this);
+
+        _autoStartToggle = new CheckBox
+        {
+            Content = Locale.Get("LaunchManager.AutoStartDesktopTwin"),
+            IsChecked = _viewModel.AutoStartWithWindows,
+            ToolTip = Locale.Get("LaunchManager.AutoStartDesktopTwin.ToolTip")
+        };
+        _autoStartToggle.Click += async (_, _) => await ApplyAutoStartToggleAsync();
+
+        _connectOnLaunchToggle = new CheckBox
+        {
+            Content = Locale.Get("LaunchManager.ConnectOnLaunch"),
+            IsChecked = _viewModel.ConnectOnLaunch,
+            ToolTip = Locale.Get("LaunchManager.ConnectOnLaunch.ToolTip"),
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+        _connectOnLaunchToggle.Click += (_, _) =>
+            _viewModel.SetConnectOnLaunch(_connectOnLaunchToggle.IsChecked == true);
+
+        var startupOptions = new StackPanel
+        {
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        startupOptions.Children.Add(_autoStartToggle);
+        startupOptions.Children.Add(_connectOnLaunchToggle);
 
         _blockToggle = new CheckBox
         {
@@ -118,6 +145,7 @@ internal sealed class LaunchManagerWindow : FluentWindow
 
         var panel = new StackPanel { Margin = new Thickness(24, 18, 24, 20) };
         panel.Children.Add(introRow);
+        panel.Children.Add(startupOptions);
         panel.Children.Add(headerRow);
         panel.Children.Add(new TextBlock
         {
@@ -143,6 +171,36 @@ internal sealed class LaunchManagerWindow : FluentWindow
     }
 
     internal static LaunchManagerWindow Create(MainWindowViewModel viewModel) => new(viewModel);
+
+    private async Task ApplyAutoStartToggleAsync()
+    {
+        var target = _autoStartToggle.IsChecked == true;
+        if (target == _viewModel.AutoStartWithWindows)
+        {
+            return;
+        }
+
+        _autoStartToggle.IsEnabled = false;
+        try
+        {
+            var (success, error) = await _viewModel.SetAutoStartWithWindowsAsync(target);
+            if (!success)
+            {
+                _autoStartToggle.IsChecked = _viewModel.AutoStartWithWindows;
+                Dialogs.ShowError(
+                    Locale.Format(
+                        target
+                            ? "LaunchManager.AutoStartEnableFailed"
+                            : "LaunchManager.AutoStartDisableFailed",
+                        error),
+                    Locale.Get("LaunchManager.AutoStartFailed.Title"));
+            }
+        }
+        finally
+        {
+            _autoStartToggle.IsEnabled = true;
+        }
+    }
 
     private async Task AddTargetAsync()
     {

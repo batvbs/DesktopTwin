@@ -61,6 +61,7 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _mcpStoppedForReset;
     private bool _mcpWasListeningBeforeReset;
     private bool _uuSwitchInProgress;
+    private int _launchAutoConnectInProgress;
 
     [ObservableProperty]
     private Brush _connectionStatusBrush = Brushes.Red;
@@ -823,6 +824,119 @@ public partial class MainWindowViewModel : ObservableObject
         InvokeOnUiAsync(
             () => StartSessionCoreAsync(cancellationToken, showErrors: false, disclose: false),
             cancellationToken);
+
+    /// <summary>
+    /// 启动后自动连接选项的当前值。
+    /// </summary>
+    public bool ConnectOnLaunch => _settings.Current.Startup.ConnectOnLaunch;
+
+    /// <summary>
+    /// 开机自启计划任务的当前设置值。
+    /// </summary>
+    public bool AutoStartWithWindows => _settings.Current.Startup.AutoStartWithWindows;
+
+    /// <summary>
+    /// 是否应在一次启动入口（首次启动、再次双击 exe 或开机自启）尝试自动连接。
+    /// 只连接一次，已有连接/连接进行中/清空数据流程中均不触发。
+    /// </summary>
+    internal static bool ShouldAutoConnectOnLaunch(
+        bool connectOnLaunch,
+        int connectedState,
+        bool connectionAttemptInProgress,
+        bool resetInProgress) =>
+        connectOnLaunch
+        && !resetInProgress
+        && connectedState == 0
+        && !connectionAttemptInProgress;
+
+    /// <summary>
+    /// 启动入口触发的自动连接：<paramref name="interactive"/> 为 false 时按静默后台流程处理。
+    /// 执行前重新确认设置和连接状态，避免并发触发两次启动。
+    /// </summary>
+    internal Task<bool> AutoConnectOnLaunchAsync(bool interactive) =>
+        InvokeOnUiAsync(
+            () => AutoConnectOnLaunchCoreAsync(interactive),
+            CancellationToken.None);
+
+    private async Task<bool> AutoConnectOnLaunchCoreAsync(bool interactive)
+    {
+        if (!ShouldAutoConnectOnLaunch(
+                _settings.Current.Startup.ConnectOnLaunch,
+                _childSessionService.ConnectedState,
+                _childSessionService.IsConnectionAttemptInProgress(),
+                _resetInProgress))
+        {
+            return false;
+        }
+
+        if (Interlocked.Exchange(ref _launchAutoConnectInProgress, 1) != 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            AppLog.Info(interactive
+                ? "启动入口：开始自动连接分身。"
+                : "后台启动入口：开始静默连接分身。");
+            return await StartSessionCoreAsync(
+                CancellationToken.None,
+                showErrors: interactive,
+                disclose: interactive);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _launchAutoConnectInProgress, 0);
+        }
+    }
+
+    /// <summary>
+    /// 切换开机自启：先注册/删除计划任务，成功后才保存设置。
+    /// </summary>
+    internal async Task<(bool Success, string Error)> SetAutoStartWithWindowsAsync(bool enabled)
+    {
+        var executablePath = Environment.ProcessPath;
+        var (success, error) = await Task.Run(() =>
+        {
+            if (!enabled)
+            {
+                var deleted = AppAutoStartService.TryDelete(out var deleteError);
+                return (deleted, deleteError);
+            }
+
+            if (string.IsNullOrWhiteSpace(executablePath))
+            {
+                return (false, "无法确定当前 DesktopTwin 可执行文件路径。");
+            }
+
+            var registered = AppAutoStartService.TryEnsureRegistered(executablePath, out var registerError);
+            return (registered, registerError);
+        }).ConfigureAwait(true);
+
+        if (success)
+        {
+            _settings.Current.Startup.AutoStartWithWindows = enabled;
+            _settings.SaveSoon();
+            OnPropertyChanged(nameof(AutoStartWithWindows));
+        }
+
+        return (success, error);
+    }
+
+    /// <summary>
+    /// 切换“启动后连接分身”。仅保存设置，下一次启动入口读取。
+    /// </summary>
+    internal void SetConnectOnLaunch(bool enabled)
+    {
+        if (_settings.Current.Startup.ConnectOnLaunch == enabled)
+        {
+            return;
+        }
+
+        _settings.Current.Startup.ConnectOnLaunch = enabled;
+        _settings.SaveSoon();
+        OnPropertyChanged(nameof(ConnectOnLaunch));
+    }
 
     private async Task<bool> StartSessionCoreAsync(
         CancellationToken cancellationToken,

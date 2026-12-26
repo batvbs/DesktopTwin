@@ -27,6 +27,7 @@ internal static class DataResetCommand
     [
         @"\DesktopTwin-SessionLaunch-",
         @"\DesktopTwin-SessionAgent-",
+        @"\DesktopTwin-AppAutoStart",
         @"\DesktopTwin-Repair-"
     ];
 

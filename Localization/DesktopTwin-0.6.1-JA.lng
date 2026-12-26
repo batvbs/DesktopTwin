@@ -1,4 +1,4 @@
-# DesktopTwin 0.6.1 日本語版（773項目）
+# DesktopTwin 0.6.1 日本語版（780項目）
 # 元の言語ファイル https://github.com/batvbs/DesktopTwin/blob/v0.6.1/Localization/DesktopTwin-0.6.1-EN.lng
 # 実行ファイルと同じフォルダーに、同じベース名で配置してください。
 Main.Title=DesktopTwin
@@ -439,7 +439,14 @@ Dialog.SelectProgram.PathLabel=プログラムのパス
 Dialog.SelectProgram.PathPlaceholder=フルパス（例：C:\\Games\\game.exe）
 Dialog.SelectProgram.RunAsAdmin=管理者として実行
 LaunchManager.Title=スタートアップ管理
-LaunchManager.Intro=接続後に子画面で起動するプログラムと、スタートアップ項目の起動をブロックするかどうかを設定します。
+LaunchManager.Intro=DesktopTwin の起動動作、接続後に子画面で起動するプログラム、スタートアップ項目の起動をブロックするかどうかを設定します。
+LaunchManager.AutoStartDesktopTwin=サインイン時に DesktopTwin を自動起動
+LaunchManager.AutoStartDesktopTwin.ToolTip=Windows へのサインイン後、バックグラウンドでサイレント起動し、トレイアイコンだけを表示してメイン画面は開きません。MCP が有効なら通常どおり動作します。既定ではコンソールセッションのみ対象で、settings.json の AllowAutoStartInAnySession を有効にするとリモートのメインセッションでも起動します。
+LaunchManager.ConnectOnLaunch=起動後に子画面へ接続
+LaunchManager.ConnectOnLaunch.ToolTip=DesktopTwin を開くと「起動して接続」を押さなくても自動で子画面に接続します。exe やショートカットの起動、起動済みで未接続のときの再起動、サインイン時の自動起動が対象です。起動ごとに 1 回だけ試行します。
+LaunchManager.AutoStartFailed.Title=自動起動の設定に失敗しました
+LaunchManager.AutoStartEnableFailed=自動起動タスクを作成できません：{0}
+LaunchManager.AutoStartDisableFailed=自動起動タスクを削除できません：{0}
 LaunchManager.TargetsHeader=子画面で起動するプログラム
 LaunchManager.ClickToEditHint=ファイル名をダブルクリックするか「編集」をクリックすると、フルパス、コマンドライン引数、作業フォルダーを変更できます。
 LaunchManager.Edit=編集

@@ -2500,7 +2500,9 @@ public sealed class StartupSnoozeService
             }
 
             var isTask = node.GetValue("Id") is not null;
-            if (isTask && !IsMicrosoftSystemTaskPath(relative))
+            if (isTask
+                && !IsMicrosoftSystemTaskPath(relative)
+                && !AppAutoStartService.IsOwnScheduledTaskRelative(relative))
             {
                 var query = QueryTaskXml(relative);
                 // TaskCache 里可能残留已删除任务的 Id。只有定义文件已在受保护
