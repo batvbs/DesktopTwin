@@ -21,6 +21,7 @@ namespace DesktopTwin;
 public partial class App : Application
 {
     private const string SingleInstanceMutexName = @"Global\DesktopTwin.SingleInstance";
+    private static readonly UnhandledErrorDialogGate DispatcherErrorDialogs = new();
 
     /// <summary>
     /// 第二个实例用它通知已运行的实例「把窗口叫到前台」。
@@ -408,11 +409,23 @@ public partial class App : Application
 
         // 界面线程异常直接终止进程体验很差，这里提示后继续运行；
         // 真正的状态问题会由后续操作再次暴露并写入日志。
-        MessageBox.Show(
-            Locale.Format("App.UnhandledError", e.Exception.GetBaseException().Message),
-            "DesktopTwin",
-            MessageBoxButton.OK,
-            MessageBoxImage.Error);
+        // 提示框会启动嵌套消息循环，必须避免嵌套/重复异常再次进入这里形成弹窗风暴。
+        if (DispatcherErrorDialogs.TryBeginPrompt(e.Exception))
+        {
+            try
+            {
+                MessageBox.Show(
+                    Locale.Format("App.UnhandledError", e.Exception.GetBaseException().Message),
+                    "DesktopTwin",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            finally
+            {
+                DispatcherErrorDialogs.EndPrompt();
+            }
+        }
+
         e.Handled = true;
     }
 

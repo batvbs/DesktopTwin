@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -25,8 +26,13 @@ internal interface IRdpInputWindowController
 
 internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 {
-    // Windows 10+ 自带的非脚本化 RDP ActiveX 控件（MsRdpClient10）。
-    private const string RdpClientClsid = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
+    // Windows 上可用的非脚本化 RDP ActiveX 控件：优先 version 11，Server 2016 回退 version 10。
+    internal const string RdpClientClsidVersion11 = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
+    internal const string RdpClientClsidVersion10 = "8B918B82-7985-4C24-89DF-C33AD2BBFBCD";
+    private static readonly string[] RdpClientClsidCandidates =
+        [RdpClientClsidVersion11, RdpClientClsidVersion10];
+    private static readonly object RdpClientClsidLock = new();
+    private static string? _resolvedRdpClientClsid;
     // SendKeys 的 pbArrayKeyUp 是 2 字节 VARIANT_BOOL 数组。
     private const short VariantFalse = 0;
     private const short VariantTrue = -1;
@@ -167,7 +173,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _lastConnectionDiagnostic;
 
     internal RdpActiveXHost()
-        : base(RdpClientClsid)
+        : base(ResolveRdpClientClsid())
     {
         _smartSizing = new RdpSmartSizingController(
             ApplySmartSizing,
@@ -176,6 +182,113 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         _displayRequests = new RdpDisplayRequestController(ApplyDesktopDisplay, TimeProvider.System);
         Dock = DockStyle.Fill;
         BackColor = System.Drawing.Color.Black;
+    }
+
+    private static string ResolveRdpClientClsid()
+    {
+        if (_resolvedRdpClientClsid is { } cached)
+        {
+            return cached;
+        }
+
+        lock (RdpClientClsidLock)
+        {
+            if (_resolvedRdpClientClsid is { } resolvedByOtherThread)
+            {
+                return resolvedByOtherThread;
+            }
+
+            var resolved = ResolveRdpClientClsid(
+                RdpClientClsidCandidates,
+                ProbeRdpClientClsid,
+                message => AppLog.Warn(message));
+            _resolvedRdpClientClsid = resolved;
+            return resolved;
+        }
+    }
+
+    /// <summary>
+    /// 依次探测候选 CLSID，返回实际可实例化的控件 CLSID。
+    /// 不能只查注册表：Server 2016 上可能注册了 version 11 但 ClassFactory 不可用。
+    /// </summary>
+    internal static string ResolveRdpClientClsid(
+        IReadOnlyList<string> candidates,
+        Func<string, Exception?> probe,
+        Action<string> warn)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        ArgumentNullException.ThrowIfNull(probe);
+        ArgumentNullException.ThrowIfNull(warn);
+
+        var failures = new List<string>();
+        foreach (var candidate in candidates)
+        {
+            var failure = probe(candidate);
+            if (failure is null)
+            {
+                if (failures.Count > 0)
+                {
+                    warn("RDP ActiveX 主候选不可用，已回退到 " + candidate
+                         + "：" + string.Join("；", failures));
+                }
+
+                return candidate;
+            }
+
+            failures.Add($"{candidate}（{DescribeClsidFailure(failure)}）");
+        }
+
+        var detail = failures.Count == 0 ? "候选列表为空" : string.Join("；", failures);
+        var message = "找不到可用的 RDP ActiveX 控件：" + detail;
+        warn(message);
+        throw new InvalidOperationException(message);
+    }
+
+    private static Exception? ProbeRdpClientClsid(string clsid)
+    {
+        object? instance = null;
+        try
+        {
+            if (!Guid.TryParse(clsid, out var guid))
+            {
+                return new FormatException("CLSID 格式无效");
+            }
+
+            var type = Type.GetTypeFromCLSID(guid, throwOnError: false);
+            if (type is null)
+            {
+                return new TypeLoadException("系统未注册该 CLSID");
+            }
+
+            instance = Activator.CreateInstance(type);
+            return instance is null
+                ? new InvalidOperationException("COM 类工厂返回了 null")
+                : null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return exception;
+        }
+        finally
+        {
+            if (instance is not null && Marshal.IsComObject(instance))
+            {
+                try
+                {
+                    Marshal.FinalReleaseComObject(instance);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    AppLog.Warn($"释放 RDP ActiveX 探测实例失败（{clsid}）。", exception);
+                }
+            }
+        }
+    }
+
+    private static string DescribeClsidFailure(Exception exception)
+    {
+        var root = exception.GetBaseException();
+        return $"{root.GetType().Name} 0x{root.HResult:X8}：{root.Message}";
     }
 
     protected override void OnHandleCreated(EventArgs e)
