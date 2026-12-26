@@ -83,6 +83,30 @@ public partial class App : Application
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             AppLog.Info("进程退出（ProcessExit 回调触发：正常退出路径）");
 
+        // 开机自启任务：先读取是否允许非控制台交互式会话，并在当前会话不匹配时
+        // 直接退出，不能创建互斥体/窗口，也不能通知主实例把窗口弹出来。
+        var autoStartRequested = AppStartupCommandLine.IsAutoStart(e.Args);
+        if (autoStartRequested)
+        {
+            _settings = new SettingsService();
+            if (!_settings.Current.Startup.AutoStartWithWindows)
+            {
+                // 设置已关闭但系统中还残留固定任务（例如上次删除失败或旧状态重建）：
+                // 登录入口不执行任何自启动动作，直接静默退出。
+                AppLog.Info("收到开机自启参数，但设置中的开机自启已关闭，已跳过。");
+                Shutdown();
+                return;
+            }
+
+            if (!AppStartupCommandLine.ShouldRunAutoStartNow(
+                    _settings.Current.Startup.AllowAutoStartInAnySession))
+            {
+                AppLog.Info("开机自启触发不在允许的会话中（默认仅控制台会话允许），已跳过。");
+                Shutdown();
+                return;
+            }
+        }
+
         // 只允许一个实例：两个实例同时操作子会话会互相把对方的会话注销掉。
         // 创建失败（例如另一个用户已用 Global\ 建过同名互斥体）时按「已在运行」处理，
         // 不要让启动过程直接抛异常。
@@ -101,6 +125,13 @@ public partial class App : Application
 
         if (!createdNew)
         {
+            // 开机自启重复触发时只静默退出，不能把已有实例的窗口弹到前台。
+            if (autoStartRequested)
+            {
+                Shutdown();
+                return;
+            }
+
             // 已有实例在跑。正常情况下它只是被隐藏了，通知它把窗口显示出来即可——
             // 这才是「再次双击图标」应有的行为，而不是弹一句「已经在运行了」让用户自己去找。
             if (TrySignalExistingInstance())
@@ -128,7 +159,7 @@ public partial class App : Application
         // 上一次异常退出可能留下临时计划任务，启动时在后台清扫，不阻塞界面。
         _ = Task.Run(ChildSessionProcessLauncher.SweepOrphanTasks);
 
-        _settings = new SettingsService();
+        _settings ??= new SettingsService();
 
         // 深扫义务跨重启保持：上次没跑完一次干净的完整深扫时，这次启动接着深扫。
         ChildSessionEnvironmentCheck.RestoreDeepScanObligation(
@@ -181,17 +212,97 @@ public partial class App : Application
 
         _childSessionService = new ChildSessionService(_settings, _autoLogin, _startupSnooze);
 
-        // 窗口由服务按需创建（首次显示或首次连接时），这里只负责触发显示，
-        // 避免出现「服务持有一个窗口、App 又建了一个窗口」的重复实例。
-        _childSessionService.ShowWindow();
-        _mainWindow = _childSessionService.Window;
-        MainWindow = _mainWindow;
+        // 每次普通启动都按设置刷新/清理自启任务（程序搬家后修正任务路径）；
+        // 由该任务自己唤起时无需改写正在使用的任务定义。
+        if (!autoStartRequested)
+        {
+            var settingsForAutoStart = _settings;
+            _ = ReconcileAppAutoStartTaskAsync(settingsForAutoStart);
+        }
 
-        // 托盘图标常驻：窗口被隐藏后，这是唯一能把它叫回来的入口。
-        _trayIcon = new TrayIconService(_childSessionService);
+        if (autoStartRequested)
+        {
+            // 静默启动：先建托盘图标，再让主窗口以不可见方式完成一次加载，
+            // 使 MCP、热键和消息钩子正常初始化；是否后台连接由设置决定。
+            _trayIcon = new TrayIconService(_childSessionService);
+            _ = InitializeSilentStartAsync();
+        }
+        else
+        {
+            // 窗口由服务按需创建（首次显示或首次连接时），这里只负责触发显示，
+            // 避免出现「服务持有一个窗口、App 又建了一个窗口」的重复实例。
+            _childSessionService.ShowWindow();
+            _mainWindow = _childSessionService.Window;
+            MainWindow = _mainWindow;
+
+            // 托盘图标常驻：窗口被隐藏后，这是唯一能把它叫回来的入口。
+            _trayIcon = new TrayIconService(_childSessionService);
+
+            if (_settings.Current.Startup.ConnectOnLaunch)
+            {
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    if (_mainWindow?.DataContext is MainWindowViewModel viewModel)
+                    {
+                        _ = viewModel.AutoConnectOnLaunchAsync(interactive: true);
+                    }
+                }));
+            }
+        }
 
         // 恢复结果要看得见：托盘图标建好之后才弹，否则提示会掉在地上。
         _ = ShowStartupRecoveryNoticeAsync(startupRecovery);
+    }
+
+    /// <summary>
+    /// 静默启动路径：隐藏加载主窗口后按设置决定是否后台连接分身。
+    /// </summary>
+    private async Task InitializeSilentStartAsync()
+    {
+        try
+        {
+            await _childSessionService!.InitializeHiddenWindowAsync().ConfigureAwait(true);
+            _mainWindow = _childSessionService.Window;
+            MainWindow = _mainWindow;
+
+            if (_settings?.Current.Startup.ConnectOnLaunch == true
+                && _mainWindow?.DataContext is MainWindowViewModel viewModel)
+            {
+                var connected = await viewModel.AutoConnectOnLaunchAsync(interactive: false)
+                    .ConfigureAwait(true);
+                AppLog.Info(connected
+                    ? "静默启动：后台自动连接成功。"
+                    : "静默启动：未执行或未完成后台自动连接。");
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Error("静默启动初始化失败。", exception);
+        }
+    }
+
+    /// <summary>
+    /// 按当前设置注册/修正或清理 DesktopTwin 自己的开机自启任务。
+    /// 与界面开关共用 <see cref="AppAutoStartService"/> 的串行入口。
+    /// </summary>
+    private static async Task ReconcileAppAutoStartTaskAsync(SettingsService settings)
+    {
+        try
+        {
+            var (success, error) = await AppAutoStartService
+                .ReconcileAsync(settings, Environment.ProcessPath)
+                .ConfigureAwait(false);
+            if (!success)
+            {
+                AppLog.Warn("同步 DesktopTwin 开机自启任务失败：" + error);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn("同步 DesktopTwin 开机自启任务异常。", exception);
+        }
     }
 
     /// <summary>
@@ -374,6 +485,13 @@ public partial class App : Application
 
             window.Activate();
             ForceForeground(window);
+
+            // 再次双击 exe/快捷方式且勾选了“启动后连接分身”时，若尚未连接则立即尝试启动。
+            if (_settings?.Current.Startup.ConnectOnLaunch == true
+                && window.DataContext is MainWindowViewModel viewModel)
+            {
+                _ = viewModel.AutoConnectOnLaunchAsync(interactive: true);
+            }
         }));
     }
 

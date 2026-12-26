@@ -297,6 +297,12 @@ public sealed class SettingsService : IDisposable
             changed = true;
         }
 
+        if (settings.Startup is null)
+        {
+            settings.Startup = new StartupSettings();
+            changed = true;
+        }
+
         if (settings.Launch is null)
         {
             settings.Launch = new LaunchSettings();

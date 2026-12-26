@@ -152,6 +152,12 @@ public sealed class ChildSessionService : IDisposable
     private int _sessionStartsSuspended;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
+
+    /// <summary>
+    /// 当前这次启动来自静默/后台入口；连接失败事件不应自动弹诊断窗口。
+    /// 只在一次连接尝试进行期间有效，成功后立即清除。
+    /// </summary>
+    private bool _suppressConnectionFailureDiagnostics;
     private DrawingSize? _resolutionConfirmationPendingFor;
     private DrawingSize? _inFlightFixedSizeTarget;
     private int _inFlightFixedSizeGeneration;
@@ -780,7 +786,8 @@ public sealed class ChildSessionService : IDisposable
 
     internal async Task<bool> StartAsync(
         CancellationToken cancellationToken,
-        bool background)
+        bool background,
+        bool suppressFailureDiagnostics = false)
     {
         ThrowIfDisposed();
         if (SessionStartsSuspended)
@@ -793,11 +800,15 @@ public sealed class ChildSessionService : IDisposable
         var token = operation.Token;
         if (_dispatcher.CheckAccess())
         {
-            return await _operations.StartAsync(ct => StartCoreAsync(ct, background), token);
+            return await _operations.StartAsync(
+                ct => StartCoreAsync(ct, background, suppressFailureDiagnostics),
+                token);
         }
 
         return await _dispatcher.InvokeAsync(
-                () => _operations.StartAsync(ct => StartCoreAsync(ct, background), token),
+                () => _operations.StartAsync(
+                    ct => StartCoreAsync(ct, background, suppressFailureDiagnostics),
+                    token),
                 DispatcherPriority.Normal, token)
             .Task.Unwrap().ConfigureAwait(false);
     }
@@ -836,7 +847,8 @@ public sealed class ChildSessionService : IDisposable
 
     private async Task<bool> StartCoreAsync(
         CancellationToken cancellationToken,
-        bool background)
+        bool background,
+        bool suppressFailureDiagnostics)
     {
         ThrowIfDisposed();
         if (SessionStartsSuspended)
@@ -1018,6 +1030,7 @@ public sealed class ChildSessionService : IDisposable
         _connectionAttemptCompletionSource = completion;
         _lastConnectionFailure = null;
         _credentialFailureSuspected = false;
+        _suppressConnectionFailureDiagnostics = suppressFailureDiagnostics;
         MarkAttemptStarted();
         try
         {
@@ -1080,6 +1093,7 @@ public sealed class ChildSessionService : IDisposable
         }
         finally
         {
+            _suppressConnectionFailureDiagnostics = false;
             completion.TrySetResult(false);
             if (ReferenceEquals(_connectionAttemptCompletionSource, completion))
             {
@@ -1163,6 +1177,41 @@ public sealed class ChildSessionService : IDisposable
         ThrowIfDisposed();
         _windowHiddenByUser = true;
         _desktopWindow?.Hide();
+        RefreshState(Locale.Get("Svc.Status.Hidden"));
+    }
+
+    /// <summary>
+    /// 在隐藏状态初始化主窗口及其服务（托盘常驻/静默启动用）。
+    ///
+    /// 主窗口需要完成一次 Loaded，MCP 监听、全局热键和消息钩子才会挂上；
+    /// 这里让窗口以不可见、不激活、不占任务栏的方式完成加载，然后立即隐藏。
+    /// 之后由用户从托盘或再次启动唤回，或在隐藏状态下后台连接分身。
+    /// </summary>
+    public Task InitializeHiddenWindowAsync()
+    {
+        ThrowIfDisposed();
+        if (!_dispatcher.CheckAccess())
+        {
+            return _dispatcher.InvokeAsync(InitializeHiddenWindowAsync).Task.Unwrap();
+        }
+
+        _windowHiddenByUser = true;
+        var window = EnsureDesktopWindow();
+        return InitializeHiddenWindowCoreAsync(window);
+    }
+
+    private async Task InitializeHiddenWindowCoreAsync(MainWindow window)
+    {
+        if (!window.IsLoaded)
+        {
+            await window.PrepareHiddenAsync().ConfigureAwait(true);
+        }
+        else if (window.IsVisible)
+        {
+            window.Hide();
+        }
+
+        _windowHiddenByUser = true;
         RefreshState(Locale.Get("Svc.Status.Hidden"));
     }
 
@@ -4108,7 +4157,7 @@ public sealed class ChildSessionService : IDisposable
     /// 时间里状态还没变成 2，只看它会误判成「不在连接中」而把刚启动的凭据框监听停掉。
     /// 设置变更后的自动重连也要算进来——那段时间状态同样是 0，但它确实还会再连一次。
     /// </summary>
-    private bool IsConnectionAttemptInProgress()
+    internal bool IsConnectionAttemptInProgress()
     {
         return (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 2
                || _connectionAttemptCompletionSource is { Task.IsCompleted: false }
@@ -4649,6 +4698,9 @@ public sealed class ChildSessionService : IDisposable
 
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
+        // 登录成功后这次连接已经不再是“启动失败”路径，后续断开/设置重连失败
+        // 仍应恢复正常诊断窗口提示。
+        _suppressConnectionFailureDiagnostics = false;
 
         // 仅当 MCP 真正需要 RDP 截图时才预热 WGC；纯文本模式或关闭允许截图时
         // 不应保留常驻捕获会话，否则窗口会一直显示 Windows.Graphics.Capture 黄框。
@@ -5012,7 +5064,8 @@ public sealed class ChildSessionService : IDisposable
         {
             IsLogonFailure = e.IsLogonFailure,
             RecoverableByRecreatingHost = e.RecoverableByRecreatingHost,
-            IsInteractiveLogon = e.IsInteractiveLogon
+            IsInteractiveLogon = e.IsInteractiveLogon,
+            SuppressDiagnostics = e.SuppressDiagnostics || _suppressConnectionFailureDiagnostics
         };
         _lastConnectionFailure = diagnosed;
         _autoLaunchPending = false;

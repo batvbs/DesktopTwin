@@ -846,7 +846,7 @@ public static class ChildSessionProcessLauncher
     /// 0x8004130F 是 SCHED_E_ACCOUNT_INFORMATION_NOT_SET（账户信息不可用），
     /// 不是任务缺失，绝不能当成删除成功。其他错误继续向上抛。
     /// </summary>
-    private static bool IsTaskNotFound(Exception exception)
+    internal static bool IsTaskNotFound(Exception exception)
     {
         if (exception is FileNotFoundException)
         {
@@ -860,7 +860,7 @@ public static class ChildSessionProcessLauncher
     /// <summary>
     /// 取当前交互用户的账户名。任务创建和删除都必须绑定同一个身份。
     /// </summary>
-    private static string GetCurrentUserAccountName()
+    internal static string GetCurrentUserAccountName()
     {
         using var currentIdentity = WindowsIdentity.GetCurrent();
         var accountName = currentIdentity.Name;
@@ -1564,7 +1564,7 @@ public static class ChildSessionProcessLauncher
         });
     }
 
-    private static void ReleaseComObject(object? value)
+    internal static void ReleaseComObject(object? value)
     {
         if (value is not null && Marshal.IsComObject(value))
         {

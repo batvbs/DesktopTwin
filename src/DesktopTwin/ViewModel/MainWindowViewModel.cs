@@ -61,6 +61,7 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _mcpStoppedForReset;
     private bool _mcpWasListeningBeforeReset;
     private bool _uuSwitchInProgress;
+    private int _launchAutoConnectInProgress;
 
     [ObservableProperty]
     private Brush _connectionStatusBrush = Brushes.Red;
@@ -824,10 +825,112 @@ public partial class MainWindowViewModel : ObservableObject
             () => StartSessionCoreAsync(cancellationToken, showErrors: false, disclose: false),
             cancellationToken);
 
+    /// <summary>
+    /// 启动后自动连接选项的当前值。
+    /// </summary>
+    public bool ConnectOnLaunch => _settings.Current.Startup.ConnectOnLaunch;
+
+    /// <summary>
+    /// 开机自启计划任务的当前设置值。
+    /// </summary>
+    public bool AutoStartWithWindows => _settings.Current.Startup.AutoStartWithWindows;
+
+    /// <summary>
+    /// 是否应在一次启动入口（首次启动、再次双击 exe 或开机自启）尝试自动连接。
+    /// 只连接一次，已有连接/连接进行中/清空数据流程中均不触发。
+    /// </summary>
+    internal static bool ShouldAutoConnectOnLaunch(
+        bool connectOnLaunch,
+        int connectedState,
+        bool connectionAttemptInProgress,
+        bool resetInProgress) =>
+        connectOnLaunch
+        && !resetInProgress
+        && connectedState == 0
+        && !connectionAttemptInProgress;
+
+    /// <summary>
+    /// 启动入口触发的自动连接：<paramref name="interactive"/> 为 false 时按静默后台流程处理。
+    /// 执行前重新确认设置和连接状态，避免并发触发两次启动。
+    /// </summary>
+    internal Task<bool> AutoConnectOnLaunchAsync(bool interactive) =>
+        InvokeOnUiAsync(
+            () => AutoConnectOnLaunchCoreAsync(interactive),
+            CancellationToken.None);
+
+    private async Task<bool> AutoConnectOnLaunchCoreAsync(bool interactive)
+    {
+        if (!ShouldAutoConnectOnLaunch(
+                _settings.Current.Startup.ConnectOnLaunch,
+                _childSessionService.ConnectedState,
+                _childSessionService.IsConnectionAttemptInProgress(),
+                _resetInProgress))
+        {
+            return false;
+        }
+
+        if (Interlocked.Exchange(ref _launchAutoConnectInProgress, 1) != 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            AppLog.Info(interactive
+                ? "启动入口：开始自动连接分身。"
+                : "后台启动入口：开始静默连接分身。");
+            return await StartSessionCoreAsync(
+                CancellationToken.None,
+                showErrors: interactive,
+                disclose: interactive,
+                suppressFailureDiagnostics: !interactive);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _launchAutoConnectInProgress, 0);
+        }
+    }
+
+    /// <summary>
+    /// 切换开机自启：先注册/删除计划任务，成功后才保存设置。
+    /// 与启动时的后台同步共用串行入口，避免旧的后台操作覆盖用户刚做的修改。
+    /// </summary>
+    internal async Task<(bool Success, string Error)> SetAutoStartWithWindowsAsync(bool enabled)
+    {
+        var (success, error) = await AppAutoStartService.SetEnabledAsync(
+                _settings,
+                enabled,
+                Environment.ProcessPath)
+            .ConfigureAwait(true);
+
+        if (success)
+        {
+            OnPropertyChanged(nameof(AutoStartWithWindows));
+        }
+
+        return (success, error);
+    }
+
+    /// <summary>
+    /// 切换“启动后连接分身”。仅保存设置，下一次启动入口读取。
+    /// </summary>
+    internal void SetConnectOnLaunch(bool enabled)
+    {
+        if (_settings.Current.Startup.ConnectOnLaunch == enabled)
+        {
+            return;
+        }
+
+        _settings.Current.Startup.ConnectOnLaunch = enabled;
+        _settings.SaveSoon();
+        OnPropertyChanged(nameof(ConnectOnLaunch));
+    }
+
     private async Task<bool> StartSessionCoreAsync(
         CancellationToken cancellationToken,
         bool showErrors,
-        bool disclose)
+        bool disclose,
+        bool suppressFailureDiagnostics = false)
     {
         // 清空数据流程已经注销分身、即将删除配置；等待启动项恢复期间
         // MCP 或界面命令都不能再开一个新会话。
@@ -888,7 +991,10 @@ public partial class MainWindowViewModel : ObservableObject
             }
 
             operation.Token.ThrowIfCancellationRequested();
-            return await _childSessionService.StartAsync(operation.Token, background: false);
+            return await _childSessionService.StartAsync(
+                operation.Token,
+                background: false,
+                suppressFailureDiagnostics: suppressFailureDiagnostics);
         }
         catch (OperationCanceledException)
         {
@@ -3447,12 +3553,19 @@ public partial class MainWindowViewModel : ObservableObject
                 // 连接失败时自动弹诊断面板：RDP ActiveX 只会回报「发生内部错误」，
                 // 真正的原因几乎都在环境检查里，让用户自己去菜单里找太绕。
                 // 打上「启动失败」横幅并带上「密码可能不正确」的推断——两者都是这次失败的一部分。
-                ShowDiagnostics(
-                    showAll: false,
-                    startupFailure: true,
-                    credentialHint: _childSessionService.CredentialFailureSuspected);
+                // 但静默后台连接失败不能弹窗，否则开机自启会打破“只驻留托盘”的约定。
+                if (ShouldShowFailureDiagnostics(e))
+                {
+                    ShowDiagnostics(
+                        showAll: false,
+                        startupFailure: true,
+                        credentialHint: _childSessionService.CredentialFailureSuspected);
+                }
             }));
     }
+
+    internal static bool ShouldShowFailureDiagnostics(ChildSessionConnectionFailedEventArgs failure) =>
+        !failure.SuppressDiagnostics;
 
     /// <summary>
     /// 面板上「设置自动登录…」被点击：输入并验证密码，通过后启用本程序的自动登录。

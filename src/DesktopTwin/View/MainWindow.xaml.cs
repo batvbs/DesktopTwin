@@ -878,6 +878,13 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    /// <summary>
+    /// 是否把这次关闭请求转成隐藏窗口（而不是注销分身并退出）。
+    /// 仅当 MCP 已开启且不是应用真正退出/系统关机时生效。
+    /// </summary>
+    internal static bool ShouldHideOnClose(bool allowClose, bool shutdownStarted, bool mcpEnabled) =>
+        !allowClose && !shutdownStarted && mcpEnabled;
+
     /// <inheritdoc />
     protected override void OnClosing(CancelEventArgs e)
     {
@@ -887,6 +894,28 @@ public partial class MainWindow : FluentWindow
             // 放在最前面的话，用户点「取消」后窗口还在全屏，工具栏却已经收起来了。
             HideFullscreenBar();
             base.OnClosing(e);
+            return;
+        }
+
+        if (ShouldHideOnClose(
+                AllowClose,
+                Dispatcher.HasShutdownStarted,
+                DataContext is MainWindowViewModel { McpEnabled: true }))
+        {
+            // MCP 已开启时关闭标题栏 X/Alt+F4 等同「隐藏」：保留 RDP 与 MCP 服务，
+            // 真正退出只能走托盘菜单。系统关机/应用自身退出已在上面的分支放行。
+            e.Cancel = true;
+            base.OnClosing(e);
+            try
+            {
+                _childSessionService.HideWindow();
+            }
+            catch (Exception exception) when (exception is ObjectDisposedException
+                                                  or InvalidOperationException)
+            {
+                AppLog.Warn("MCP 运行时关闭窗口转为隐藏失败。", exception);
+            }
+
             return;
         }
 
@@ -1072,6 +1101,59 @@ public partial class MainWindow : FluentWindow
 
         var showAll = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
         viewModel.ShowDiagnostics(showAll);
+    }
+
+    /// <summary>
+    /// 在不可见状态下完成一次窗口加载，让 MCP、热键和消息钩子完成初始化。
+    /// 用于开机自启的托盘静默启动；完成后窗口保持隐藏，不占任务栏。
+    /// </summary>
+    internal async Task PrepareHiddenAsync()
+    {
+        if (IsLoaded)
+        {
+            return;
+        }
+
+        var loadedCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnHiddenLoaded(object? sender, RoutedEventArgs e)
+        {
+            Loaded -= OnHiddenLoaded;
+            // OnWindowLoaded（构造函数中先订阅）已在同一个 Loaded 事件里执行完。
+            // 再等一次 Loaded 优先级，让布局和宿主控件完成首次加载后立即隐藏。
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                try
+                {
+                    Hide();
+                }
+                finally
+                {
+                    ShowInTaskbar = true;
+                    ShowActivated = true;
+                    Opacity = 1;
+                    loadedCompletion.TrySetResult();
+                }
+            }));
+        }
+
+        Loaded += OnHiddenLoaded;
+        try
+        {
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            Opacity = 0;
+            Show();
+        }
+        catch
+        {
+            Loaded -= OnHiddenLoaded;
+            ShowInTaskbar = true;
+            ShowActivated = true;
+            Opacity = 1;
+            throw;
+        }
+
+        await loadedCompletion.Task;
     }
 
     private void OnWindowLoaded(object sender, RoutedEventArgs e)

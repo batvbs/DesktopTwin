@@ -44,6 +44,11 @@ public sealed class AppSettings
     public McpSettings Mcp { get; set; } = new();
 
     /// <summary>
+    /// DesktopTwin 自身的开机自启与启动后连接选项。
+    /// </summary>
+    public StartupSettings Startup { get; set; } = new();
+
+    /// <summary>
     /// 用户是否已确认过「本程序会修改系统级 Child Sessions 开关」的首次运行提示。
     /// 未确认前不会真正启动分身，避免用户在不了解后果的情况下改动系统设置。
     /// </summary>
@@ -58,6 +63,28 @@ public sealed class AppSettings
     /// 从此再也看不见。
     /// </summary>
     public bool PersistenceDeepScanPending { get; set; }
+}
+
+/// <summary>
+/// DesktopTwin 自身的启动选项。
+/// </summary>
+public sealed class StartupSettings
+{
+    /// <summary>
+    /// 登录 Windows 后由固定计划任务静默启动 DesktopTwin（只有托盘图标）。
+    /// </summary>
+    public bool AutoStartWithWindows { get; set; }
+
+    /// <summary>
+    /// 打开 DesktopTwin 后自动执行“启动并连接”，无需用户再点一次启动。
+    /// </summary>
+    public bool ConnectOnLaunch { get; set; }
+
+    /// <summary>
+    /// 是否允许自动启动任务在非控制台交互式会话（例如 RDP 主会话）中生效。
+    /// 默认只允许控制台会话；子会话（分身）始终跳过。仅供手动编辑 settings.json 配置。
+    /// </summary>
+    public bool AllowAutoStartInAnySession { get; set; }
 }
 
 /// <summary>
