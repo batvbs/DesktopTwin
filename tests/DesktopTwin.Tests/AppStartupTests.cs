@@ -1,3 +1,4 @@
+using DesktopTwin.Models;
 using DesktopTwin.Services;
 using DesktopTwin.View;
 using DesktopTwin.ViewModel;
@@ -85,6 +86,18 @@ public sealed class AppStartupTests
         Assert.Equal(
             expected,
             MainWindow.ShouldHideOnClose(allowClose, shutdownStarted, mcpEnabled));
+    }
+
+    [Fact]
+    public void 静默连接失败不弹诊断窗口而手动连接失败仍弹出()
+    {
+        Assert.False(MainWindowViewModel.ShouldShowFailureDiagnostics(
+            new ChildSessionConnectionFailedEventArgs("silent failure", 1)
+            {
+                SuppressDiagnostics = true
+            }));
+        Assert.True(MainWindowViewModel.ShouldShowFailureDiagnostics(
+            new ChildSessionConnectionFailedEventArgs("interactive failure", 1)));
     }
 
     [Fact]

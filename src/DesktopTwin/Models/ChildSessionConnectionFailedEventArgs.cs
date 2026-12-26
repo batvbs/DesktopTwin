@@ -27,4 +27,9 @@ public sealed class ChildSessionConnectionFailedEventArgs(
     /// ActiveX 弹出了交互式登录界面在等用户输入；连接本身是通的，不应立即按失败处理。
     /// </summary>
     public bool IsInteractiveLogon { get; init; }
+
+    /// <summary>
+    /// 本次失败来自后台/静默连接，不应自动弹出诊断窗口打扰用户。
+    /// </summary>
+    public bool SuppressDiagnostics { get; init; }
 }

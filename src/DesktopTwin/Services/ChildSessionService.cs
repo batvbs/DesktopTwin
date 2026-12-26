@@ -152,6 +152,12 @@ public sealed class ChildSessionService : IDisposable
     private int _sessionStartsSuspended;
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
+
+    /// <summary>
+    /// 当前这次启动来自静默/后台入口；连接失败事件不应自动弹诊断窗口。
+    /// 只在一次连接尝试进行期间有效，成功后立即清除。
+    /// </summary>
+    private bool _suppressConnectionFailureDiagnostics;
     private DrawingSize? _resolutionConfirmationPendingFor;
     private DrawingSize? _inFlightFixedSizeTarget;
     private int _inFlightFixedSizeGeneration;
@@ -780,7 +786,8 @@ public sealed class ChildSessionService : IDisposable
 
     internal async Task<bool> StartAsync(
         CancellationToken cancellationToken,
-        bool background)
+        bool background,
+        bool suppressFailureDiagnostics = false)
     {
         ThrowIfDisposed();
         if (SessionStartsSuspended)
@@ -793,11 +800,15 @@ public sealed class ChildSessionService : IDisposable
         var token = operation.Token;
         if (_dispatcher.CheckAccess())
         {
-            return await _operations.StartAsync(ct => StartCoreAsync(ct, background), token);
+            return await _operations.StartAsync(
+                ct => StartCoreAsync(ct, background, suppressFailureDiagnostics),
+                token);
         }
 
         return await _dispatcher.InvokeAsync(
-                () => _operations.StartAsync(ct => StartCoreAsync(ct, background), token),
+                () => _operations.StartAsync(
+                    ct => StartCoreAsync(ct, background, suppressFailureDiagnostics),
+                    token),
                 DispatcherPriority.Normal, token)
             .Task.Unwrap().ConfigureAwait(false);
     }
@@ -836,7 +847,8 @@ public sealed class ChildSessionService : IDisposable
 
     private async Task<bool> StartCoreAsync(
         CancellationToken cancellationToken,
-        bool background)
+        bool background,
+        bool suppressFailureDiagnostics)
     {
         ThrowIfDisposed();
         if (SessionStartsSuspended)
@@ -1018,6 +1030,7 @@ public sealed class ChildSessionService : IDisposable
         _connectionAttemptCompletionSource = completion;
         _lastConnectionFailure = null;
         _credentialFailureSuspected = false;
+        _suppressConnectionFailureDiagnostics = suppressFailureDiagnostics;
         MarkAttemptStarted();
         try
         {
@@ -1080,6 +1093,7 @@ public sealed class ChildSessionService : IDisposable
         }
         finally
         {
+            _suppressConnectionFailureDiagnostics = false;
             completion.TrySetResult(false);
             if (ReferenceEquals(_connectionAttemptCompletionSource, completion))
             {
@@ -4684,6 +4698,9 @@ public sealed class ChildSessionService : IDisposable
 
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
+        // 登录成功后这次连接已经不再是“启动失败”路径，后续断开/设置重连失败
+        // 仍应恢复正常诊断窗口提示。
+        _suppressConnectionFailureDiagnostics = false;
 
         // 仅当 MCP 真正需要 RDP 截图时才预热 WGC；纯文本模式或关闭允许截图时
         // 不应保留常驻捕获会话，否则窗口会一直显示 Windows.Graphics.Capture 黄框。
@@ -5047,7 +5064,8 @@ public sealed class ChildSessionService : IDisposable
         {
             IsLogonFailure = e.IsLogonFailure,
             RecoverableByRecreatingHost = e.RecoverableByRecreatingHost,
-            IsInteractiveLogon = e.IsInteractiveLogon
+            IsInteractiveLogon = e.IsInteractiveLogon,
+            SuppressDiagnostics = e.SuppressDiagnostics || _suppressConnectionFailureDiagnostics
         };
         _lastConnectionFailure = diagnosed;
         _autoLaunchPending = false;

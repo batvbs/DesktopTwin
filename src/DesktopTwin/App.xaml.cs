@@ -88,6 +88,15 @@ public partial class App : Application
         if (autoStartRequested)
         {
             _settings = new SettingsService();
+            if (!_settings.Current.Startup.AutoStartWithWindows)
+            {
+                // 设置已关闭但系统中还残留固定任务（例如上次删除失败或旧状态重建）：
+                // 登录入口不执行任何自启动动作，直接静默退出。
+                AppLog.Info("收到开机自启参数，但设置中的开机自启已关闭，已跳过。");
+                Shutdown();
+                return;
+            }
+
             if (!AppStartupCommandLine.ShouldRunAutoStartNow(
                     _settings.Current.Startup.AllowAutoStartInAnySession))
             {
@@ -207,7 +216,7 @@ public partial class App : Application
         if (!autoStartRequested)
         {
             var settingsForAutoStart = _settings;
-            _ = Task.Run(() => ReconcileAppAutoStartTask(settingsForAutoStart));
+            _ = ReconcileAppAutoStartTaskAsync(settingsForAutoStart);
         }
 
         if (autoStartRequested)
@@ -274,31 +283,18 @@ public partial class App : Application
 
     /// <summary>
     /// 按当前设置注册/修正或清理 DesktopTwin 自己的开机自启任务。
+    /// 与界面开关共用 <see cref="AppAutoStartService"/> 的串行入口。
     /// </summary>
-    private static void ReconcileAppAutoStartTask(SettingsService settings)
+    private static async Task ReconcileAppAutoStartTaskAsync(SettingsService settings)
     {
         try
         {
-            if (!settings.Current.Startup.AutoStartWithWindows)
+            var (success, error) = await AppAutoStartService
+                .ReconcileAsync(settings, Environment.ProcessPath)
+                .ConfigureAwait(false);
+            if (!success)
             {
-                if (!AppAutoStartService.TryDelete(out var deleteError))
-                {
-                    AppLog.Warn("清理 DesktopTwin 开机自启任务失败：" + deleteError);
-                }
-
-                return;
-            }
-
-            var executablePath = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(executablePath))
-            {
-                AppLog.Warn("刷新 DesktopTwin 开机自启任务失败：无法确定程序路径。");
-                return;
-            }
-
-            if (!AppAutoStartService.TryEnsureRegistered(executablePath, out var registerError))
-            {
-                AppLog.Warn("刷新 DesktopTwin 开机自启任务失败：" + registerError);
+                AppLog.Warn("同步 DesktopTwin 开机自启任务失败：" + error);
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException

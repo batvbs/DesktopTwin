@@ -124,6 +124,21 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.True(service.Current.Mcp.DisableClipboardSync);
     }
 
+    [Fact]
+    public void 显式空Startup设置会恢复默认()
+    {
+        File.WriteAllText(
+            Path.Combine(_directory, "settings.json"),
+            "{\"SettingsVersion\":" + AppSettings.CurrentVersion + ",\"Startup\":null}");
+
+        using var service = new SettingsService(_directory);
+
+        Assert.NotNull(service.Current.Startup);
+        Assert.False(service.Current.Startup.AutoStartWithWindows);
+        Assert.False(service.Current.Startup.ConnectOnLaunch);
+        Assert.False(service.Current.Startup.AllowAutoStartInAnySession);
+    }
+
     [Theory]
     [InlineData(false, true, false)]
     [InlineData(false, false, false)]

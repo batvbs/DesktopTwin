@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using DesktopTwin.Interop;
 
 namespace DesktopTwin.Services;
@@ -91,6 +93,12 @@ internal static class AppAutoStartService
     internal const int TaskCreateOrUpdate = 6;
     internal const int TaskTriggerLogon = 9;
 
+    /// <summary>
+    /// 串行化计划任务同步与界面开关修改：所有任务读写及对应设置提交都在同一入口内完成，
+    /// 避免启动时的后台同步用旧状态覆盖用户刚完成的开关操作。
+    /// </summary>
+    private static readonly SemaphoreSlim StateGate = new(1, 1);
+
     /// <summary>任务在计划任务树中的相对路径（根目录任务带前导反斜杠）。</summary>
     internal static string ScheduledTaskRelativePath => @"\" + TaskName;
 
@@ -112,6 +120,89 @@ internal static class AppAutoStartService
         && string.Equals(description, TaskDescription, StringComparison.Ordinal);
 
     internal static string BuildTaskArguments() => TaskArguments;
+
+    /// <summary>
+    /// 按当前已保存设置同步计划任务（普通启动时的后台校准）。
+    /// 在串行入口内重新读取设置，确保不会覆盖用户随后所做的界面修改。
+    /// </summary>
+    public static Task<(bool Success, string Error)> ReconcileAsync(
+        SettingsService settings,
+        string? executablePath)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return RunSerializedAsync(() =>
+        {
+            if (!settings.Current.Startup.AutoStartWithWindows)
+            {
+                var deleted = TryDelete(out var deleteError);
+                return (deleted, deleted ? string.Empty : deleteError);
+            }
+
+            return EnsureWithPath(executablePath);
+        });
+    }
+
+    /// <summary>
+    /// 界面开关入口：在同一个串行入口内修改任务并提交设置，成功后才更新设置值。
+    /// </summary>
+    public static async Task<(bool Success, string Error)> SetEnabledAsync(
+        SettingsService settings,
+        bool enabled,
+        string? executablePath)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var result = await RunSerializedAsync(() =>
+        {
+            bool success;
+            string error;
+            if (enabled)
+            {
+                (success, error) = EnsureWithPath(executablePath);
+            }
+            else
+            {
+                success = TryDelete(out error);
+                if (success)
+                {
+                    error = string.Empty;
+                }
+            }
+
+            if (success)
+            {
+                settings.Current.Startup.AutoStartWithWindows = enabled;
+                settings.SaveSoon();
+            }
+
+            return (success, error);
+        }).ConfigureAwait(false);
+        return result;
+    }
+
+    private static (bool Success, string Error) EnsureWithPath(string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath))
+        {
+            return (false, "无法确定当前 DesktopTwin 可执行文件路径。");
+        }
+
+        var registered = TryEnsureRegistered(executablePath, out var registerError);
+        return (registered, registered ? string.Empty : registerError);
+    }
+
+    private static async Task<(bool Success, string Error)> RunSerializedAsync(
+        Func<(bool Success, string Error)> action)
+    {
+        await StateGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(action).ConfigureAwait(false);
+        }
+        finally
+        {
+            StateGate.Release();
+        }
+    }
 
     /// <summary>
     /// 创建或刷新当前用户的开机自启计划任务。同名但来源不同的任务会被拒绝覆盖。
