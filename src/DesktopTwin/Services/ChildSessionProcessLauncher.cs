@@ -14,11 +14,6 @@ using Microsoft.Win32;
 namespace DesktopTwin.Services;
 
 /// <summary>
-/// 输入接收端的启动结果：是否因管理员权限启动失败而回退到普通权限，以及回退原因。
-/// </summary>
-internal readonly record struct InputReceiverLaunchResult(bool UsedLimitedFallback, string? FallbackReason);
-
-/// <summary>
 /// 把目标程序启动到指定的分身会话中。
 ///
 /// 为什么不能直接 <see cref="System.Diagnostics.Process.Start(string)"/>：
@@ -438,10 +433,11 @@ public static class ChildSessionProcessLauncher
     /// 排队启动当前分身会话中的输入接收端。
     /// 启动时校验请求发出时的登录身份，防止会话被注销后同一会话号换了用户。
     /// </summary>
-    internal static Task<InputReceiverLaunchResult> LaunchInputReceiverAsync(
+    internal static Task LaunchInputReceiverAsync(
         uint sessionId,
         string path,
         string arguments,
+        bool runAsAdministrator,
         CancellationToken token,
         DateTime? expectedLogonTimeUtc = null)
     {
@@ -457,81 +453,23 @@ public static class ChildSessionProcessLauncher
             try
             {
                 token.ThrowIfCancellationRequested();
-                return LaunchInputReceiverWithFallback(
-                    runAsAdministrator => LaunchWithTemporaryTask(
-                        sessionId,
-                        fullPath,
-                        arguments,
-                        Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory,
-                        // 接收端通过 SendInput 注入相对鼠标位移；目标程序可能以管理员权限运行，
-                        // 普通权限接收端会被 UIPI 拦截，表现为光标已锁定但视角转不动。
-                        runAsAdministrator,
-                        expectedLogonTimeUtc: expectedLogon,
-                        requireReceiptException: true,
-                        cancellationToken: token),
-                    (message, error) => AppLog.Warn(message, error),
-                    token);
+                LaunchWithTemporaryTask(
+                    sessionId,
+                    fullPath,
+                    arguments,
+                    Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory,
+                    // 接收端通过 SendInput 注入相对鼠标位移；目标程序可能以管理员权限运行，
+                    // 普通权限接收端会被 UIPI 拦截，表现为光标已锁定但视角转不动。
+                    runAsAdministrator,
+                    expectedLogonTimeUtc: expectedLogon,
+                    requireReceiptException: true,
+                    cancellationToken: token);
             }
             finally
             {
                 PidLaunchGate.Release();
             }
         }, token);
-    }
-
-    /// <summary>
-    /// 以管理员权限启动输入接收端；失败时记录日志并回退为普通权限。
-    /// 会话身份变化与取消不视为权限问题，直接向上抛出。
-    /// </summary>
-    internal static InputReceiverLaunchResult LaunchInputReceiverWithFallback(
-        Action<bool> launch,
-        Action<string, Exception> warn,
-        CancellationToken token)
-    {
-        ArgumentNullException.ThrowIfNull(launch);
-        ArgumentNullException.ThrowIfNull(warn);
-
-        token.ThrowIfCancellationRequested();
-        try
-        {
-            launch(true);
-            return new InputReceiverLaunchResult(false, null);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (SessionLaunchReceiptMismatchException)
-        {
-            throw;
-        }
-        catch (Exception error) when (error is not OutOfMemoryException)
-        {
-            warn("以管理员权限启动输入接收端失败，回退为普通权限。", error);
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                launch(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (SessionLaunchReceiptMismatchException)
-            {
-                throw;
-            }
-            catch (Exception fallbackError) when (fallbackError is not OutOfMemoryException)
-            {
-                throw new InvalidOperationException(
-                    "输入接收端以管理员权限启动失败，回退普通权限也失败。"
-                    + $"管理员失败：{error.GetBaseException().Message}；"
-                    + $"回退失败：{fallbackError.GetBaseException().Message}",
-                    fallbackError);
-            }
-
-            return new InputReceiverLaunchResult(true, error.GetBaseException().Message);
-        }
     }
 
     /// <summary>

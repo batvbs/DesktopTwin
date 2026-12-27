@@ -463,7 +463,11 @@ internal sealed class RelativeInputController : IDisposable
 
     private void Fail(Exception error)
     {
-        Failure = error.GetBaseException().Message;
+        // 双重启动失败的消息已合并管理员与普通权限两边原因，
+        // 不能再退回到只保留最后一次失败的 GetBaseException().Message。
+        Failure = error is InputReceiverLaunchFallbackException
+            ? error.Message
+            : error.GetBaseException().Message;
         _failed = true;
         StopSession();
         AppLog.Warn("会话内游戏鼠标不可用。", error);

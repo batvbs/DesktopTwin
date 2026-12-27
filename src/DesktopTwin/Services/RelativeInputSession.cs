@@ -99,8 +99,40 @@ internal sealed class RelativeInputSession : IDisposable
     {
         // 登录身份只在请求时固定一次；重试也不能重新采样，否则同一会话号
         // 被注销并重新登录后，第二次尝试会启动到新的登录里。
-        var expectedLogonTimeUtc = ChildSessionNativeMethods.TryGetSessionLogonTime(sessionId)
-            ?? throw new InvalidOperationException("无法确认目标分身会话的登录身份。");
+        var expectedLogonTimeUtc = TryGetExpectedLogonTime(sessionId);
+        if (launch is not null)
+        {
+            return await ConnectInjectedAsync(sessionId, expectedLogonTimeUtc, launch, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return await ConnectWithPrivilegeFallbackAsync(
+            (runAsAdministrator, token) => ConnectWithReceiptRetryAsync(
+                sessionId, expectedLogonTimeUtc, runAsAdministrator, launch: null, token),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<RelativeInputSession> ConnectAsync(uint sessionId, CancellationToken cancellationToken,
+        Func<string, string, bool, CancellationToken, Task> launch)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        var expectedLogonTimeUtc = TryGetExpectedLogonTime(sessionId);
+        return await ConnectWithPrivilegeFallbackAsync(
+            (runAsAdministrator, token) => ConnectWithReceiptRetryAsync(
+                sessionId, expectedLogonTimeUtc, runAsAdministrator, launch, token),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static DateTime TryGetExpectedLogonTime(uint sessionId) =>
+        ChildSessionNativeMethods.TryGetSessionLogonTime(sessionId)
+        ?? throw new InvalidOperationException("无法确认目标分身会话的登录身份。");
+
+    private static async Task<RelativeInputSession> ConnectInjectedAsync(
+        uint sessionId,
+        DateTime expectedLogonTimeUtc,
+        Func<string, string, CancellationToken, Task> launch,
+        CancellationToken cancellationToken)
+    {
         for (var attempt = 0; ; attempt++)
         {
             var session = new RelativeInputSession();
@@ -120,11 +152,100 @@ internal sealed class RelativeInputSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// 先以管理员权限启动并完成握手，失败后结束旧尝试、换新管道再以普通权限重试。
+    /// 只有调用方已取消或会话身份变化不触发回退；启动预算超时视为本次权限尝试失败。
+    /// </summary>
+    internal static async Task<RelativeInputSession> ConnectWithPrivilegeFallbackAsync(
+        Func<bool, CancellationToken, Task<RelativeInputSession>> connectAttempt,
+        CancellationToken cancellationToken,
+        Action<string, Exception>? warn = null)
+    {
+        ArgumentNullException.ThrowIfNull(connectAttempt);
+        warn ??= (message, error) => AppLog.Warn(message, error);
+
+        Exception adminFailure;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await connectAttempt(true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (SessionLaunchReceiptMismatchException)
+        {
+            throw;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // 本次管理员启动或握手的预算超时（调用方未取消）同样视为尝试失败并回退。
+            adminFailure = error;
+        }
+
+        warn("以管理员权限启动输入接收端失败，回退为普通权限。", adminFailure);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var session = await connectAttempt(false, cancellationToken).ConfigureAwait(false);
+            session.LimitedFallbackReason = DescribeFailure(adminFailure);
+            return session;
+        }
+        catch (SessionLaunchReceiptMismatchException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception fallbackError) when (fallbackError is not OutOfMemoryException)
+        {
+            throw new InputReceiverLaunchFallbackException(
+                "输入接收端以管理员权限启动失败，回退普通权限也失败。"
+                + $"管理员失败：{DescribeFailure(adminFailure)}；"
+                + $"回退失败：{DescribeFailure(fallbackError)}",
+                fallbackError);
+        }
+    }
+
+    private static string DescribeFailure(Exception error) =>
+        error.GetBaseException() is OperationCanceledException
+            ? "启动或握手超时"
+            : error.GetBaseException().Message;
+
+    private static async Task<RelativeInputSession> ConnectWithReceiptRetryAsync(
+        uint sessionId,
+        DateTime expectedLogonTimeUtc,
+        bool runAsAdministrator,
+        Func<string, string, bool, CancellationToken, Task>? launch,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var session = new RelativeInputSession();
+            try
+            {
+                await session.StartWithPrivilegeAsync(
+                    sessionId, expectedLogonTimeUtc, runAsAdministrator, launch, cancellationToken)
+                    .ConfigureAwait(false);
+                return session;
+            }
+            catch (SessionLaunchReceiptMismatchException error) when (attempt == 0 && !cancellationToken.IsCancellationRequested)
+            {
+                session.Dispose();
+                AppLog.Warn("内部输入接收端创建校验失败，关闭旧通道后仅重试一次。", error);
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            }
+            catch { session.Dispose(); throw; }
+        }
+    }
+
     internal Task StartAsync(uint sessionId, CancellationToken cancellationToken,
         Func<string, string, CancellationToken, Task>? launch = null)
     {
-        var expectedLogonTimeUtc = ChildSessionNativeMethods.TryGetSessionLogonTime(sessionId)
-            ?? throw new InvalidOperationException("无法确认目标分身会话的登录身份。");
+        var expectedLogonTimeUtc = TryGetExpectedLogonTime(sessionId);
         return StartAsync(sessionId, expectedLogonTimeUtc, cancellationToken, launch);
     }
 
@@ -132,36 +253,52 @@ internal sealed class RelativeInputSession : IDisposable
         CancellationToken cancellationToken,
         Func<string, string, CancellationToken, Task>? launch = null)
     {
+        Func<string, string, bool, CancellationToken, Task>? wrapped = launch is null
+            ? null
+            : (path, arguments, _, token) => launch(path, arguments, token);
+        await StartWithPrivilegeAsync(
+            sessionId, expectedLogonTimeUtc, runAsAdministrator: false, wrapped, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task StartWithPrivilegeAsync(uint sessionId, DateTime expectedLogonTimeUtc,
+        bool runAsAdministrator,
+        Func<string, string, bool, CancellationToken, Task>? launch,
+        CancellationToken cancellationToken)
+    {
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("Input receiver already started.");
         try
         {
-            await StartCoreAsync(sessionId, expectedLogonTimeUtc, launch, cancellationToken)
+            await StartCoreAsync(sessionId, expectedLogonTimeUtc, launch, runAsAdministrator, cancellationToken)
                 .ConfigureAwait(false);
         }
         finally { _startup.TrySetResult(); }
     }
 
     private async Task StartCoreAsync(uint sessionId, DateTime expectedLogonTimeUtc,
-        Func<string, string, CancellationToken, Task>? launch,
+        Func<string, string, bool, CancellationToken, Task>? launch,
+        bool runAsAdministrator,
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         // 先链接会话停止令牌，Dispose 时即使调用方传了 None 也能取消解压等待。
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         // Task.Run 的 token 只阻止启动，不能中断已在解压的任务；这里改用
-        // WaitAsync 让等待本身可取消。Ensure 的临时文件名唯一且移动失败时
-        // 会校验现有文件，后台继续完成不会产生并发写坏。
-        var path = await Task.Run(() => EmbeddedProgram.Ensure("DesktopTwin.InputReceiver.exe"))
+        // WaitAsync 让等待本身可取消。生产路径释放到受保护的 ProgramData 目录，
+        // 提权执行时普通权限进程无法在计划任务打开文件前替换它。
+        var path = await Task.Run(() => launch is null
+                ? EmbeddedProgram.EnsureProtected("DesktopTwin.InputReceiver.exe")
+                : EmbeddedProgram.Ensure("DesktopTwin.InputReceiver.exe"))
             .WaitAsync(budget.Token).ConfigureAwait(false);
         // 20 秒预算从解压完成后开始，只约束启动和握手。
         budget.CancelAfter(TimeSpan.FromSeconds(20));
         var arguments = $"--relative-input {PipeName} {Environment.ProcessId} {sessionId}";
         // 解压期间用户可能已关闭相对输入；不要在预算已取消时再启动接收端。
         budget.Token.ThrowIfCancellationRequested();
-        var launchTask = launch is null
+        Task launchTask = launch is null
             ? ChildSessionProcessLauncher.LaunchInputReceiverAsync(
-                sessionId, path, arguments, budget.Token, expectedLogonTimeUtc)
-            : RunInjectedLaunchAsync(launch, path, arguments, budget.Token);
+                sessionId, path, arguments, runAsAdministrator, budget.Token, expectedLogonTimeUtc)
+            : launch(path, arguments, runAsAdministrator, budget.Token);
         var handshake = AcceptPeerAsync(path, sessionId, budget.Token);
         try
         {
@@ -169,11 +306,7 @@ internal sealed class RelativeInputSession : IDisposable
             if (launchTask.IsCompleted) await launchTask.ConfigureAwait(false);
             await handshake.WaitAsync(budget.Token).ConfigureAwait(false);
             _loop = RunAsync(sessionId);
-            var launchResult = await launchTask.WaitAsync(budget.Token).ConfigureAwait(false);
-            if (launchResult.UsedLimitedFallback)
-            {
-                LimitedFallbackReason = launchResult.FallbackReason;
-            }
+            await launchTask.WaitAsync(budget.Token).ConfigureAwait(false);
             budget.Token.ThrowIfCancellationRequested();
             if (Interlocked.CompareExchange(ref _ready, ReadyState, Starting) != Starting)
                 throw new IOException(Failure ?? "Input receiver disconnected during startup.");
@@ -186,16 +319,6 @@ internal sealed class RelativeInputSession : IDisposable
             _ = ObserveFailureAsync(launchTask, "输入接收端启动未完成。");
             throw;
         }
-    }
-
-    private static async Task<InputReceiverLaunchResult> RunInjectedLaunchAsync(
-        Func<string, string, CancellationToken, Task> launch,
-        string path,
-        string arguments,
-        CancellationToken token)
-    {
-        await launch(path, arguments, token).ConfigureAwait(false);
-        return new InputReceiverLaunchResult(false, null);
     }
 
     private static async Task ObserveFailureAsync(Task task, string message)

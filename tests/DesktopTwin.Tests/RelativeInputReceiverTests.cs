@@ -159,6 +159,83 @@ public sealed class RelativeInputReceiverTests
     }
 
     [Fact]
+    public async Task PrivilegeFallbackStartsLimitedReceiverAfterAdminLaunchFailure()
+    {
+        var receivers = new List<Process>();
+        RelativeInputSession? session = null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            session = await RelativeInputSession.ConnectAsync(
+                    (uint)Process.GetCurrentProcess().SessionId,
+                    timeout.Token,
+                    (path, arguments, runAsAdministrator, token) => runAsAdministrator
+                        ? Task.FromException(new IOException("admin launch rejected"))
+                        : LaunchForBootstrapAsync(path, arguments, receivers, _ => null, token))
+                .WaitAsync(TimeSpan.FromSeconds(20));
+
+            Assert.True(session.Ready);
+            Assert.Equal("admin launch rejected", session.LimitedFallbackReason);
+            Assert.Single(receivers);
+        }
+        finally
+        {
+            session?.Dispose();
+            await StopReceiversAsync(receivers);
+        }
+    }
+
+    [Fact]
+    public async Task PrivilegeFallbackRetriesOnFreshPipeAfterAcceptedAdminHandshakeFails()
+    {
+        var receivers = new List<Process>();
+        RelativeInputSession? session = null;
+        string? adminPipe = null;
+        string? limitedPipe = null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            session = await RelativeInputSession.ConnectAsync(
+                    (uint)Process.GetCurrentProcess().SessionId,
+                    timeout.Token,
+                    async (path, arguments, runAsAdministrator, token) =>
+                    {
+                        var pipeName = arguments.Split(' ')[1];
+                        if (runAsAdministrator)
+                        {
+                            adminPipe = pipeName;
+                            // 管理员任务已受理并连上旧管道，但握手身份不匹配。
+                            using var client = new NamedPipeClientStream(
+                                ".",
+                                pipeName,
+                                PipeDirection.InOut,
+                                PipeOptions.Asynchronous);
+                            await client.ConnectAsync(token);
+                            await client.WriteAsync(new byte[12], token);
+                            await Task.Delay(500, token);
+                            return;
+                        }
+
+                        limitedPipe = pipeName;
+                        await LaunchForBootstrapAsync(path, arguments, receivers, _ => null, token);
+                    })
+                .WaitAsync(TimeSpan.FromSeconds(20));
+
+            Assert.True(session.Ready);
+            Assert.NotNull(adminPipe);
+            Assert.NotNull(limitedPipe);
+            Assert.NotEqual(adminPipe, limitedPipe);
+            Assert.Contains("Input receiver", session.LimitedFallbackReason ?? string.Empty);
+            Assert.Single(receivers);
+        }
+        finally
+        {
+            session?.Dispose();
+            await StopReceiversAsync(receivers);
+        }
+    }
+
+    [Fact]
     public async Task BootstrapClosesFailedReceiverAndRetriesItsCreationReceiptOnlyOnce()
     {
         var receivers = new List<Process>();
