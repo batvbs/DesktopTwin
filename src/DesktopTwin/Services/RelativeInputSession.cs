@@ -47,6 +47,7 @@ internal sealed class RelativeInputSession : IDisposable
     internal bool Ready => Volatile.Read(ref _ready) == ReadyState;
     internal Task Completion => _loop;
     internal string? Failure { get; private set; }
+    internal string? LimitedFallbackReason { get; private set; }
     internal string PipeName { get; } = "DesktopTwin.Input." + Guid.NewGuid().ToString("N");
 
     internal RelativeInputSession() : this(null) { }
@@ -160,7 +161,7 @@ internal sealed class RelativeInputSession : IDisposable
         var launchTask = launch is null
             ? ChildSessionProcessLauncher.LaunchInputReceiverAsync(
                 sessionId, path, arguments, budget.Token, expectedLogonTimeUtc)
-            : launch(path, arguments, budget.Token);
+            : RunInjectedLaunchAsync(launch, path, arguments, budget.Token);
         var handshake = AcceptPeerAsync(path, sessionId, budget.Token);
         try
         {
@@ -168,7 +169,11 @@ internal sealed class RelativeInputSession : IDisposable
             if (launchTask.IsCompleted) await launchTask.ConfigureAwait(false);
             await handshake.WaitAsync(budget.Token).ConfigureAwait(false);
             _loop = RunAsync(sessionId);
-            await launchTask.WaitAsync(budget.Token).ConfigureAwait(false);
+            var launchResult = await launchTask.WaitAsync(budget.Token).ConfigureAwait(false);
+            if (launchResult.UsedLimitedFallback)
+            {
+                LimitedFallbackReason = launchResult.FallbackReason;
+            }
             budget.Token.ThrowIfCancellationRequested();
             if (Interlocked.CompareExchange(ref _ready, ReadyState, Starting) != Starting)
                 throw new IOException(Failure ?? "Input receiver disconnected during startup.");
@@ -181,6 +186,16 @@ internal sealed class RelativeInputSession : IDisposable
             _ = ObserveFailureAsync(launchTask, "输入接收端启动未完成。");
             throw;
         }
+    }
+
+    private static async Task<InputReceiverLaunchResult> RunInjectedLaunchAsync(
+        Func<string, string, CancellationToken, Task> launch,
+        string path,
+        string arguments,
+        CancellationToken token)
+    {
+        await launch(path, arguments, token).ConfigureAwait(false);
+        return new InputReceiverLaunchResult(false, null);
     }
 
     private static async Task ObserveFailureAsync(Task task, string message)

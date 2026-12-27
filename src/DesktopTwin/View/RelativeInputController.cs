@@ -28,6 +28,7 @@ internal sealed class RelativeInputController : IDisposable
     private readonly CaptureReleaseGesture _gesture = new();
     private readonly GameMouseCaptureState _gameMouseState = new();
     private bool _failed;
+    private bool _limitedFallbackNotified;
     private bool _disposed;
     private bool _foregroundActive;
     private long _foregroundExchangeWatermark;
@@ -165,6 +166,7 @@ internal sealed class RelativeInputController : IDisposable
             if (!enabled || watchMode)
             {
                 _failed = false;
+                _limitedFallbackNotified = false;
                 Failure = null;
             }
 
@@ -403,7 +405,19 @@ internal sealed class RelativeInputController : IDisposable
                     _service.ConnectedState == 1)
                 && _window.DataContext is MainWindowViewModel vm)
             {
-                vm.NotifyRelativeInputReady();
+                if (session.LimitedFallbackReason is { } limitedReason)
+                {
+                    if (!_limitedFallbackNotified)
+                    {
+                        _limitedFallbackNotified = true;
+                        vm.NotifyRelativeInputLimited(limitedReason);
+                    }
+                }
+                else
+                {
+                    _limitedFallbackNotified = false;
+                    vm.NotifyRelativeInputReady();
+                }
             }
         }
         catch (OperationCanceledException) when (start.IsCancellationRequested) { }

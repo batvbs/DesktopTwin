@@ -3672,6 +3672,13 @@ public partial class MainWindowViewModel : ObservableObject
             InfoBarSeverity.Informational,
             TimeSpan.FromSeconds(8));
 
+    internal void NotifyRelativeInputLimited(string reason) =>
+        ShowNotification(
+            Locale.Get("Notify.RelativeMouse.Limited.Title"),
+            Locale.Format("Notify.RelativeMouse.Limited.Message", reason),
+            InfoBarSeverity.Warning,
+            TimeSpan.FromSeconds(12));
+
     internal void NotifyRelativeInputFailure(string error) =>
         ShowNotification(
             Locale.Get("Menu.RelativeMouseMode"),
