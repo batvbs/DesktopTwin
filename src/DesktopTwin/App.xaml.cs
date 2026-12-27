@@ -486,7 +486,7 @@ public partial class App : Application
             window.Activate();
             ForceForeground(window);
 
-            // 再次双击 exe/快捷方式且勾选了“启动后连接分身”时，若尚未连接则立即尝试启动。
+            // 再次双击 exe/快捷方式且勾选了“启动后自动连接分身”时，若尚未连接则立即尝试启动。
             if (_settings?.Current.Startup.ConnectOnLaunch == true
                 && window.DataContext is MainWindowViewModel viewModel)
             {
