@@ -37,7 +37,7 @@ DesktopTwin 做的事情就是：
 | 冲突软件 | 不能安装 RDP Wrapper；不建议使用精简版/优化版系统 |
 
 > 微软文档说明 Child Session 从 Windows 8 / Windows Server 2012 开始提供；
-> DesktopTwin 还依赖 `MsRdpClient10`、.NET 10 和可选的 Windows.Graphics.Capture，因此当前构建的支持范围以上表为准。
+> DesktopTwin 还依赖 `MsRdpClient10/11`、.NET 10 和可选的 Windows.Graphics.Capture，因此当前构建的支持范围暂以上表为准。
 
 一个 Windows 用户同时只能有**一个**桌面分身。
 <details>
