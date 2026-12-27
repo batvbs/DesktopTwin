@@ -912,7 +912,7 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 切换“启动后连接分身”。仅保存设置，下一次启动入口读取。
+    /// 切换“启动后自动连接分身”。仅保存设置，下一次启动入口读取。
     /// </summary>
     internal void SetConnectOnLaunch(bool enabled)
     {

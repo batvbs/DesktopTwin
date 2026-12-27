@@ -146,7 +146,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build/build.ps1
 | 功能 | 说明 |
 | --- | --- |
 | 启动 / 注销分身 | 一键创建、连接、注销第二个桌面会话 |
-| DesktopTwin 启动选项 | 在「启动管理」顶部可勾选「开机自启 DesktopTwin」（登录后只显示托盘图标静默启动，MCP 照常生效）和「启动后连接分身」（双击 exe/快捷方式、已运行但未连接时再次打开或开机自启都会自动连接）。自启任务默认仅控制台登录生效，子会话内始终跳过；可在 `%AppData%\DesktopTwin\settings.json` 将 `Startup.AllowAutoStartInAnySession` 设为 `true` 允许远程主会话 |
+| DesktopTwin 启动选项 | 在「启动管理」顶部可勾选「开机自启 DesktopTwin」（登录后只显示托盘图标静默启动，MCP 照常生效）和「启动后自动连接分身」（双击 exe/快捷方式、已运行但未连接时再次打开或开机自启都会自动连接）。自启任务默认仅控制台登录生效，子会话内始终跳过；可在 `%AppData%\DesktopTwin\settings.json` 将 `Startup.AllowAutoStartInAnySession` 设为 `true` 允许远程主会话 |
 | 在分身中启动程序 | 通过任务计划程序把任意 exe 启动到分身会话；可选是否提权；可选连接后自动启动 |
 | 观看模式 | 只显示画面，本机键鼠不进入分身 |
 | 游戏鼠标（实验性） | 可选（默认关闭）。分身窗口获得焦点时，捕获主桌面的鼠标相对位移，通过命名管道送到分身内的接收端注入；按住 Alt 操作菜单，按 Ctrl+Alt 释放鼠标，再点击画面恢复 |
