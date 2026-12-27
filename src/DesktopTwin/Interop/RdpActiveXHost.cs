@@ -460,8 +460,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         SetComProperty(client, "DesktopWidth", width);
         SetComProperty(client, "DesktopHeight", height);
         SetComProperty(client, "ColorDepth", 32);
-        SetComProperty(client, "ConnectingText", Locale.Get("Rdp.ConnectingText"));
-        SetComProperty(client, "DisconnectedText", Locale.Get("Rdp.DisconnectedText"));
+        RunNonCriticalSetting(
+            "连接中提示文字",
+            () => SetComProperty(client, "ConnectingText", Locale.Get("Rdp.ConnectingText")));
+        RunNonCriticalSetting(
+            "断开提示文字",
+            () => SetComProperty(client, "DisconnectedText", Locale.Get("Rdp.DisconnectedText")));
 
         var securedSettings = GetComProperty(client, "SecuredSettings2")
             ?? throw new COMException(Locale.Get("Rdp.Error.SecuredSettings"));
@@ -665,12 +669,18 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 AppLog.Warn("RDP 剪贴板重定向设置或读回失败，继续连接。", error);
             }
         });
-        RunComStep(Locale.Get("Rdp.Step.RemoteWindowsKey"), () =>
-            SetComProperty(advancedSettings, "EnableWindowsKey", 1));
-        ApplyAbsoluteMouseMode(client, advancedSettings);
+        RunNonCriticalSetting(
+            "远程 Windows 键",
+            () => SetComProperty(advancedSettings, "EnableWindowsKey", 1));
+        AbsoluteMouseModeResetAccepted = false;
+        RunNonCriticalSetting(
+            "相对鼠标模式复位",
+            () => ApplyAbsoluteMouseMode(client, advancedSettings));
         // 每次连接重新确认设置，同时作废上一连接遗留的异步重排。
         _smartSizing.Reset();
-        _smartSizing.Apply(_smartSizingEnabled);
+        RunNonCriticalSetting(
+            "RDP 自适应缩放",
+            () => _smartSizing.Apply(_smartSizingEnabled));
 
         object connectToChildSession = true;
         RunComStep(Locale.Get("Rdp.Step.ChildSession"), () =>
@@ -2658,6 +2668,25 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             }
 
             throw;
+        }
+    }
+
+    /// <summary>
+    /// 非关键连接设置尽力而为：失败只记录告警并继续连接，不能阻止分身启动。
+    /// </summary>
+    internal static void RunNonCriticalSetting(string description, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn(
+                $"非关键 RDP 设置“{description}”失败，继续连接："
+                + exception.GetBaseException().Message,
+                exception);
         }
     }
 

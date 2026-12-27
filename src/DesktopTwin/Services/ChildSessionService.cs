@@ -429,6 +429,22 @@ public sealed class ChildSessionService : IDisposable
     internal bool TryStopRdpClipForClipboardIsolation(out string error)
     {
         error = string.Empty;
+        try
+        {
+            return TryStopRdpClipForClipboardIsolationCore(out error);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            error = "清理分身会话内的 rdpclip 失败：" + exception.GetBaseException().Message;
+            AppLog.Warn(error, exception);
+            return false;
+        }
+    }
+
+    private bool TryStopRdpClipForClipboardIsolationCore(out string error)
+    {
+        error = string.Empty;
         uint? sessionId;
         try
         {
@@ -495,6 +511,38 @@ public sealed class ChildSessionService : IDisposable
 
         AppLog.Info("已结束分身内 rdpclip，剪贴板隔离生效（无需重连）。");
         return true;
+    }
+
+    /// <summary>
+    /// 剪贴板隔离属于尽力而为：任何非致命异常都只返回 false，不能阻止 MCP 或登录完成。
+    /// </summary>
+    internal static bool TryRunClipboardIsolationBestEffort(Action action, out Exception? failure)
+    {
+        failure = null;
+        try
+        {
+            action();
+            return true;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            failure = exception;
+            return false;
+        }
+    }
+
+    private static void TryRunLoginCompletionStep(string description, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn($"登录完成后的非关键步骤“{description}”失败，继续确认连接：", exception);
+        }
     }
 
     /// <summary>
@@ -4622,22 +4670,29 @@ public sealed class ChildSessionService : IDisposable
             && ReferenceEquals(rdpHost, _desktopWindow?.RdpHost);
 
         // 登录已经完成，再盯着凭据弹窗只会误填下一个（比如用户手动打开的安全对话框）。
-        _autoLogin?.StopWatching();
+        TryRunLoginCompletionStep("停止自动登录监听", () => _autoLogin?.StopWatching());
 
         // 上一次连接可能通过 WASAPI 静音了本进程会话，而用户在断联期间
         // 只改了设置没有机会恢复。新连接如果应播放声音，先把本地会话恢复。
         if (!AudioMuted)
         {
-            _ = AudioSessionMute.TrySetMuteForCurrentProcess(false);
+            TryRunLoginCompletionStep(
+                "恢复本进程音频",
+                () => _ = AudioSessionMute.TrySetMuteForCurrentProcess(false));
         }
 
         // 登录完成后启动项通常很快稳定；通知守卫再守固定时间即可，
         // 不能因为它启动得早而在真正的登录/延迟启动之前就过期。
-        _startupGuard?.NotifyLoginCompleted();
+        TryRunLoginCompletionStep(
+            "通知启动项守卫登录完成",
+            () => _startupGuard?.NotifyLoginCompleted());
 
         // 输入窗口每次连接都会新建，观看模式需要重新施加到新窗口上。
         // 读回失败只记录日志，不阻止用户继续使用分身。
-        var inputResult = rdpHost.SetInputBlocked(watchMode);
+        var inputResult = RdpInputWindowApplyResult.Failed;
+        TryRunLoginCompletionStep(
+            "重新施加观看模式输入隔离",
+            () => inputResult = rdpHost.SetInputBlocked(watchMode));
         if (watchMode && inputResult != RdpInputWindowApplyResult.Applied)
         {
             // 输入隔离未能确认只记录日志，不再注销会话或阻止用户使用分身。
@@ -4659,18 +4714,53 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 登录回调可能晚于一次异常断开：宿主已不再连接，或子会话已经退出时，
-        // 不能把迟到的登录结果提交成一次成功连接。
-        var confirmedSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-        if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) != 1
-            || confirmedSessionId is null
-            || !ChildSessionNativeMethods.IsSessionActive(confirmedSessionId.Value))
+        try
         {
-            AppLog.Warn("登录完成时宿主连接已断开或子会话不再活动，按连接失败处理。");
+            // 登录回调可能晚于一次异常断开：宿主已不再连接，或子会话已经退出时，
+            // 不能把迟到的登录结果提交成一次成功连接。
+            var confirmedSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
+            if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) != 1
+                || confirmedSessionId is null
+                || !ChildSessionNativeMethods.IsSessionActive(confirmedSessionId.Value))
+            {
+                AppLog.Warn("登录完成时宿主连接已断开或子会话不再活动，按连接失败处理。");
+                if (attemptCompletion is not { Task.IsCompleted: true })
+                {
+                    CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
+                        Locale.Get("Rdp.Error.ConnectionLostAfterLogin"),
+                        0,
+                        0));
+                }
+
+                return;
+            }
+
+            // 输入与外壳隔离只记录日志，不再拦截连接成功。
+            _lastConnectionFailure = null;
+            _initialConnectionRetriesRemaining = 0;
+            _connectionRetryInProgress = false;
+            _credentialFailureSuspected = false;
+            // 登录成功之后一切照旧：下一次连接该自动填还是自动填。
+            _suppressCredentialDialogFill = false;
+            ChildSessionEnvironmentCheck.ClearConnectionFailure();
+
+            attemptCompletion?.TrySetResult(true);
+            Volatile.Write(ref _sessionEstablished, 1);
+            // 登录成功后这次连接已经不再是“启动失败”路径，后续断开/设置重连失败
+            // 仍应恢复正常诊断窗口提示。
+            _suppressConnectionFailureDiagnostics = false;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            // 必须在异常路径上收口完成源，否则 WaitForConnectionAttemptAsync
+            // 会在 60 秒后按连接超时强制断开一个实际已登录成功的会话。
+            AppLog.Warn("登录完成后确认连接状态异常，按连接失败处理：", exception);
             if (attemptCompletion is not { Task.IsCompleted: true })
             {
                 CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
-                    Locale.Get("Rdp.Error.ConnectionLostAfterLogin"),
+                    Locale.Get("Rdp.Error.ConnectionLostAfterLogin")
+                    + "：" + exception.GetBaseException().Message,
                     0,
                     0));
             }
@@ -4678,29 +4768,26 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
-        // 输入与外壳隔离只记录日志，不再拦截连接成功。
-        _lastConnectionFailure = null;
-        _initialConnectionRetriesRemaining = 0;
-        _connectionRetryInProgress = false;
-        _credentialFailureSuspected = false;
-        // 登录成功之后一切照旧：下一次连接该自动填还是自动填。
-        _suppressCredentialDialogFill = false;
-        ChildSessionEnvironmentCheck.ClearConnectionFailure();
-
         // 如果 MCP 是在连接过程中（状态 0/2）开启的，连接建立时按旧设置放开了
         // 剪贴板重定向。这里补一次隔离，避免 MCP 剪贴板工具桥接主桌面。
-        if (_settings.Current.Mcp.ShouldIsolateClipboard
-            && _desktopWindow?.RdpHost.ClipboardIsolationApplied != true
-            && !TryStopRdpClipForClipboardIsolation(out var clipboardIsolationError))
+        if (!TryRunClipboardIsolationBestEffort(
+                () =>
+                {
+                    if (_settings.Current.Mcp.ShouldIsolateClipboard
+                        && _desktopWindow?.RdpHost.ClipboardIsolationApplied != true
+                        && !TryStopRdpClipForClipboardIsolation(out var clipboardIsolationError))
+                    {
+                        AppLog.Warn("MCP 剪贴板隔离未完成：" + clipboardIsolationError);
+                    }
+                },
+                out var clipboardIsolationFailure)
+            && clipboardIsolationFailure is not null)
         {
-            AppLog.Warn("MCP 剪贴板隔离未完成：" + clipboardIsolationError);
+            AppLog.Warn(
+                "MCP 剪贴板隔离执行异常，继续使用当前连接："
+                + clipboardIsolationFailure.GetBaseException().Message,
+                clipboardIsolationFailure);
         }
-
-        attemptCompletion?.TrySetResult(true);
-        Volatile.Write(ref _sessionEstablished, 1);
-        // 登录成功后这次连接已经不再是“启动失败”路径，后续断开/设置重连失败
-        // 仍应恢复正常诊断窗口提示。
-        _suppressConnectionFailureDiagnostics = false;
 
         // 仅当 MCP 真正需要 RDP 截图时才预热 WGC；纯文本模式或关闭允许截图时
         // 不应保留常驻捕获会话，否则窗口会一直显示 Windows.Graphics.Capture 黄框。
