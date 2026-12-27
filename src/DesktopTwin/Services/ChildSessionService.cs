@@ -4714,59 +4714,56 @@ public sealed class ChildSessionService : IDisposable
             return;
         }
 
+        bool sessionConfirmationSucceeded;
         try
         {
             // 登录回调可能晚于一次异常断开：宿主已不再连接，或子会话已经退出时，
             // 不能把迟到的登录结果提交成一次成功连接。
             var confirmedSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-            if ((_desktopWindow?.RdpHost.ConnectedState ?? 0) != 1
-                || confirmedSessionId is null
-                || !ChildSessionNativeMethods.IsSessionActive(confirmedSessionId.Value))
-            {
-                AppLog.Warn("登录完成时宿主连接已断开或子会话不再活动，按连接失败处理。");
-                if (attemptCompletion is not { Task.IsCompleted: true })
-                {
-                    CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
-                        Locale.Get("Rdp.Error.ConnectionLostAfterLogin"),
-                        0,
-                        0));
-                }
-
-                return;
-            }
-
-            // 输入与外壳隔离只记录日志，不再拦截连接成功。
-            _lastConnectionFailure = null;
-            _initialConnectionRetriesRemaining = 0;
-            _connectionRetryInProgress = false;
-            _credentialFailureSuspected = false;
-            // 登录成功之后一切照旧：下一次连接该自动填还是自动填。
-            _suppressCredentialDialogFill = false;
-            ChildSessionEnvironmentCheck.ClearConnectionFailure();
-
-            attemptCompletion?.TrySetResult(true);
-            Volatile.Write(ref _sessionEstablished, 1);
-            // 登录成功后这次连接已经不再是“启动失败”路径，后续断开/设置重连失败
-            // 仍应恢复正常诊断窗口提示。
-            _suppressConnectionFailureDiagnostics = false;
+            sessionConfirmationSucceeded =
+                (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 1
+                && confirmedSessionId is not null
+                && ChildSessionNativeMethods.IsSessionActive(confirmedSessionId.Value);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException
                                               and not StackOverflowException)
         {
-            // 必须在异常路径上收口完成源，否则 WaitForConnectionAttemptAsync
-            // 会在 60 秒后按连接超时强制断开一个实际已登录成功的会话。
-            AppLog.Warn("登录完成后确认连接状态异常，按连接失败处理：", exception);
+            // RDP 已发出 OnLoginComplete，确认查询异常不能反过来把已成功的登录判失败，
+            // 也不能让等待源悬空到 60 秒后被连接超时强制断开。
+            AppLog.Warn("登录完成后查询会话确认状态异常，按已登录继续完成连接：", exception);
+            sessionConfirmationSucceeded = true;
+        }
+
+        if (!sessionConfirmationSucceeded)
+        {
+            AppLog.Warn("登录完成时宿主连接已断开或子会话不再活动，按连接失败处理。");
             if (attemptCompletion is not { Task.IsCompleted: true })
             {
                 CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
-                    Locale.Get("Rdp.Error.ConnectionLostAfterLogin")
-                    + "：" + exception.GetBaseException().Message,
+                    Locale.Get("Rdp.Error.ConnectionLostAfterLogin"),
                     0,
                     0));
             }
 
             return;
         }
+
+        // 输入与外壳隔离只记录日志，不再拦截连接成功。
+        _lastConnectionFailure = null;
+        _initialConnectionRetriesRemaining = 0;
+        _connectionRetryInProgress = false;
+        _credentialFailureSuspected = false;
+        // 登录成功之后一切照旧：下一次连接该自动填还是自动填。
+        _suppressCredentialDialogFill = false;
+        TryRunLoginCompletionStep(
+            "清除环境检查失败记录",
+            ChildSessionEnvironmentCheck.ClearConnectionFailure);
+
+        attemptCompletion?.TrySetResult(true);
+        Volatile.Write(ref _sessionEstablished, 1);
+        // 登录成功后这次连接已经不再是“启动失败”路径，后续断开/设置重连失败
+        // 仍应恢复正常诊断窗口提示。
+        _suppressConnectionFailureDiagnostics = false;
 
         // 如果 MCP 是在连接过程中（状态 0/2）开启的，连接建立时按旧设置放开了
         // 剪贴板重定向。这里补一次隔离，避免 MCP 剪贴板工具桥接主桌面。
