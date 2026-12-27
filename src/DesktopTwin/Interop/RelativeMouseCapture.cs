@@ -40,15 +40,33 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             if (Active) _releasePointer();
             Detach();
         }
-        else if (!Active && Handle != 0)
-        {
-            // 在下一次同步时解绑，避免在正在分发的原生消息里改动窗口过程。
-            ReleaseHandle();
-            _observedPending = false;
-        }
 
         _inputWindow = inputWindow;
         _surface = surface;
+
+        // 尚未进入捕获前也必须子类化输入窗口：客户区点击正是通过
+        // WndProc 观察并触发 Engage 的。WPF 的 WindowsFormsHost 互操作
+        // 只在键盘消息上驱动 IMessageFilter，不能只依赖消息过滤器。
+        if (inputWindow != 0 && Handle != inputWindow)
+        {
+            if (Handle != 0)
+            {
+                ReleaseHandle();
+                _observedPending = false;
+            }
+
+            try
+            {
+                AssignHandle(inputWindow);
+            }
+            catch (Exception error) when (error is InvalidOperationException
+                                              or System.ComponentModel.Win32Exception)
+            {
+                AppLog.Warn("观察 RDP 输入窗口失败。", error);
+                _inputWindow = 0;
+            }
+        }
+
         if (!_filterAttached)
         {
             Application.AddMessageFilter(this);
