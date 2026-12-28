@@ -66,4 +66,50 @@ public sealed class RdpBestEffortStartupTests
                 () => throw new StackOverflowException(),
                 out _));
     }
+
+    [Fact]
+    public void 登录确认先保留无子会话的否定结果()
+    {
+        var connectedStateReads = 0;
+        var activeChecks = 0;
+
+        var confirmed = ChildSessionService.HasConfirmedLoginSession(
+            confirmedSessionId: null,
+            connectedStateProvider: () =>
+            {
+                connectedStateReads++;
+                throw new COMException("COM read failed");
+            },
+            isSessionActive: _ =>
+            {
+                activeChecks++;
+                return true;
+            });
+
+        Assert.False(confirmed);
+        Assert.Equal(0, connectedStateReads);
+        Assert.Equal(0, activeChecks);
+    }
+
+    [Fact]
+    public void 登录确认对已有子会话仍验证连接状态和活动状态()
+    {
+        Assert.True(ChildSessionService.HasConfirmedLoginSession(
+            confirmedSessionId: 7,
+            connectedStateProvider: () => 1,
+            isSessionActive: id => id == 7));
+        Assert.False(ChildSessionService.HasConfirmedLoginSession(
+            confirmedSessionId: 7,
+            connectedStateProvider: () => 0,
+            isSessionActive: _ => true));
+        Assert.False(ChildSessionService.HasConfirmedLoginSession(
+            confirmedSessionId: 7,
+            connectedStateProvider: () => 1,
+            isSessionActive: _ => false));
+        Assert.Throws<COMException>(() =>
+            ChildSessionService.HasConfirmedLoginSession(
+                confirmedSessionId: 7,
+                connectedStateProvider: () => throw new COMException("COM read failed"),
+                isSessionActive: _ => true));
+    }
 }

@@ -791,8 +791,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         SendShortcut(strokes, "Win+Tab");
     }
 
-    /// <summary>控件当前实际生效的自适应缩放状态（可能被临时覆盖，未写回设置）。</summary>
-    internal bool IsSmartSizingActive => _smartSizingEnabled;
+    /// <summary>
+    /// 当前连接已确认生效的自适应缩放状态；未确认或写入失败时为 null（未知）。
+    /// 不能用期望值 <see cref="_smartSizingEnabled"/> 代替。
+    /// </summary>
+    internal bool? ConfirmedSmartSizing => _smartSizing.AppliedValue;
 
     /// <summary>连接时是否请求本机画面加速属性；切换需重连。</summary>
     internal void SetLocalGraphicsEnabled(bool enabled) => _localGraphicsEnabled = enabled;
@@ -814,16 +817,20 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
     internal void SetSmartSizing(bool enabled)
     {
-        _smartSizingEnabled = enabled;
         if (!IsHandleCreated)
         {
+            _smartSizingEnabled = enabled;
             return;
         }
 
         if (!_smartSizing.Apply(enabled))
         {
+            _smartSizingEnabled = enabled;
             return;
         }
+
+        // 只在确认写入成功后更新期望值；写入失败时保留旧值，避免与持久化设置分叉。
+        _smartSizingEnabled = enabled;
 
         // 这个属性允许联机修改，但控件是在「尺寸变化」时按它重算缩放比例的：
         // 只改属性不会重绘，画面上看不出任何变化（全屏自适应/1:1 切换失灵的原因）。

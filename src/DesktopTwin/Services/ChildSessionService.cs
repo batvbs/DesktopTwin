@@ -311,6 +311,27 @@ public sealed class ChildSessionService : IDisposable
         int currentGeneration) => capturedGeneration == currentGeneration;
 
     /// <summary>
+    /// 登录完成时先消费明确的否定结果（无子会话），再读取宿主连接状态；
+    /// 后续 COM 读取即使异常，也不能把已知无子会话改判成成功。
+    /// </summary>
+    internal static bool HasConfirmedLoginSession(
+        uint? confirmedSessionId,
+        Func<int> connectedStateProvider,
+        Func<uint, bool> isSessionActive)
+    {
+        ArgumentNullException.ThrowIfNull(connectedStateProvider);
+        ArgumentNullException.ThrowIfNull(isSessionActive);
+
+        if (confirmedSessionId is null)
+        {
+            return false;
+        }
+
+        return connectedStateProvider() == 1
+               && isSessionActive(confirmedSessionId.Value);
+    }
+
+    /// <summary>
     /// 启动失败后是否需要立即恢复启动项隔离。
     ///
     /// 只有「本次确实隔离成功、日志仍在、当前没有已连接会话（含 RDP 控件侧）」时才恢复；
@@ -2870,8 +2891,14 @@ public sealed class ChildSessionService : IDisposable
             var cropX = controlCrop.X;
             var cropY = controlCrop.Y;
 
+            // 缩放写入失败后控件实际模式未知，不能拿期望值换算截图坐标。
+            if (host.ConfirmedSmartSizing is not { } smartSizingActive)
+            {
+                return ScreenshotFailure("无法确认当前 RDP 自适应缩放状态，请重新连接后再试区域截图。");
+            }
+
             if (!TryMapScreenshotRegion(
-                    host.IsSmartSizingActive,
+                    smartSizingActive,
                     desktopSize.Width,
                     desktopSize.Height,
                     hostWidth,
@@ -2903,7 +2930,7 @@ public sealed class ChildSessionService : IDisposable
                 RdpWgcCapture.Reset(hwnd);
             }
 
-            var scaleKey = (host.IsSmartSizingActive ? "smart" : "one")
+            var scaleKey = (smartSizingActive ? "smart" : "one")
                            + ":" + desktopSize.Width + "x" + desktopSize.Height
                            + ":" + hostWidth + "x" + hostHeight;
             var capture = await RdpWgcCapture
@@ -4720,10 +4747,10 @@ public sealed class ChildSessionService : IDisposable
             // 登录回调可能晚于一次异常断开：宿主已不再连接，或子会话已经退出时，
             // 不能把迟到的登录结果提交成一次成功连接。
             var confirmedSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-            sessionConfirmationSucceeded =
-                (_desktopWindow?.RdpHost.ConnectedState ?? 0) == 1
-                && confirmedSessionId is not null
-                && ChildSessionNativeMethods.IsSessionActive(confirmedSessionId.Value);
+            sessionConfirmationSucceeded = HasConfirmedLoginSession(
+                confirmedSessionId,
+                () => _desktopWindow?.RdpHost.ConnectedState ?? 0,
+                ChildSessionNativeMethods.IsSessionActive);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException
                                               and not StackOverflowException)
