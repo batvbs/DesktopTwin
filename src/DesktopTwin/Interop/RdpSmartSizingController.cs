@@ -15,6 +15,11 @@ internal sealed class RdpSmartSizingController(
     private bool _refreshPending;
     private int _generation;
 
+    /// <summary>
+    /// 当前 ActiveX 实例已确认成功应用的值；写入失败、重建或刷新失败后为 null（未知）。
+    /// </summary>
+    internal bool? AppliedValue => _appliedValue;
+
     internal bool Apply(bool enabled)
     {
         if (_appliedValue == enabled)

@@ -61,9 +61,46 @@ public sealed class RdpSmartSizingControllerTests
             _ => { },
             () => { });
 
+        Assert.Null(controller.AppliedValue);
         Assert.Throws<InvalidOperationException>(() => controller.Apply(true));
+        Assert.Null(controller.AppliedValue);
         Assert.True(controller.Apply(true));
+        Assert.True(controller.AppliedValue);
         Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public void AppliedValueOnlyTracksConfirmedState()
+    {
+        var callbacks = new Queue<Action>();
+        var failWrite = false;
+        var controller = new RdpSmartSizingController(
+            _ =>
+            {
+                if (failWrite) throw new InvalidOperationException("COM write failed");
+            },
+            callbacks.Enqueue,
+            () => throw new InvalidOperationException("Resize failed"));
+
+        Assert.Null(controller.AppliedValue);
+
+        Assert.True(controller.Apply(true));
+        Assert.True(controller.AppliedValue);
+
+        controller.Reset();
+        Assert.Null(controller.AppliedValue);
+
+        failWrite = true;
+        Assert.Throws<InvalidOperationException>(() => controller.Apply(true));
+        Assert.Null(controller.AppliedValue);
+
+        failWrite = false;
+        Assert.True(controller.Apply(true));
+        Assert.True(controller.AppliedValue);
+        controller.ScheduleRefresh();
+        Assert.Single(callbacks);
+        Assert.Throws<InvalidOperationException>(callbacks.Dequeue());
+        Assert.Null(controller.AppliedValue);
     }
 
     [Fact]

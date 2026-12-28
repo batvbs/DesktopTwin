@@ -2501,15 +2501,26 @@ public partial class MainWindowViewModel : ObservableObject
         // MCP 承诺剪贴板只留在分身内。已连接的会话如果建立时没有关闭
         // RDP 剪贴板重定向，直接结束会话内的 rdpclip 即可生效，不需要重连。
         // 用户取消勾选“关闭剪贴板同步”后，这里不再尝试隔离。
-        if (_settings.Current.Mcp.ShouldIsolateClipboard
-            && _childSessionService.ConnectedState == 1
-            && !_childSessionService.IsClipboardIsolationActive)
+        if (!ChildSessionService.TryRunClipboardIsolationBestEffort(
+                () =>
+                {
+                    if (_settings.Current.Mcp.ShouldIsolateClipboard
+                        && _childSessionService.ConnectedState == 1
+                        && !_childSessionService.IsClipboardIsolationActive
+                        && !_childSessionService.TryStopRdpClipForClipboardIsolation(
+                            out var clipboardError))
+                    {
+                        // 优先保证 MCP 可用：隔离失败只记录，用户仍可选择关闭 MCP 恢复剪贴板。
+                        AppLog.Warn("MCP 剪贴板隔离未完成，继续启用：" + clipboardError);
+                    }
+                },
+                out var clipboardFailure)
+            && clipboardFailure is not null)
         {
-            if (!_childSessionService.TryStopRdpClipForClipboardIsolation(out var clipboardError))
-            {
-                // 优先保证 MCP 可用：隔离失败只记录，用户仍可选择关闭 MCP 恢复剪贴板。
-                AppLog.Warn("MCP 剪贴板隔离未完成，继续启用：" + clipboardError);
-            }
+            AppLog.Warn(
+                "MCP 剪贴板隔离执行异常，继续启动："
+                + clipboardFailure.GetBaseException().Message,
+                clipboardFailure);
         }
 
         if (!_childSessionService.WatchModeEnabled)

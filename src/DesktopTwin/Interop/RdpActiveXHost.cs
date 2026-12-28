@@ -460,8 +460,12 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         SetComProperty(client, "DesktopWidth", width);
         SetComProperty(client, "DesktopHeight", height);
         SetComProperty(client, "ColorDepth", 32);
-        SetComProperty(client, "ConnectingText", Locale.Get("Rdp.ConnectingText"));
-        SetComProperty(client, "DisconnectedText", Locale.Get("Rdp.DisconnectedText"));
+        RunNonCriticalSetting(
+            "连接中提示文字",
+            () => SetComProperty(client, "ConnectingText", Locale.Get("Rdp.ConnectingText")));
+        RunNonCriticalSetting(
+            "断开提示文字",
+            () => SetComProperty(client, "DisconnectedText", Locale.Get("Rdp.DisconnectedText")));
 
         var securedSettings = GetComProperty(client, "SecuredSettings2")
             ?? throw new COMException(Locale.Get("Rdp.Error.SecuredSettings"));
@@ -665,12 +669,18 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 AppLog.Warn("RDP 剪贴板重定向设置或读回失败，继续连接。", error);
             }
         });
-        RunComStep(Locale.Get("Rdp.Step.RemoteWindowsKey"), () =>
-            SetComProperty(advancedSettings, "EnableWindowsKey", 1));
-        ApplyAbsoluteMouseMode(client, advancedSettings);
+        RunNonCriticalSetting(
+            "远程 Windows 键",
+            () => SetComProperty(advancedSettings, "EnableWindowsKey", 1));
+        AbsoluteMouseModeResetAccepted = false;
+        RunNonCriticalSetting(
+            "相对鼠标模式复位",
+            () => ApplyAbsoluteMouseMode(client, advancedSettings));
         // 每次连接重新确认设置，同时作废上一连接遗留的异步重排。
         _smartSizing.Reset();
-        _smartSizing.Apply(_smartSizingEnabled);
+        RunNonCriticalSetting(
+            "RDP 自适应缩放",
+            () => _smartSizing.Apply(_smartSizingEnabled));
 
         object connectToChildSession = true;
         RunComStep(Locale.Get("Rdp.Step.ChildSession"), () =>
@@ -781,8 +791,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         SendShortcut(strokes, "Win+Tab");
     }
 
-    /// <summary>控件当前实际生效的自适应缩放状态（可能被临时覆盖，未写回设置）。</summary>
-    internal bool IsSmartSizingActive => _smartSizingEnabled;
+    /// <summary>
+    /// 当前连接已确认生效的自适应缩放状态；未确认或写入失败时为 null（未知）。
+    /// 不能用期望值 <see cref="_smartSizingEnabled"/> 代替。
+    /// </summary>
+    internal bool? ConfirmedSmartSizing => _smartSizing.AppliedValue;
 
     /// <summary>连接时是否请求本机画面加速属性；切换需重连。</summary>
     internal void SetLocalGraphicsEnabled(bool enabled) => _localGraphicsEnabled = enabled;
@@ -804,16 +817,20 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
     internal void SetSmartSizing(bool enabled)
     {
-        _smartSizingEnabled = enabled;
         if (!IsHandleCreated)
         {
+            _smartSizingEnabled = enabled;
             return;
         }
 
         if (!_smartSizing.Apply(enabled))
         {
+            _smartSizingEnabled = enabled;
             return;
         }
+
+        // 只在确认写入成功后更新期望值；写入失败时保留旧值，避免与持久化设置分叉。
+        _smartSizingEnabled = enabled;
 
         // 这个属性允许联机修改，但控件是在「尺寸变化」时按它重算缩放比例的：
         // 只改属性不会重绘，画面上看不出任何变化（全屏自适应/1:1 切换失灵的原因）。
@@ -2658,6 +2675,25 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             }
 
             throw;
+        }
+    }
+
+    /// <summary>
+    /// 非关键连接设置尽力而为：失败只记录告警并继续连接，不能阻止分身启动。
+    /// </summary>
+    internal static void RunNonCriticalSetting(string description, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn(
+                $"非关键 RDP 设置“{description}”失败，继续连接："
+                + exception.GetBaseException().Message,
+                exception);
         }
     }
 
