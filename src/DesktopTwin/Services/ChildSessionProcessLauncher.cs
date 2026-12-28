@@ -437,6 +437,7 @@ public static class ChildSessionProcessLauncher
         uint sessionId,
         string path,
         string arguments,
+        bool runAsAdministrator,
         CancellationToken token,
         DateTime? expectedLogonTimeUtc = null)
     {
@@ -457,7 +458,9 @@ public static class ChildSessionProcessLauncher
                     fullPath,
                     arguments,
                     Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory,
-                    runAsAdministrator: false,
+                    // 接收端通过 SendInput 注入相对鼠标位移；目标程序可能以管理员权限运行，
+                    // 普通权限接收端会被 UIPI 拦截，表现为光标已锁定但视角转不动。
+                    runAsAdministrator,
                     expectedLogonTimeUtc: expectedLogon,
                     requireReceiptException: true,
                     cancellationToken: token);

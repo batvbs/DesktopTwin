@@ -1,4 +1,4 @@
-# DesktopTwin 0.6.1 日本語版（780項目）
+# DesktopTwin 0.6.1 日本語版（782項目）
 # 元の言語ファイル https://github.com/batvbs/DesktopTwin/blob/v0.6.1/Localization/DesktopTwin-0.6.1-EN.lng
 # 実行ファイルと同じフォルダーに、同じベース名で配置してください。
 Main.Title=DesktopTwin
@@ -578,6 +578,8 @@ Notify.WatchMode.Off.WithMcp.Message=この PC のマウスとキーボード、
 Notify.RelativeMouse.Requested=ゲーム用マウスが有効です。ゲームがカーソルを隠している間はマウスの生の移動量を取得します。メニュー操作には Alt を押してください。Ctrl+Alt でマウスを解放し、画面をクリックすると再び取得します。
 Notify.RelativeMouse.Disabled=ゲーム用マウス（移動量を送信）をオフにしました。
 Notify.RelativeMouse.ChannelFailed=ゲーム用マウスは一時的に利用できません。原因：{0}。通常のデスクトップ操作は可能です。設定を一度オフにしてからオンにすると再試行できます。
+Notify.RelativeMouse.Limited.Title=ゲーム用マウスを通常権限で実行しています
+Notify.RelativeMouse.Limited.Message=入力レシーバーを管理者権限で起動できなかったため、通常権限へフォールバックしました：{0}\n\n通常権限のゲームでは引き続き利用できますが、管理者権限で実行しているゲームではマウス移動を注入できない場合があります。
 Notify.SettingsSwitchFailed.Title=設定を変更できませんでした
 Notify.SystemShortcuts.Applying=RDP が自動再接続中です。完了するとシステムショートカット設定が反映されます。
 Notify.SystemShortcuts.NextConnect=システムショートカット設定を保存しました。次回接続時に反映されます。

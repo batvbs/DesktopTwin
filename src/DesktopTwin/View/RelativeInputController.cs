@@ -28,6 +28,7 @@ internal sealed class RelativeInputController : IDisposable
     private readonly CaptureReleaseGesture _gesture = new();
     private readonly GameMouseCaptureState _gameMouseState = new();
     private bool _failed;
+    private bool _limitedFallbackNotified;
     private bool _disposed;
     private bool _foregroundActive;
     private long _foregroundExchangeWatermark;
@@ -165,6 +166,7 @@ internal sealed class RelativeInputController : IDisposable
             if (!enabled || watchMode)
             {
                 _failed = false;
+                _limitedFallbackNotified = false;
                 Failure = null;
             }
 
@@ -403,7 +405,19 @@ internal sealed class RelativeInputController : IDisposable
                     _service.ConnectedState == 1)
                 && _window.DataContext is MainWindowViewModel vm)
             {
-                vm.NotifyRelativeInputReady();
+                if (session.LimitedFallbackReason is { } limitedReason)
+                {
+                    if (!_limitedFallbackNotified)
+                    {
+                        _limitedFallbackNotified = true;
+                        vm.NotifyRelativeInputLimited(limitedReason);
+                    }
+                }
+                else
+                {
+                    _limitedFallbackNotified = false;
+                    vm.NotifyRelativeInputReady();
+                }
             }
         }
         catch (OperationCanceledException) when (start.IsCancellationRequested) { }
@@ -449,7 +463,11 @@ internal sealed class RelativeInputController : IDisposable
 
     private void Fail(Exception error)
     {
-        Failure = error.GetBaseException().Message;
+        // 双重启动失败的消息已合并管理员与普通权限两边原因，
+        // 不能再退回到只保留最后一次失败的 GetBaseException().Message。
+        Failure = error is InputReceiverLaunchFallbackException
+            ? error.Message
+            : error.GetBaseException().Message;
         _failed = true;
         StopSession();
         AppLog.Warn("会话内游戏鼠标不可用。", error);

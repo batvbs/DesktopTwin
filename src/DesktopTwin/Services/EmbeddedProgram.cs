@@ -15,11 +15,7 @@ internal static class EmbeddedProgram
 {
     internal static string Ensure(string resourceName, string? baseDirectory = null)
     {
-        using var stream = typeof(EmbeddedProgram).Assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"缺少内嵌程序 {resourceName}。");
-        using var memory = new MemoryStream();
-        stream.CopyTo(memory);
-        var bytes = memory.ToArray();
+        var bytes = ReadResourceBytes(resourceName);
         var hash = Convert.ToHexString(SHA256.HashData(bytes));
         var directory = Path.Combine(
             baseDirectory ?? Path.Combine(
@@ -99,6 +95,132 @@ internal static class EmbeddedProgram
             {
                 mutex.ReleaseMutex();
             }
+        }
+    }
+
+    /// <summary>
+    /// 把需要以管理员权限运行的嵌入式程序释放到受保护的 ProgramData 目录。
+    /// 目录和文件仅允许 Administrators/SYSTEM 写入，普通用户只能读取和执行；
+    /// 这样计划任务打开映像前普通权限进程无法替换文件。
+    /// </summary>
+    /// <param name="resourceName">嵌入资源名。</param>
+    /// <param name="productDirectory">
+    /// 产品数据根目录；默认 <c>%ProgramData%\DesktopTwin</c>。测试可传入隔离目录。
+    /// </param>
+    internal static string EnsureProtected(string resourceName, string? productDirectory = null)
+    {
+        var bytes = ReadResourceBytes(resourceName);
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+        var productRoot = Path.GetFullPath(productDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "DesktopTwin"));
+        var receiverRoot = Path.Combine(productRoot, "InputReceiver");
+        SessionAgentService.EnsureProtectedDirectory(productRoot);
+        SessionAgentService.EnsureProtectedDirectory(receiverRoot);
+        var directory = Path.Combine(receiverRoot, hash);
+        SessionAgentService.EnsureProtectedDirectory(directory);
+        var path = Path.Combine(directory, resourceName);
+
+        using var mutex = new Mutex(false, "Global\\DesktopTwin.ProtectedProgram." + hash);
+        var acquired = false;
+        try
+        {
+            try
+            {
+                acquired = mutex.WaitOne(TimeSpan.FromSeconds(30));
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
+
+            if (!acquired)
+            {
+                throw new IOException($"等待受保护程序缓存锁超时：{resourceName}");
+            }
+
+            if (File.Exists(path))
+            {
+                SessionAgentService.ProtectProtectedFile(path);
+                if (File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+                {
+                    return path;
+                }
+            }
+
+            var tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var retiredPath = path + ".old";
+            try
+            {
+                using (File.Create(tempPath))
+                {
+                }
+
+                // 先创建空文件并立即加固，再写入程序内容，不能先写完整 exe 再收紧 ACL。
+                SessionAgentService.ProtectProtectedFile(tempPath);
+                File.WriteAllBytes(tempPath, bytes);
+                SessionAgentService.ValidateProtectedFile(tempPath);
+
+                if (File.Exists(path))
+                {
+                    TryDeleteFile(retiredPath);
+                    File.Move(path, retiredPath);
+                }
+
+                try
+                {
+                    File.Move(tempPath, path);
+                }
+                catch
+                {
+                    if (!File.Exists(path) && File.Exists(retiredPath))
+                    {
+                        File.Move(retiredPath, path);
+                    }
+
+                    throw;
+                }
+
+                SessionAgentService.ValidateProtectedFile(path);
+                TryDeleteFile(retiredPath);
+                AppLog.Info($"受保护程序已释放：{path}");
+                return path;
+            }
+            finally
+            {
+                TryDeleteFile(tempPath);
+            }
+        }
+        finally
+        {
+            if (acquired)
+            {
+                mutex.ReleaseMutex();
+            }
+        }
+    }
+
+    private static byte[] ReadResourceBytes(string resourceName)
+    {
+        using var stream = typeof(EmbeddedProgram).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"缺少内嵌程序 {resourceName}。");
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        return memory.ToArray();
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // 旧文件/临时文件清理失败不影响当前已验证的新文件；下次启动会再清理。
         }
     }
 

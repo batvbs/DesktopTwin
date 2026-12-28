@@ -43,6 +43,70 @@ public sealed class RdpCaptureGestureTests
     });
 
     [Fact]
+    public void 未进入捕获前直接点击由输入窗口WndProc观察而不依赖WinForms消息过滤器() => RunOnSta(() =>
+    {
+        var window = new MouseWindow();
+        window.CreateHandle(new System.Windows.Forms.CreateParams { Parent = (nint)(-3) });
+        try
+        {
+            var observed = new List<int>();
+            using var capture = new RelativeMouseCapture(
+                _ => false,
+                (message, _, _) => observed.Add(message));
+            capture.Observe(window.Handle, window.Handle);
+            Assert.Equal(window.Handle, capture.Handle);
+            Assert.False(capture.Active);
+
+            // SendMessage 不经过 Application.FilterMessage；WPF 中鼠标消息也不会
+            // 进入 WinForms 过滤器。点击观察必须由 WndProc 子类化本身完成。
+            SendMessage(window.Handle, 0x201, 1, 0);
+            SendMessage(window.Handle, 0x202, 0, 0);
+
+            Assert.Equal(new[] { 0x201 }, observed);
+            Assert.False(capture.HasLegacyButtons);
+            Assert.Equal(new[] { 0x201, 0x202 }, window.MouseMessages.Select(item => item.Item1));
+        }
+        finally
+        {
+            window.DestroyHandle();
+        }
+    });
+
+    [Fact]
+    public void 切换输入窗口后新窗口在未捕获时也能观察点击() => RunOnSta(() =>
+    {
+        var first = new MouseWindow();
+        var second = new MouseWindow();
+        first.CreateHandle(new System.Windows.Forms.CreateParams { Parent = (nint)(-3) });
+        try
+        {
+            second.CreateHandle(new System.Windows.Forms.CreateParams { Parent = (nint)(-3) });
+            try
+            {
+                var observed = new List<int>();
+                using var capture = new RelativeMouseCapture(
+                    _ => false,
+                    (message, _, _) => observed.Add(message));
+                capture.Observe(first.Handle, first.Handle);
+                capture.Observe(second.Handle, second.Handle);
+                Assert.Equal(second.Handle, capture.Handle);
+
+                SendMessage(first.Handle, 0x201, 1, 0);
+                SendMessage(second.Handle, 0x201, 1, 0);
+
+                Assert.Equal(new[] { 0x201 }, observed);
+                Assert.Single(first.MouseMessages);
+                Assert.Single(second.MouseMessages);
+
+                capture.Detach();
+                Assert.Equal(0, capture.Handle);
+            }
+            finally { second.DestroyHandle(); }
+        }
+        finally { first.DestroyHandle(); }
+    });
+
+    [Fact]
     public void RejectedRelativeClickFallsThroughToTheNativeWindow() => RunOnSta(() =>
     {
         var released = false;
@@ -133,8 +197,8 @@ public sealed class RdpCaptureGestureTests
                 using var capture = new RelativeMouseCapture(_ => throw new InvalidOperationException("Unexpected injection"),
                     (message, _, _) => observed.Add(message));
                 capture.Observe(first.Handle, first.Handle);
-                Assert.Equal(0, capture.Handle);
-                Assert.Same(first, System.Windows.Forms.NativeWindow.FromHandle(first.Handle));
+                Assert.Equal(first.Handle, capture.Handle);
+                Assert.False(capture.Active);
                 Dispatch(first.Handle, 0x201, 1, 0x006400c8);
                 Dispatch(first.Handle, 0x200, 1, 0x006500c9);
                 Dispatch(first.Handle, 0x202, 0, 0x006500c9);
@@ -144,17 +208,17 @@ public sealed class RdpCaptureGestureTests
                     new (int, nint, nint)[] { (0x201, 1, 0x006400c8), (0x200, 1, 0x006500c9),
                         (0x202, 0, 0x006500c9), (0x204, 2, 0x006600ca), (0x205, 0, 0x006600ca) },
                     first.MouseMessages);
-                Assert.Equal(new[] { 0x201 }, observed);
+                Assert.Equal(new[] { 0x201, 0x204 }, observed);
                 Assert.False(capture.HasLegacyButtons);
 
                 capture.Observe(second.Handle, second.Handle);
                 Dispatch(first.Handle, 0x201, 1, 0);
                 Dispatch(second.Handle, 0x104, 0x12, 0);
-                Assert.Equal(new[] { 0x201, 0x104 }, observed);
+                Assert.Equal(new[] { 0x201, 0x204, 0x104 }, observed);
 
                 capture.Detach();
                 Dispatch(second.Handle, 0x201, 1, 0);
-                Assert.Equal(2, observed.Count);
+                Assert.Equal(3, observed.Count);
                 Assert.Single(second.MouseMessages);
             }
             finally { second.DestroyHandle(); }

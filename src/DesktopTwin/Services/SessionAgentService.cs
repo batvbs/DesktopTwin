@@ -2353,7 +2353,7 @@ internal sealed class SessionAgentService : IDisposable
     /// 权限，不能预置文件、替换目录联接，也不能在提升权限的释放过程中改写代理。
     /// 已存在目录只在所有者可信时才重新设置 DACL；所有者不可信时直接失败关闭。
     /// </summary>
-    private static void EnsureProtectedDirectory(string path)
+    internal static void EnsureProtectedDirectory(string path)
     {
         var exists = Directory.Exists(path);
         if (exists)
@@ -2432,7 +2432,7 @@ internal sealed class SessionAgentService : IDisposable
         return security;
     }
 
-    private static void ProtectAgentFile(string path)
+    internal static void ProtectProtectedFile(string path)
     {
         // 先确认不是重解析点，再把所有者改为 Administrators。文件所有者即使
         // 没有显式写权限也能改 DACL，所以不能保留创建者（普通用户）作为所有者。
@@ -2441,7 +2441,7 @@ internal sealed class SessionAgentService : IDisposable
         ValidateProtectedFile(path);
     }
 
-    private static void ValidateProtectedDirectory(string path)
+    internal static void ValidateProtectedDirectory(string path)
     {
         ValidateTrustedOwner(path, isDirectory: true);
         ValidateNotReparsePoint(path, isDirectory: true);
@@ -2458,7 +2458,7 @@ internal sealed class SessionAgentService : IDisposable
             targetType: typeof(SecurityIdentifier)));
     }
 
-    private static void ValidateProtectedFile(string path)
+    internal static void ValidateProtectedFile(string path)
     {
         ValidateTrustedOwner(path, isDirectory: false);
         ValidateNotReparsePoint(path, isDirectory: false);
@@ -2629,7 +2629,7 @@ internal sealed class SessionAgentService : IDisposable
             // 每次复用前重新验证并加固 DACL，防止旧版本或外部工具留下可写 ACL。
             if (protect)
             {
-                ProtectAgentFile(targetPath);
+                ProtectProtectedFile(targetPath);
             }
             try
             {
@@ -2660,7 +2660,7 @@ internal sealed class SessionAgentService : IDisposable
 
         if (protect)
         {
-            ProtectAgentFile(tempPath);
+            ProtectProtectedFile(tempPath);
         }
 
         File.WriteAllBytes(tempPath, buffer);

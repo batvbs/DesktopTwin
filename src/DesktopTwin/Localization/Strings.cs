@@ -651,6 +651,8 @@ internal static class Strings
         Pair("Notify.RelativeMouse.Requested", "游戏鼠标已启用。游戏隐藏光标时自动捕获；按 Alt 操作菜单，Ctrl+Alt 释放鼠标，再点击画面恢复。"),
         Pair("Notify.RelativeMouse.Disabled", "已关闭游戏鼠标（发送鼠标移动）。"),
         Pair("Notify.RelativeMouse.ChannelFailed", "游戏鼠标暂不可用：{0}。普通桌面操作继续，关闭再开启该选项可重试。"),
+        Pair("Notify.RelativeMouse.Limited.Title", "游戏鼠标已降级为普通权限"),
+        Pair("Notify.RelativeMouse.Limited.Message", "输入接收端未能以管理员权限启动，已回退为普通权限：{0}\n\n普通权限游戏仍可用；管理员权限运行的游戏中可能无法注入鼠标移动。"),
         Pair("Notify.SettingsSwitchFailed.Title", "设置切换失败"),
         Pair("Notify.SystemShortcuts.Applying", "RDP 正在自动重新连接，连接完成后系统组合键设置生效。"),
         Pair("Notify.SystemShortcuts.NextConnect", "系统组合键设置已保存，将在下次连接时生效。"),
