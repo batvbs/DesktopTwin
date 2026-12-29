@@ -62,6 +62,38 @@ internal static class WindowNativeMethods
     /// <summary>DWMWA_COLOR_DEFAULT：恢复 DWM 默认边框。</summary>
     internal const uint DwmColorDefault = 0xFFFFFFFF;
 
+    private const int SmCyHScroll = 3;
+    private const int SmCxVScroll = 20;
+
+    /// <summary>按当前 DPI 取横向滚动条高度（物理像素）。</summary>
+    internal static int GetHorizontalScrollBarHeightPixels(uint dpi) =>
+        GetScrollBarMetric(SmCyHScroll, dpi);
+
+    /// <summary>按当前 DPI 取纵向滚动条宽度（物理像素）。</summary>
+    internal static int GetVerticalScrollBarWidthPixels(uint dpi) =>
+        GetScrollBarMetric(SmCxVScroll, dpi);
+
+    private static int GetScrollBarMetric(int index, uint dpi)
+    {
+        try
+        {
+            var value = GetSystemMetricsForDpiCore(index, dpi);
+            if (value > 0)
+            {
+                return value;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // 旧系统没有 GetSystemMetricsForDpi，按 96 DPI 的 17px 比例回退。
+        }
+
+        return (int)Math.Ceiling(17d * dpi / 96d);
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetSystemMetricsForDpi")]
+    private static extern int GetSystemMetricsForDpiCore(int nIndex, uint dpi);
+
     /// <summary>读取窗口原生样式。</summary>
     internal static int GetWindowStyle(IntPtr window) => GetWindowLong32(window, GwlStyle);
 

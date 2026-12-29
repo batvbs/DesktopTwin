@@ -109,6 +109,22 @@ public sealed class DesktopViewport : Decorator
 
         if (!KeepAspectRatio || ForceNoAspectRatio)
         {
+            // 窗口 1:1 显示时 MaxContent 是精确内容尺寸。允许它比视口多出
+            // 不到 1px 的取整余量，避免 WindowsFormsHost 向下取整后比远端
+            // 桌面少 1px 而触发原生滚动条；全屏仍由 ForceNoAspectRatio 接管。
+            if (!ForceNoAspectRatio)
+            {
+                if (double.IsFinite(MaxContentWidth) && MaxContentWidth > 0)
+                {
+                    available.Width = MaxContentWidth;
+                }
+
+                if (double.IsFinite(MaxContentHeight) && MaxContentHeight > 0)
+                {
+                    available.Height = MaxContentHeight;
+                }
+            }
+
             return available;
         }
 

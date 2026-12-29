@@ -335,8 +335,23 @@ public partial class MainWindow : FluentWindow
         }
 
         var dpi = VisualTreeHelper.GetDpi(this);
-        RdpViewport.MaxContentWidth = Math.Max(1, desktop.Width / dpi.DpiScaleX);
-        RdpViewport.MaxContentHeight = Math.Max(1, desktop.Height / dpi.DpiScaleY);
+        var margin = RdpViewport.Margin;
+        var viewportWidthDip = Math.Max(0, DesktopArea.ActualWidth - margin.Left - margin.Right);
+        var viewportHeightDip = Math.Max(0, DesktopArea.ActualHeight - margin.Top - margin.Bottom);
+        var dpiX = (uint)Math.Max(96, Math.Round(dpi.DpiScaleX * 96));
+        var dpiY = (uint)Math.Max(96, Math.Round(dpi.DpiScaleY * 96));
+        var fit = WindowViewportContentFit.Calculate(
+            desktop.Width,
+            desktop.Height,
+            viewportWidthDip,
+            viewportHeightDip,
+            dpi.DpiScaleX,
+            dpi.DpiScaleY,
+            WindowNativeMethods.GetHorizontalScrollBarHeightPixels(dpiY),
+            WindowNativeMethods.GetVerticalScrollBarWidthPixels(dpiX));
+
+        RdpViewport.MaxContentWidth = Math.Max(1, fit.WidthDip);
+        RdpViewport.MaxContentHeight = Math.Max(1, fit.HeightDip);
     }
 
     internal RdpDisplaySettings GetWindowDisplaySettings()
@@ -388,7 +403,11 @@ public partial class MainWindow : FluentWindow
             dpi.DpiScaleX);
     }
 
-    private void OnDesktopAreaSizeChanged(object sender, SizeChangedEventArgs e) => QueueDisplayResize();
+    private void OnDesktopAreaSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        QueueDisplayResize();
+        UpdateViewportContentLimit();
+    }
 
     private void OnDisplayLoginCompleted(object? sender, EventArgs e)
     {
@@ -998,6 +1017,25 @@ public partial class MainWindow : FluentWindow
     }
 
     private bool _removeBlackBarsScheduled;
+    private int _removeBlackBarsGeneration;
+    private bool _allowOversizeWindowForFit;
+    private const int MaxRemoveBlackBarsFitAttempts = 4;
+    private const int RemoveBlackBarsViewportSafetyPixels = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo
+    {
+        public int ReservedX;
+        public int ReservedY;
+        public int MaxSizeX;
+        public int MaxSizeY;
+        public int MaxPositionX;
+        public int MaxPositionY;
+        public int MinTrackX;
+        public int MinTrackY;
+        public int MaxTrackX;
+        public int MaxTrackY;
+    }
 
     /// <summary>
     /// 去除黑边菜单：只调整当前窗口尺寸一次，不建立后续同步。
@@ -1036,6 +1074,8 @@ public partial class MainWindow : FluentWindow
 
     private void ApplyRemoveBlackBars(MainWindowViewModel viewModel)
     {
+        var generation = ++_removeBlackBarsGeneration;
+        _allowOversizeWindowForFit = false;
         if (_isFullscreen
             || WindowState != WindowState.Normal
             || !viewModel.IsRdpConnected
@@ -1073,17 +1113,121 @@ public partial class MainWindow : FluentWindow
                 MaxWidth,
                 MaxHeight);
 
-        if (!result.Changed)
+        if (result.Changed)
+        {
+            AppLog.Info(
+                $"去除黑边：模式={(viewModel.IsAdaptive ? "自适应" : "1:1")}，"
+                + $"窗口 {ActualWidth:0.#}×{ActualHeight:0.#} -> "
+                + $"{result.Width:0.#}×{result.Height:0.#}，变化轴={result.ChangedAxis}。");
+        }
+
+        if (viewModel.IsAdaptive)
+        {
+            if (result.Changed)
+            {
+                Width = result.Width;
+                Height = result.Height;
+            }
+
+            return;
+        }
+
+        // 1:1 下先按公式调整，布局完成后用实际物理像素复验并按差额补齐。
+        // 任意 DPI 下 WPF 外框/边距取整都可能让一次计算的结果差 1~2px。
+        // 远端桌面大于屏幕时允许窗口超出屏幕，避免被系统最大尺寸 clamp。
+        _allowOversizeWindowForFit = true;
+        if (result.Changed)
+        {
+            Width = result.Width;
+            Height = result.Height;
+        }
+
+        ScheduleRemoveBlackBarsFitCheck(viewModel, desktopSize, generation, 0);
+    }
+
+    private void ScheduleRemoveBlackBarsFitCheck(
+        MainWindowViewModel viewModel,
+        DrawingSize desktopSize,
+        int generation,
+        int attempt)
+    {
+        _ = Dispatcher.BeginInvoke(
+            new Action(() => VerifyRemoveBlackBarsFit(viewModel, desktopSize, generation, attempt)),
+            DispatcherPriority.Loaded);
+    }
+
+    private void VerifyRemoveBlackBarsFit(
+        MainWindowViewModel viewModel,
+        DrawingSize desktopSize,
+        int generation,
+        int attempt)
+    {
+        if (generation != _removeBlackBarsGeneration)
         {
             return;
         }
 
+        if (_isFullscreen
+            || !IsLoaded
+            || viewModel.IsAdaptive
+            || !viewModel.IsRdpConnected
+            || !RdpHost.LoginComplete)
+        {
+            _allowOversizeWindowForFit = false;
+            return;
+        }
+
+        var currentDesktop = RdpHost.ReadReportedDesktopSize()
+                             ?? _childSessionService.RenderedDesktopSize;
+        if (currentDesktop != desktopSize)
+        {
+            _allowOversizeWindowForFit = false;
+            return;
+        }
+
+        UpdateLayout();
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var margin = RdpViewport.Margin;
+        var viewportWidthDip = Math.Max(0, DesktopArea.ActualWidth - margin.Left - margin.Right);
+        var viewportHeightDip = Math.Max(0, DesktopArea.ActualHeight - margin.Top - margin.Bottom);
+        var viewportWidthPx = (int)Math.Floor(viewportWidthDip * dpi.DpiScaleX + 1e-6);
+        var viewportHeightPx = (int)Math.Floor(viewportHeightDip * dpi.DpiScaleY + 1e-6);
+        var desiredWidthPx = desktopSize.Width + RemoveBlackBarsViewportSafetyPixels;
+        var desiredHeightPx = desktopSize.Height + RemoveBlackBarsViewportSafetyPixels;
+        var shortfallWidth = Math.Max(0, desiredWidthPx - viewportWidthPx);
+        var shortfallHeight = Math.Max(0, desiredHeightPx - viewportHeightPx);
+
+        if (shortfallWidth == 0 && shortfallHeight == 0)
+        {
+            _allowOversizeWindowForFit = false;
+            AppLog.Info(
+                $"去除黑边完成：视口 {viewportWidthPx}×{viewportHeightPx}px，"
+                + $"桌面 {desktopSize.Width}×{desktopSize.Height}px。");
+            return;
+        }
+
+        if (attempt >= MaxRemoveBlackBarsFitAttempts)
+        {
+            _allowOversizeWindowForFit = false;
+            AppLog.Warn(
+                $"去除黑边未能补足视口：当前视口 {viewportWidthPx}×{viewportHeightPx}px，"
+                + $"需要至少 {desiredWidthPx}×{desiredHeightPx}px。");
+            return;
+        }
+
+        var growWidth = shortfallWidth > 0
+            ? (shortfallWidth + 0.5d) / dpi.DpiScaleX
+            : 0;
+        var growHeight = shortfallHeight > 0
+            ? (shortfallHeight + 0.5d) / dpi.DpiScaleY
+            : 0;
         AppLog.Info(
-            $"去除黑边：模式={(viewModel.IsAdaptive ? "自适应" : "1:1")}，"
-            + $"窗口 {ActualWidth:0.#}×{ActualHeight:0.#} -> "
-            + $"{result.Width:0.#}×{result.Height:0.#}，变化轴={result.ChangedAxis}。");
-        Width = result.Width;
-        Height = result.Height;
+            $"去除黑边校正：视口 {viewportWidthPx}×{viewportHeightPx}px，"
+            + $"目标至少 {desiredWidthPx}×{desiredHeightPx}px，"
+            + $"窗口增加 {growWidth:0.##}×{growHeight:0.##}。");
+        Width += growWidth;
+        Height += growHeight;
+        ScheduleRemoveBlackBarsFitCheck(viewModel, desktopSize, generation, attempt + 1);
     }
 
     /// <summary>
@@ -1995,11 +2139,26 @@ public partial class MainWindow : FluentWindow
         ref bool handled)
     {
         const int WmSetCursor = 0x0020;
+        const int WmGetMinMaxInfo = 0x0024;
         const int WmDisplayChange = 0x007E;
         const int WmExitSizeMove = 0x0232;
         const int WmNcCalcSize = 0x0083;
         const int WmNcHitTest = 0x0084;
         const int HtClient = 1;
+
+        if (message == WmGetMinMaxInfo
+            && _allowOversizeWindowForFit
+            && !_isFullscreen
+            && lParam != IntPtr.Zero)
+        {
+            // 1:1 去除黑边需要窗口在物理像素上容纳远端桌面；桌面大于屏幕时
+            // 允许窗口超出屏幕，避免被系统默认 MaxTrackSize 夹回屏幕内。
+            var info = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+            const int OversizeLimit = 32767;
+            info.MaxTrackX = Math.Max(info.MaxTrackX, OversizeLimit);
+            info.MaxTrackY = Math.Max(info.MaxTrackY, OversizeLimit);
+            Marshal.StructureToPtr(info, lParam, false);
+        }
 
         if (_isFullscreen)
         {
