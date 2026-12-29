@@ -1897,6 +1897,8 @@ public partial class MainWindow : FluentWindow
         var desktopHeight = desktopSize.Height;
         var client = RdpHost.ClientSize;
         var dpi = VisualTreeHelper.GetDpi(this);
+        var areaWidth = monitorWidth / dpi.DpiScaleX;
+        var areaHeight = monitorHeight / dpi.DpiScaleY;
         // 刚进全屏时控件还没重新布局，ClientSize 仍是窗口模式的大小；
         // 这时先用显示器尺寸判断，布局完成后再用真实客户区复核。
         var fitWidth = useMeasuredClient && client.Width > 0 ? client.Width : monitorWidth;
@@ -1932,20 +1934,33 @@ public partial class MainWindow : FluentWindow
 
         // 自动分辨率还停留在旧尺寸时，直接按 1:1 居中/裁剪，不启用 SmartSizing：
         // 旧桌面和新显示器比例可能不同，缩放会让画面在切换瞬间被拉伸。
-        // 黑边或右侧/下边裁剪都可以接受；自动分辨率的请求目标按视口/主桌面计算，
-        // 不受这里的 1:1 布局影响。
-        if (session.AutomaticDesktopSize
-            && (desktopWidth != monitorWidth || desktopHeight != monitorHeight))
+        // 比较的是实际请求/确认的归一化目标（含偶数宽度和限幅），不能拿原始
+        // monitorWidth 比较——否则奇数宽度显示器会永远差 1px，卡在等待分支。
+        if (session.AutomaticDesktopSize)
         {
-            _childSessionService.SetSmartSizing(false, persist: false);
-            RdpFormsHost.Margin = ComputeFullscreenOneToOneMargin(
-                desktopWidth,
-                desktopHeight,
-                effectiveClientWidth,
-                effectiveClientHeight,
-                dpi);
-            AppLog.Info("全屏缩放选择：自动分辨率等待切换 → 1:1 居中/裁剪，不缩放。");
-            return;
+            var mainDesktop = session.UsesMainDesktopAutomaticSize
+                ? _childSessionService.DesktopSize
+                : (DrawingSize?)null;
+            var expected = ResolveFullscreenAutomaticTarget(
+                session.UsesMainDesktopAutomaticSize,
+                monitorWidth,
+                monitorHeight,
+                dpi,
+                mainDesktop);
+            if (desktopWidth != expected.Width || desktopHeight != expected.Height)
+            {
+                _childSessionService.SetSmartSizing(false, persist: false);
+                RdpFormsHost.Margin = ComputeFullscreenOneToOneMargin(
+                    desktopWidth,
+                    desktopHeight,
+                    effectiveClientWidth,
+                    effectiveClientHeight,
+                    dpi);
+                AppLog.Info(
+                    $"全屏缩放选择：自动分辨率等待切换 → 1:1 居中/裁剪，不缩放"
+                    + $"（当前 {desktopWidth}×{desktopHeight}，目标 {expected.Width}×{expected.Height}）。");
+                return;
+            }
         }
 
         // 规则 1：分辨率与客户区都完全一致，1:1 铺满。
@@ -1985,21 +2000,17 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        var areaWidth = monitorWidth / dpi.DpiScaleX;
-        var areaHeight = monitorHeight / dpi.DpiScaleY;
-
-        // 规则 2：屏幕和客户区都足够大且用户选了 1:1，按原始像素居中、四周留黑边。
         // 规则 2：实际客户区能完整容纳桌面，且用户没有要求自适应 → 1:1 原样居中。
         // 不能只看显示器尺寸：客户区少 1px 时 1:1 会让控件出现滚动条。
         if (desktopFitsTarget && !session.SmartSizing)
         {
             _childSessionService.SetSmartSizing(false, persist: false);
-
-            var contentWidth = desktopWidth / dpi.DpiScaleX;
-            var contentHeight = desktopHeight / dpi.DpiScaleY;
-            var insetX = Math.Max(0d, (areaWidth - contentWidth) / 2);
-            var insetY = Math.Max(0d, (areaHeight - contentHeight) / 2);
-            RdpFormsHost.Margin = new Thickness(insetX, insetY, insetX, insetY);
+            RdpFormsHost.Margin = ComputeFullscreenOneToOneMargin(
+                desktopWidth,
+                desktopHeight,
+                effectiveClientWidth,
+                effectiveClientHeight,
+                dpi);
             AppLog.Info("全屏缩放选择：屏幕覆盖且自适应关闭 → 1:1 居中。");
             return;
         }
@@ -2078,19 +2089,46 @@ public partial class MainWindow : FluentWindow
         return new Thickness(left, top, right, bottom);
     }
 
+    internal static DrawingSize ResolveFullscreenAutomaticTarget(
+        bool usesMainDesktopAutomaticSize,
+        int monitorWidth,
+        int monitorHeight,
+        DpiScale dpi,
+        DrawingSize? mainDesktopSize = null)
+    {
+        if (usesMainDesktopAutomaticSize)
+        {
+            var main = mainDesktopSize is { Width: > 0, Height: > 0 } size
+                ? size
+                : new DrawingSize(monitorWidth, monitorHeight);
+            return RdpDisplaySettings.FromClientPixels(
+                main.Width,
+                main.Height,
+                dpi.DpiScaleX).DesktopSize;
+        }
+
+        var widthDip = dpi.DpiScaleX > 0 ? monitorWidth / dpi.DpiScaleX : monitorWidth;
+        var heightDip = dpi.DpiScaleY > 0 ? monitorHeight / dpi.DpiScaleY : monitorHeight;
+        return RdpDisplaySettings.FromViewport(widthDip, heightDip, dpi.DpiScaleX).DesktopSize;
+    }
+
     private static (double Start, double End) ComputeAxisMargin(
         int desktop,
         int available,
         double scale)
     {
-        var delta = available - desktop;
+        // 多留 1 物理像素：WindowsFormsHost 把 DIP 乘 DPI 后向下取整，
+        // 按桌面原尺寸设 margin 可能刚好少 1px，触发 ActiveX 原生滚动条。
+        const int roundSafetyPixels = 1;
+        var targetContent = desktop + roundSafetyPixels;
+        var delta = available - targetContent;
         if (delta >= 0)
         {
             var inset = delta / 2d / scale;
             return (inset, inset);
         }
 
-        // 桌面比可用区域大：只裁右侧/下边，避免滚动条。
+        // 桌面比可用区域大（或只差取整余量）：只裁右侧/下边，避免滚动条。
         return (0, delta / scale);
     }
 
