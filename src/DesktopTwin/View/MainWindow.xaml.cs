@@ -1019,6 +1019,7 @@ public partial class MainWindow : FluentWindow
     private bool _removeBlackBarsScheduled;
     private int _removeBlackBarsGeneration;
     private bool _allowOversizeWindowForFit;
+    private bool _nativeCaptureOversizeAllowed;
     private const int MaxRemoveBlackBarsFitAttempts = 4;
     private const int RemoveBlackBarsViewportSafetyPixels = 2;
 
@@ -1071,6 +1072,13 @@ public partial class MainWindow : FluentWindow
 
         ApplyRemoveBlackBars(viewModel);
     }
+
+    /// <summary>
+    /// MCP native 截图会像“去除黑边”一样临时放大窗口；桌面大于屏幕时
+    /// 同样需要放宽 WM_GETMINMAXINFO 的最大跟踪尺寸。
+    /// </summary>
+    internal void SetNativeCaptureOversizeAllowed(bool allowed) =>
+        _nativeCaptureOversizeAllowed = allowed;
 
     private void ApplyRemoveBlackBars(MainWindowViewModel viewModel)
     {
@@ -2185,7 +2193,7 @@ public partial class MainWindow : FluentWindow
         const int HtClient = 1;
 
         if (message == WmGetMinMaxInfo
-            && _allowOversizeWindowForFit
+            && (_allowOversizeWindowForFit || _nativeCaptureOversizeAllowed)
             && !_isFullscreen
             && lParam != IntPtr.Zero)
         {

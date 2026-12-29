@@ -79,6 +79,29 @@ public sealed class ChildSessionScreenshotMappingTests
     }
 
     [Fact]
+    public void 一比一全桌面在控件略大于桌面时仍返回完整桌面()
+    {
+        var ok = ChildSessionService.TryMapScreenshotRegion(
+            smartSizing: false,
+            desktopWidth: 1600,
+            desktopHeight: 900,
+            hostWidth: 1601,
+            hostHeight: 901,
+            left: 0,
+            top: 0,
+            width: 1600,
+            height: 900,
+            out var region,
+            out var viewportOnly,
+            out var error);
+
+        Assert.True(ok);
+        Assert.Null(error);
+        Assert.False(viewportOnly);
+        Assert.Equal(new Rectangle(0, 0, 1600, 900), region);
+    }
+
+    [Fact]
     public void 一比一超出视口的区域被拒绝()
     {
         var ok = ChildSessionService.TryMapScreenshotRegion(

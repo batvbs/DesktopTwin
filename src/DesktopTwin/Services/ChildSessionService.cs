@@ -2849,16 +2849,15 @@ public sealed class ChildSessionService : IDisposable
                 return ScreenshotFailure("截图区域必须完全位于分身桌面内。");
             }
 
-            if (nativeApplied
-                && (Math.Abs(host.Width - desktopSize.Width) > 2
-                    || Math.Abs(host.Height - desktopSize.Height) > 2))
+            if (nativeApplied && !IsHostReadyForNativeCapture(host, desktopSize))
             {
-                // 等待期间自动分辨率又变了，当前视口不再是 1:1 原生截图。
+                // 等待期间自动分辨率又变了，或控件客户区仍小于桌面（会出现
+                // 原生滚动条/缺边），当前画面不能再当作 1:1 原生截图。
                 // 回退到视口画面，并让 finally 恢复临时调整过的窗口几何。
                 nativeApplied = false;
                 warning = string.IsNullOrWhiteSpace(warning)
-                    ? "截图期间桌面尺寸发生变化，已返回当前视口画面。"
-                    : warning + " 截图期间桌面尺寸发生变化，已返回当前视口画面。";
+                    ? "截图期间桌面尺寸或 RDP 控件尺寸发生变化，已返回当前视口画面。"
+                    : warning + " 截图期间桌面尺寸或 RDP 控件尺寸发生变化，已返回当前视口画面。";
             }
 
             DrawingRectangle controlCrop;
@@ -3106,69 +3105,81 @@ public sealed class ChildSessionService : IDisposable
         return true;
     }
 
+    private static bool IsHostReadyForNativeCapture(RdpActiveXHost host, DrawingSize desktopSize) =>
+        host.ClientSize.Width >= desktopSize.Width
+        && host.ClientSize.Height >= desktopSize.Height
+        && host.Width <= desktopSize.Width + 2
+        && host.Height <= desktopSize.Height + 2;
+
     private async Task<bool> TryResizeForNativeCaptureAsync(
-        Window window,
+        MainWindow window,
         RdpActiveXHost host,
         IntPtr hwnd,
         DrawingSize desktopSize,
         CancellationToken cancellationToken)
     {
-        for (var attempt = 0; attempt < 4; attempt++)
+        window.SetNativeCaptureOversizeAllowed(true);
+        try
         {
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                window.UpdateLayout();
+                if (IsHostReadyForNativeCapture(host, desktopSize))
+                {
+                    return true;
+                }
+
+                var physicalWidth = host.Width;
+                var physicalHeight = host.Height;
+                if (!ChildSessionNativeMethods.TryGetWindowRect(
+                        hwnd,
+                        out var windowLeft,
+                        out var windowTop,
+                        out var windowWidth,
+                        out var windowHeight)
+                    || !ChildSessionNativeMethods.TryGetClientRect(hwnd, out var clientWidth, out var clientHeight)
+                    || !ChildSessionNativeMethods.TryGetClientOrigin(hwnd, out var clientLeft, out var clientTop))
+                {
+                    return false;
+                }
+
+                var hostScreen = host.PointToScreen(System.Drawing.Point.Empty);
+                var hostLeft = hostScreen.X - clientLeft;
+                var hostTop = hostScreen.Y - clientTop;
+                var hostRight = clientWidth - hostLeft - physicalWidth;
+                var hostBottom = clientHeight - hostTop - physicalHeight;
+                var desiredClientWidth = desktopSize.Width + Math.Max(0, hostLeft) + Math.Max(0, hostRight);
+                var desiredClientHeight = desktopSize.Height + Math.Max(0, hostTop) + Math.Max(0, hostBottom);
+                var desiredWindowWidth = desiredClientWidth + (windowWidth - clientWidth);
+                var desiredWindowHeight = desiredClientHeight + (windowHeight - clientHeight);
+                if (desiredWindowWidth <= 0
+                    || desiredWindowHeight <= 0
+                    || desiredWindowWidth > 16384
+                    || desiredWindowHeight > 16384)
+                {
+                    return false;
+                }
+
+                if (!ChildSessionNativeMethods.TrySetWindowRect(
+                        hwnd,
+                        windowLeft,
+                        windowTop,
+                        desiredWindowWidth,
+                        desiredWindowHeight))
+                {
+                    return false;
+                }
+
+                await Task.Delay(200, cancellationToken).ConfigureAwait(true);
+            }
+
             window.UpdateLayout();
-            var physicalWidth = host.Width;
-            var physicalHeight = host.Height;
-            if (Math.Abs(physicalWidth - desktopSize.Width) <= 1
-                && Math.Abs(physicalHeight - desktopSize.Height) <= 1)
-            {
-                return true;
-            }
-
-            if (!ChildSessionNativeMethods.TryGetWindowRect(
-                    hwnd,
-                    out var windowLeft,
-                    out var windowTop,
-                    out var windowWidth,
-                    out var windowHeight)
-                || !ChildSessionNativeMethods.TryGetClientRect(hwnd, out var clientWidth, out var clientHeight)
-                || !ChildSessionNativeMethods.TryGetClientOrigin(hwnd, out var clientLeft, out var clientTop))
-            {
-                return false;
-            }
-
-            var hostScreen = host.PointToScreen(System.Drawing.Point.Empty);
-            var hostLeft = hostScreen.X - clientLeft;
-            var hostTop = hostScreen.Y - clientTop;
-            var hostRight = clientWidth - hostLeft - physicalWidth;
-            var hostBottom = clientHeight - hostTop - physicalHeight;
-            var desiredClientWidth = desktopSize.Width + Math.Max(0, hostLeft) + Math.Max(0, hostRight);
-            var desiredClientHeight = desktopSize.Height + Math.Max(0, hostTop) + Math.Max(0, hostBottom);
-            var desiredWindowWidth = desiredClientWidth + (windowWidth - clientWidth);
-            var desiredWindowHeight = desiredClientHeight + (windowHeight - clientHeight);
-            if (desiredWindowWidth <= 0
-                || desiredWindowHeight <= 0
-                || desiredWindowWidth > 16384
-                || desiredWindowHeight > 16384)
-            {
-                return false;
-            }
-
-            if (!ChildSessionNativeMethods.TrySetWindowRect(
-                    hwnd,
-                    windowLeft,
-                    windowTop,
-                    desiredWindowWidth,
-                    desiredWindowHeight))
-            {
-                return false;
-            }
-
-            await Task.Delay(200, cancellationToken).ConfigureAwait(true);
+            return IsHostReadyForNativeCapture(host, desktopSize);
         }
-
-        window.UpdateLayout();
-        return Math.Abs(host.Width - desktopSize.Width) <= 2
-               && Math.Abs(host.Height - desktopSize.Height) <= 2;
+        finally
+        {
+            window.SetNativeCaptureOversizeAllowed(false);
+        }
     }
 
     private static bool TryGetRdpControlCrop(
