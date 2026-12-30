@@ -15,8 +15,8 @@
 
 | 文件 | 说明 |
 |---|---|
-| `DesktopTwin-0.6.1-EN.lng` | 英文译文，780 条满译。 |
-| `DesktopTwin-0.6.1-JA.lng` | 日文译文，780 条满译。 |
+| `DesktopTwin-0.6.2-EN.lng` | 英文译文，782 条满译。 |
+| `DesktopTwin-0.6.2-JA.lng` | 日文译文，782 条满译。 |
 
 文件名里的版本号表示**它对应的程序版本**。键会随版本增减，译文落后不影响运行——
 没翻到的键回退中文，见下面[「键缺失怎么办」](#键缺失怎么办)。
@@ -63,7 +63,7 @@ Menu.LaunchTarget=Launch in the twin now
 看日志 `%AppData%\DesktopTwin\logs\desktop-twin-*.log`：
 
 ```
-已加载界面语言文件 …\DesktopTwin.lng（780 条，共 780 条内置文字）
+已加载界面语言文件 …\DesktopTwin.lng（782 条，共 782 条内置文字）
 ```
 
 - 条数 = 你文件里有效条数；括号里第二个数是程序内置的总条数；
@@ -101,7 +101,7 @@ Menu.LaunchTarget=Launch in the twin now
 
 欢迎把译文提交回仓库：
 
-1. 放到本目录，命名 `<程序名>-<版本>-<语言>.lng`，例如 `DesktopTwin-0.6.1-JA.lng`
+1. 放到本目录，命名 `<程序名>-<版本>-<语言>.lng`，例如 `DesktopTwin-0.6.2-JA.lng`
    （语言用 ISO 639-1 两字母码，大写）；
 2. 文件开头的注释里写明**译名**、**对应版本**、**条数**，有译者署名也可以；
 3. 提 Pull Request 即可。
