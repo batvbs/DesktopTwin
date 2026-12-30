@@ -63,7 +63,7 @@ internal static class WindowNativeMethods
     internal const uint DwmColorDefault = 0xFFFFFFFF;
 
     private const int SmCyHScroll = 3;
-    private const int SmCxVScroll = 20;
+    private const int SmCxVScroll = 2;
 
     /// <summary>按当前 DPI 取横向滚动条高度（物理像素）。</summary>
     internal static int GetHorizontalScrollBarHeightPixels(uint dpi) =>

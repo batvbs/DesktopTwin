@@ -198,6 +198,40 @@ public sealed class WindowViewportContentFitTests
     }
 
     [Fact]
+    public void SingleAxisReservationNeverPushesContentBeyondViewport()
+    {
+        var fit = WindowViewportContentFit.Calculate(
+            desktopWidthPx: 1600,
+            desktopHeightPx: 900,
+            viewportWidthDip: 1000,
+            viewportHeightDip: 900,
+            dpiScaleX: 1,
+            dpiScaleY: 1,
+            horizontalScrollBarHeightPx: 17,
+            verticalScrollBarWidthPx: 17);
+
+        Assert.True(fit.HorizontalOverflow);
+        Assert.False(fit.VerticalOverflow);
+        Assert.True(fit.HeightDip <= 900);
+        Assert.Equal(900, fit.HeightDip, 3);
+
+        var vertical = WindowViewportContentFit.Calculate(
+            desktopWidthPx: 1600,
+            desktopHeightPx: 900,
+            viewportWidthDip: 1600,
+            viewportHeightDip: 500,
+            dpiScaleX: 1,
+            dpiScaleY: 1,
+            horizontalScrollBarHeightPx: 17,
+            verticalScrollBarWidthPx: 17);
+
+        Assert.False(vertical.HorizontalOverflow);
+        Assert.True(vertical.VerticalOverflow);
+        Assert.True(vertical.WidthDip <= 1600);
+        Assert.Equal(1600, vertical.WidthDip, 3);
+    }
+
+    [Fact]
     public void WindowDesktopViewportUsesExactContentSizeWithRoundingSlack() => RunOnSta(() =>
     {
         var child = new System.Windows.Controls.Border();

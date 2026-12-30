@@ -80,15 +80,22 @@ internal static class WindowViewportContentFit
         {
             heightDip = viewportHeightDip;
         }
+        else if (horizontalOverflow)
+        {
+            // 只有预留滚动条的空间确实放得下时才扩大内容高度；放不下就按视口
+            // 实际高度布局，让第二条滚动条出现，而不是把控件顶到视口外面。
+            var reservedHeightDip = (desktopHeightPx + 1d + horizontalScrollBarHeightPx) / dpiScaleY;
+            heightDip = Math.Min(reservedHeightDip, viewportHeightDip);
+        }
         else
         {
-            var reserveHeight = horizontalOverflow ? horizontalScrollBarHeightPx : 0;
-            heightDip = (desktopHeightPx + 1d + reserveHeight) / dpiScaleY;
+            heightDip = (desktopHeightPx + 1d) / dpiScaleY;
         }
 
         if (verticalOverflow && !horizontalOverflow)
         {
-            widthDip = (desktopWidthPx + 1d + verticalScrollBarWidthPx) / dpiScaleX;
+            var reservedWidthDip = (desktopWidthPx + 1d + verticalScrollBarWidthPx) / dpiScaleX;
+            widthDip = Math.Min(reservedWidthDip, viewportWidthDip);
         }
 
         return new WindowViewportContentFitResult(
