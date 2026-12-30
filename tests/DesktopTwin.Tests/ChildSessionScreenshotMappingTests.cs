@@ -101,6 +101,72 @@ public sealed class ChildSessionScreenshotMappingTests
         Assert.Equal(new Rectangle(0, 0, 1600, 900), region);
     }
 
+    [Theory]
+    [InlineData(1920, 1080, 2.25)]
+    [InlineData(1600, 900, 1.5)]
+    [InlineData(1366, 768, 208d / 96d)]
+    public void 自适应原生截图目标在取整误差下于重试次数内收敛(
+        int desktopWidth,
+        int desktopHeight,
+        double scale)
+    {
+        var desktop = new Size(desktopWidth, desktopHeight);
+        var clientWidth = 1000d;
+        var clientHeight = 800d;
+        var aspectRatio = (double)desktopWidth / desktopHeight;
+        var reached = false;
+
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var availableWidthDip = Math.Max(0, clientWidth / scale - 6);
+            var availableHeightDip = Math.Max(0, clientHeight / scale - 3);
+            var contentWidthDip = Math.Min(availableWidthDip, availableHeightDip * aspectRatio);
+            var contentHeightDip = contentWidthDip / aspectRatio;
+            var hostWidth = (int)Math.Floor(contentWidthDip * scale);
+            var hostHeight = (int)Math.Floor(contentHeightDip * scale);
+            var hostLeft = Math.Max(0, (int)Math.Floor((clientWidth - hostWidth) / 2));
+            var hostTop = Math.Max(0, (int)Math.Floor((clientHeight - hostHeight) / 2));
+            var hostRight = Math.Max(0, (int)Math.Ceiling(clientWidth - hostWidth - hostLeft));
+            var hostBottom = Math.Max(0, (int)Math.Ceiling(clientHeight - hostHeight - hostTop));
+
+            if (ChildSessionService.IsHostReadyForNativeCapture(
+                    hostWidth,
+                    hostHeight,
+                    hostWidth,
+                    hostHeight,
+                    desktop))
+            {
+                reached = true;
+                break;
+            }
+
+            var target = ChildSessionService.CalculateNativeCaptureClientSize(
+                desktop,
+                hostLeft,
+                hostTop,
+                hostRight,
+                hostBottom,
+                smartSizing: true);
+            clientWidth = target.Width;
+            clientHeight = target.Height;
+        }
+
+        Assert.True(reached, $"{desktopWidth}×{desktopHeight}@{scale:0.###} 未在 4 次内收敛");
+    }
+
+    [Fact]
+    public void 原生截图客户区目标仅在自适应模式增加取整余量()
+    {
+        var desktop = new Size(1600, 900);
+        var smart = ChildSessionService.CalculateNativeCaptureClientSize(
+            desktop, 4, 2, 4, 2, smartSizing: true);
+        var oneToOne = ChildSessionService.CalculateNativeCaptureClientSize(
+            desktop, 4, 2, 4, 2, smartSizing: false);
+
+        Assert.Equal(new Size(1609, 905), smart);
+        Assert.Equal(new Size(1608, 904), oneToOne);
+    }
+
     [Fact]
     public void 一比一超出视口的区域被拒绝()
     {

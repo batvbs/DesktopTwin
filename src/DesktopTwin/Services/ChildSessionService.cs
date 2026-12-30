@@ -3106,10 +3106,43 @@ public sealed class ChildSessionService : IDisposable
     }
 
     private static bool IsHostReadyForNativeCapture(RdpActiveXHost host, DrawingSize desktopSize) =>
-        host.ClientSize.Width >= desktopSize.Width
-        && host.ClientSize.Height >= desktopSize.Height
-        && host.Width <= desktopSize.Width + 2
-        && host.Height <= desktopSize.Height + 2;
+        IsHostReadyForNativeCapture(
+            host.Width,
+            host.Height,
+            host.ClientSize.Width,
+            host.ClientSize.Height,
+            desktopSize);
+
+    internal static bool IsHostReadyForNativeCapture(
+        int hostWidth,
+        int hostHeight,
+        int clientWidth,
+        int clientHeight,
+        DrawingSize desktopSize) =>
+        clientWidth >= desktopSize.Width
+        && clientHeight >= desktopSize.Height
+        && hostWidth <= desktopSize.Width + 2
+        && hostHeight <= desktopSize.Height + 2;
+
+    /// <summary>
+    /// 计算把 RDP 控件调整到桌面尺寸所需的窗口客户区大小。
+    /// 自适应模式下视口会按桌面比例等比缩放内容，且 WindowsFormsHost 的
+    /// DIP→像素截断可能让控件比桌面少 1px；仅扩大窗口宽度无法让等比内容变大，
+    /// 因此额外留 1px 取整余量。
+    /// </summary>
+    internal static DrawingSize CalculateNativeCaptureClientSize(
+        DrawingSize desktopSize,
+        int hostLeft,
+        int hostTop,
+        int hostRight,
+        int hostBottom,
+        bool smartSizing)
+    {
+        var roundingMargin = smartSizing ? 1 : 0;
+        return new DrawingSize(
+            desktopSize.Width + roundingMargin + Math.Max(0, hostLeft) + Math.Max(0, hostRight),
+            desktopSize.Height + roundingMargin + Math.Max(0, hostTop) + Math.Max(0, hostBottom));
+    }
 
     private async Task<bool> TryResizeForNativeCaptureAsync(
         MainWindow window,
@@ -3148,10 +3181,15 @@ public sealed class ChildSessionService : IDisposable
                 var hostTop = hostScreen.Y - clientTop;
                 var hostRight = clientWidth - hostLeft - physicalWidth;
                 var hostBottom = clientHeight - hostTop - physicalHeight;
-                var desiredClientWidth = desktopSize.Width + Math.Max(0, hostLeft) + Math.Max(0, hostRight);
-                var desiredClientHeight = desktopSize.Height + Math.Max(0, hostTop) + Math.Max(0, hostBottom);
-                var desiredWindowWidth = desiredClientWidth + (windowWidth - clientWidth);
-                var desiredWindowHeight = desiredClientHeight + (windowHeight - clientHeight);
+                var targetClient = CalculateNativeCaptureClientSize(
+                    desktopSize,
+                    hostLeft,
+                    hostTop,
+                    hostRight,
+                    hostBottom,
+                    host.ConfirmedSmartSizing == true);
+                var desiredWindowWidth = targetClient.Width + (windowWidth - clientWidth);
+                var desiredWindowHeight = targetClient.Height + (windowHeight - clientHeight);
                 if (desiredWindowWidth <= 0
                     || desiredWindowHeight <= 0
                     || desiredWindowWidth > 16384
