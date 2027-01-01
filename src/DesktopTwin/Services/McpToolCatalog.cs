@@ -52,13 +52,43 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_status",
-                "Return one consolidated status object: child-session state, whether the in-session agent is reachable, desktop geometry/cursor/DPI from the agent, plus warnings. With operationId, return that background operation instead. Use this when a call fails and you need to decide whether to start, reconnect or retry.",
+                "Return one consolidated status object: child-session state, whether the in-session agent is reachable, desktop geometry/cursor/DPI from the agent, plus warnings, paused state and recent operations. With operationId, return that background terminal operation or desktop_act/desktop_procedure_run receipt. Use this when a call fails and you need to decide whether to start, reconnect or retry.",
                 """
                 {"type":"object","properties":{"operationId":{"type":"string","minLength":1}},"additionalProperties":false}
                 """),
             Tool(
+                "desktop_operation_cancel",
+                "Request cancellation of a running desktop_act or desktop_procedure_run that was started with operationId. Cancelling releases held inputs through the normal cancel path and records the receipt as cancelled; an already finished operation is returned unchanged with alreadyCompleted=true. Optional waitMs (0-10000, default 2000) waits briefly for the cancelled operation to settle.",
+                """
+                {"type":"object","properties":{"operationId":{"type":"string","minLength":1},"waitMs":{"type":"integer","minimum":0,"maximum":10000,"default":2000}},"required":["operationId"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_batch",
+                "Run up to 20 whitelisted MCP tools in one call, in order. Each step is {tool, arguments}; desktop_batch cannot nest itself and rejects terminal, session, browser, procedure, elevation and control/status tools. Image blocks returned by nested observe/screenshot calls are collected on the outer response; nested results are JSON payloads in steps[i].result. Stops at the first failing step unless stopOnError=false. A failure sets isError=true while still returning executed steps and ran/of counts.",
+                """
+                {"type":"object","properties":{"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"tool":{"type":"string","minLength":1},"arguments":{"type":"object","additionalProperties":true}},"required":["tool"],"additionalProperties":false}},"stopOnError":{"type":"boolean","default":true}},"required":["steps"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_doctor",
                 "Collect diagnostics in one call: app version, session state, agent availability and desktop info, log directory, and warnings. Use it when tools fail or return empty screenshots.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_pause",
+                "Pause MCP automation for human takeover. Releases every held keyboard key and mouse button lease in the child session (via the agent), then rejects state-changing automation tools with paused until desktop_resume. Read-only tools, session management, desktop_release_inputs, desktop_pause and desktop_resume remain available. Pause is in-memory for the current MCP server lifetime.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_resume",
+                "Resume MCP automation after desktop_pause. Does not replay or restore released inputs; observe the desktop again before continuing.",
+                """
+                {"type":"object","properties":{},"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_release_inputs",
+                "Release every held keyboard key and mouse button lease in the child session without pausing automation. Returns the released keys/buttons (and any release errors).",
                 """
                 {"type":"object","properties":{},"additionalProperties":false}
                 """),
@@ -202,9 +232,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_mouse_button",
-                "Press or release a mouse button without moving the pointer. Use action=down, then move/other calls, then action=up for drags that span multiple tool calls.",
+                "Press or release a mouse button without moving the pointer. Use action=down, then move/other calls, then action=up for drags that span multiple tool calls. For action=down a lease is created (leaseMs 1000-120000, default 10000) and automatically released on expiry; renew=true with action=down extends the existing lease without pressing again.",
                 """
-                {"type":"object","properties":{"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"action":{"type":"string","enum":["down","up"]}},"required":["action"],"additionalProperties":false}
+                {"type":"object","properties":{"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"action":{"type":"string","enum":["down","up"]},"leaseMs":{"type":"integer","minimum":1000,"maximum":120000},"renew":{"type":"boolean","default":false}},"required":["action"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_type",
@@ -214,9 +244,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_keyboard_key",
-                "Press, release or hold a keyboard key in the child desktop. Common key names such as Enter, Tab, Escape, F5, Left and letters are accepted. With windowId, that window is restored and activated first.",
+                "Press, release or hold a keyboard key in the child desktop. Common key names such as Enter, Tab, Escape, F5, Left and letters are accepted. With windowId, that window is restored and activated first. For action=down a lease is created (leaseMs 1000-120000, default 10000) and automatically released on expiry; pass renew=true with action=down to extend the existing lease without sending another key-down, and action=up to release immediately.",
                 """
-                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["key"],"additionalProperties":false}
+                {"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","down","up"],"default":"press"},"repeat":{"type":"integer","minimum":1,"maximum":100,"default":1},"holdMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"leaseMs":{"type":"integer","minimum":1000,"maximum":120000},"renew":{"type":"boolean","default":false},"windowId":{"type":"integer","minimum":1},"activate":{"type":"boolean","default":true}},"required":["key"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_keyboard_hotkey",
@@ -226,7 +256,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_window_list",
-                "List top-level windows on the child desktop with windowId, process id, title, class name, bounds, appKind, controllable (yes/no/unknown) and backgroundDelivery support for click and text.",
+                "List top-level windows on the child desktop with windowId, process id, title, class name, bounds, ownerWindowId, appKind, controllable (yes/no/unknown), backgroundDelivery support for click and text, a plan/recommended path, cloaked state and otherVirtualDesktop flag.",
                 """
                 {"type":"object","properties":{"includeHidden":{"type":"boolean","default":false},"includeUntitled":{"type":"boolean","default":false}},"additionalProperties":false}
                 """),
@@ -250,9 +280,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_process_launch",
-                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary. waitForWindow optionally waits for a matching window and adds window/windowStable to the result; stabilityMs (default 0) requires the same window geometry to persist before returning.",
+                "Launch an executable inside the child session. target must be an absolute executable path; documents and shell URIs are not opened. elevated=true launches it with the highest available token through a temporary scheduled task and does not support the profile/capture options; explicit consent is skipped only when automatic MCP elevation is enabled or there is no limited token boundary. Non-elevated launches support profileName (1-64 chars of letters/digits/._-), which redirects APPDATA/LOCALAPPDATA (and TEMP/TMP when profileRedirectTemp=true, default true; USERPROFILE when redirectUserProfile=true) to %LocalAppData%\\DesktopTwin\\profiles\\<name>; with profileName and allowExistingInstance=false (default when profileName is set) a same-path running process blocks launch with application_conflict. captureOutput=true redirects stdout/stderr and waits up to waitSeconds (1-45, default 5) returning stdout, stderr, exitCode, timedOut, streamsComplete and outputTruncated. waitForWindow optionally waits for a matching window and adds window/windowStable to the result; stabilityMs (default 0) requires the same window geometry to persist before returning.",
                 """
-                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false},"waitForWindow":{"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1}},"additionalProperties":false},"stabilityMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"waitTimeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000}},"required":["target"],"additionalProperties":false}
+                {"type":"object","properties":{"target":{"type":"string","minLength":1},"arguments":{"type":"string"},"workingDirectory":{"type":"string"},"elevated":{"type":"boolean","default":false},"profileName":{"type":"string","minLength":1,"maxLength":64},"profileRedirectTemp":{"type":"boolean","default":true},"redirectUserProfile":{"type":"boolean","default":false},"allowExistingInstance":{"type":"boolean"},"captureOutput":{"type":"boolean","default":false},"waitSeconds":{"type":"integer","minimum":1,"maximum":45,"default":5},"waitForWindow":{"type":"object","properties":{"titleContains":{"type":"string","minLength":1},"className":{"type":"string","minLength":1},"processId":{"type":"integer","minimum":1}},"additionalProperties":false},"stabilityMs":{"type":"integer","minimum":0,"maximum":5000,"default":0},"waitTimeoutMs":{"type":"integer","minimum":100,"maximum":120000,"default":10000}},"required":["target"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_process_kill",

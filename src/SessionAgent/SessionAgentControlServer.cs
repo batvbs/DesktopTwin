@@ -74,6 +74,7 @@ namespace DesktopTwinSessionAgent
         private Thread _cancelThread;
         private Thread _inputThread;
         private Thread _heartbeatThread;
+        private Thread _leaseThread;
 
         private sealed class RequestContext
         {
@@ -168,6 +169,11 @@ namespace DesktopTwinSessionAgent
             _cancelThread.Name = "DesktopTwin MCP cancel listener";
             _cancelThread.SetApartmentState(ApartmentState.STA);
             _cancelThread.Start();
+
+            _leaseThread = new Thread(LeaseReaperLoop);
+            _leaseThread.IsBackground = true;
+            _leaseThread.Name = "DesktopTwin MCP input lease reaper";
+            _leaseThread.Start();
 
             _thread = new Thread(Run);
             _thread.IsBackground = true;
@@ -1094,6 +1100,7 @@ namespace DesktopTwinSessionAgent
                 case "desktop_window_close":
                 case "desktop_clipboard_read":
                 case "desktop_clipboard_write":
+                case "desktop_release_inputs":
                     return true;
                 default:
                     return false;
@@ -1193,10 +1200,56 @@ namespace DesktopTwinSessionAgent
                 catch (Exception exception)
                 {
                     item.Error = exception;
+                    var operationError = exception as AgentOperationException;
+                    if (operationError != null
+                        && (String.Equals(operationError.Code, "cancelled", StringComparison.Ordinal)
+                            || String.Equals(operationError.Code, "input_timeout", StringComparison.Ordinal)
+                            || String.Equals(operationError.Code, "operation_timeout", StringComparison.Ordinal)))
+                    {
+                        try
+                        {
+                            DesktopOperations.ReleaseHeldInputs(false);
+                        }
+                        catch
+                        {
+                            // 释放已按住输入是尽力而为，不覆盖原始取消/超时错误。
+                        }
+                    }
                 }
                 finally
                 {
                     item.Done.Set();
+                }
+            }
+        }
+
+        private void LeaseReaperLoop()
+        {
+            while (true)
+            {
+                try
+                {
+                    Thread.Sleep(200);
+                    if (!DesktopOperations.HasExpiredHeldInputs())
+                    {
+                        continue;
+                    }
+
+                    var item = new InputWorkItem
+                    {
+                        Operation = "desktop_release_expired_inputs",
+                        Arguments = new Dictionary<string, object>(),
+                        Token = CancellationToken.None,
+                        DeadlineTicks = 0
+                    };
+                    if (!_inputQueue.TryAdd(item))
+                    {
+                        // 输入队列满时交给下一轮重试；不会阻塞控制通道。
+                    }
+                }
+                catch
+                {
+                    // 收割线程不应因暂时错误退出。
                 }
             }
         }
@@ -1231,6 +1284,10 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.ClipboardRead();
                 case "desktop_clipboard_write":
                     return DesktopOperations.ClipboardWrite(args);
+                case "desktop_release_inputs":
+                    return DesktopOperations.ReleaseAllHeldInputs(args);
+                case "desktop_release_expired_inputs":
+                    return DesktopOperations.ReleaseHeldInputs(true);
                 default:
                     throw new AgentOperationException("unknown_operation", "未知输入操作: " + operation);
             }
@@ -1384,9 +1441,195 @@ namespace DesktopTwinSessionAgent
     {
         public const int ApiVersion = 2;
         private const int MaxClipboardTextCharacters = 1000000;
+        private const int MaxCapturedCharsPerStream = 200000;
+        private const int MinLeaseMs = 1000;
+        private const int MaxLeaseMs = 120000;
+        private const int DefaultLeaseMs = 10000;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();
         private static readonly HashSet<int> ExtendedKeys = BuildExtendedKeys();
+        private static readonly object HeldInputSync = new object();
+        private static readonly Dictionary<string, HeldInputLease> HeldInputs =
+            new Dictionary<string, HeldInputLease>(StringComparer.Ordinal);
+
+        private sealed class HeldInputLease
+        {
+            public string Id;
+            public bool IsKey;
+            public string Label;
+            public int VirtualKey;
+            public bool Extended;
+            public uint MouseDown;
+            public uint MouseUp;
+            public long ExpiresAtUtcTicks;
+        }
+
+        private static string HeldKeyId(int virtualKey, bool extended)
+        {
+            return "key:" + virtualKey.ToString(CultureInfo.InvariantCulture)
+                   + (extended ? ":ext" : ":base");
+        }
+
+        private static string HeldMouseId(string button)
+        {
+            return "mouse:" + button.ToLowerInvariant();
+        }
+
+        private static int ReadLeaseMs(Dictionary<string, object> args)
+        {
+            return HasValue(args, "leaseMs")
+                ? GetInt(args, "leaseMs", MinLeaseMs, MaxLeaseMs)
+                : DefaultLeaseMs;
+        }
+
+        private static long NextLeaseExpiry(int leaseMs)
+        {
+            return DateTime.UtcNow.AddMilliseconds(leaseMs).Ticks;
+        }
+
+        private static void HoldKey(HeldInputLease lease, bool renewOnly)
+        {
+            lock (HeldInputSync)
+            {
+                HeldInputLease existing;
+                if (renewOnly)
+                {
+                    if (!HeldInputs.TryGetValue(lease.Id, out existing))
+                    {
+                        throw new AgentOperationException(
+                            "input_not_held",
+                            "该按键当前没有按住租约，无法续期。");
+                    }
+
+                    existing.ExpiresAtUtcTicks = lease.ExpiresAtUtcTicks;
+                    return;
+                }
+
+                HeldInputs[lease.Id] = lease;
+            }
+        }
+
+        private static void ReleaseKeyLease(int virtualKey, bool extended)
+        {
+            lock (HeldInputSync)
+            {
+                HeldInputs.Remove(HeldKeyId(virtualKey, extended));
+            }
+        }
+
+        private static void HoldMouse(HeldInputLease lease, bool renewOnly)
+        {
+            lock (HeldInputSync)
+            {
+                HeldInputLease existing;
+                if (renewOnly)
+                {
+                    if (!HeldInputs.TryGetValue(lease.Id, out existing))
+                    {
+                        throw new AgentOperationException(
+                            "input_not_held",
+                            "该鼠标按钮当前没有按住租约，无法续期。");
+                    }
+
+                    existing.ExpiresAtUtcTicks = lease.ExpiresAtUtcTicks;
+                    return;
+                }
+
+                HeldInputs[lease.Id] = lease;
+            }
+        }
+
+        private static void ReleaseMouseLease(string button)
+        {
+            lock (HeldInputSync)
+            {
+                HeldInputs.Remove(HeldMouseId(button));
+            }
+        }
+
+        public static bool HasExpiredHeldInputs()
+        {
+            var now = DateTime.UtcNow.Ticks;
+            lock (HeldInputSync)
+            {
+                foreach (var pair in HeldInputs)
+                {
+                    if (pair.Value.ExpiresAtUtcTicks <= now)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static Dictionary<string, object> ReleaseHeldInputs(bool expiredOnly)
+        {
+            var releasedKeys = new List<object>();
+            var releasedButtons = new List<object>();
+            var errors = new List<object>();
+            var now = DateTime.UtcNow.Ticks;
+            var targets = new List<HeldInputLease>();
+            lock (HeldInputSync)
+            {
+                var remove = new List<string>();
+                foreach (var pair in HeldInputs)
+                {
+                    if (!expiredOnly || pair.Value.ExpiresAtUtcTicks <= now)
+                    {
+                        targets.Add(pair.Value);
+                        remove.Add(pair.Key);
+                    }
+                }
+
+                for (var i = 0; i < remove.Count; i++)
+                {
+                    HeldInputs.Remove(remove[i]);
+                }
+            }
+
+            for (var i = 0; i < targets.Count; i++)
+            {
+                var lease = targets[i];
+                try
+                {
+                    if (lease.IsKey)
+                    {
+                        SendVirtualKey(lease.VirtualKey, lease.Extended, false);
+                        releasedKeys.Add(lease.Label);
+                    }
+                    else
+                    {
+                        SendMouse(lease.MouseUp);
+                        releasedButtons.Add(lease.Label);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    errors.Add(lease.Label + ": " + exception.Message);
+                }
+            }
+
+            var result = new Dictionary<string, object>
+            {
+                { "keys", releasedKeys.ToArray() },
+                { "buttons", releasedButtons.ToArray() },
+                { "count", releasedKeys.Count + releasedButtons.Count }
+            };
+            if (errors.Count > 0)
+            {
+                result["errors"] = errors.ToArray();
+            }
+
+            return result;
+        }
+
+        public static object ReleaseAllHeldInputs(Dictionary<string, object> args)
+        {
+            return ReleaseHeldInputs(false);
+        }
+
         public static object GetInfo()
         {
             var screen = GetVirtualScreen();
@@ -2352,13 +2595,44 @@ namespace DesktopTwinSessionAgent
             var button = GetString(args, "button", false) ?? "left";
             var action = (GetString(args, "action", true) ?? string.Empty).ToLowerInvariant();
             var flags = GetButtonFlags(button);
+            var renew = GetBool(args, "renew", false);
+            int leaseMs = 0;
+            var result = new Dictionary<string, object>
+            {
+                { "button", button.ToLowerInvariant() },
+                { "action", action }
+            };
             if (String.Equals(action, "down", StringComparison.Ordinal))
             {
-                SendMouse(flags.Down);
+                leaseMs = ReadLeaseMs(args);
+                var lease = new HeldInputLease
+                {
+                    Id = HeldMouseId(button),
+                    IsKey = false,
+                    Label = button.ToLowerInvariant(),
+                    MouseDown = flags.Down,
+                    MouseUp = flags.Up,
+                    ExpiresAtUtcTicks = NextLeaseExpiry(leaseMs)
+                };
+                if (renew)
+                {
+                    HoldMouse(lease, true);
+                }
+                else
+                {
+                    SendMouse(flags.Down);
+                    HoldMouse(lease, false);
+                }
+
+                result["leaseMs"] = leaseMs;
+                result["renewed"] = renew;
+                result["held"] = true;
             }
             else if (String.Equals(action, "up", StringComparison.Ordinal))
             {
                 SendMouse(flags.Up);
+                ReleaseMouseLease(button);
+                result["held"] = false;
             }
             else
             {
@@ -2367,11 +2641,7 @@ namespace DesktopTwinSessionAgent
                     "action 必须是 down 或 up。");
             }
 
-            return new Dictionary<string, object>
-            {
-                { "button", button.ToLowerInvariant() },
-                { "action", action }
-            };
+            return result;
         }
 
         public static object KeyboardText(Dictionary<string, object> args)
@@ -2650,15 +2920,47 @@ namespace DesktopTwinSessionAgent
 
             var virtualKey = ResolveKey(key, true);
             var extended = ExtendedKeys.Contains(virtualKey);
+            var renew = GetBool(args, "renew", false);
             PrepareKeyboardTarget(args);
+            var result = new Dictionary<string, object>
+            {
+                { "key", key },
+                { "action", action.ToLowerInvariant() },
+                { "repeat", repeat },
+                { "holdMs", holdMs }
+            };
 
             if (String.Equals(action, "down", StringComparison.OrdinalIgnoreCase))
             {
-                SendVirtualKey(virtualKey, extended, true);
+                var leaseMs = ReadLeaseMs(args);
+                var lease = new HeldInputLease
+                {
+                    Id = HeldKeyId(virtualKey, extended),
+                    IsKey = true,
+                    Label = key,
+                    VirtualKey = virtualKey,
+                    Extended = extended,
+                    ExpiresAtUtcTicks = NextLeaseExpiry(leaseMs)
+                };
+                if (renew)
+                {
+                    HoldKey(lease, true);
+                }
+                else
+                {
+                    SendVirtualKey(virtualKey, extended, true);
+                    HoldKey(lease, false);
+                }
+
+                result["leaseMs"] = leaseMs;
+                result["renewed"] = renew;
+                result["held"] = true;
             }
             else if (String.Equals(action, "up", StringComparison.OrdinalIgnoreCase))
             {
                 SendVirtualKey(virtualKey, extended, false);
+                ReleaseKeyLease(virtualKey, extended);
+                result["held"] = false;
             }
             else if (String.Equals(action, "press", StringComparison.OrdinalIgnoreCase))
             {
@@ -2677,13 +2979,7 @@ namespace DesktopTwinSessionAgent
                 throw new AgentOperationException("invalid_arguments", "action 必须是 press、down 或 up。");
             }
 
-            return new Dictionary<string, object>
-            {
-                { "key", key },
-                { "action", action.ToLowerInvariant() },
-                { "repeat", repeat },
-                { "holdMs", holdMs }
-            };
+            return result;
         }
 
         public static object KeyboardHotkey(Dictionary<string, object> args)
@@ -2817,6 +3113,17 @@ namespace DesktopTwinSessionAgent
             var agentIntegrityKnown =
                 SessionAgentTokenHelper.TryGetCurrentIntegrityRid(out agentIntegrityRid);
             var controllableByProcess = new Dictionary<int, string>();
+            IVirtualDesktopManager virtualDesktopManager = null;
+            try
+            {
+                virtualDesktopManager = new VirtualDesktopManager()
+                    as IVirtualDesktopManager;
+            }
+            catch
+            {
+                // 部分会话或系统不提供虚拟桌面管理器；字段保持 null。
+            }
+
             DesktopNative.EnumWindows(delegate(IntPtr window, IntPtr parameter)
             {
                 if (!includeHidden && !DesktopNative.IsWindowVisible(window))
@@ -2835,6 +3142,14 @@ namespace DesktopTwinSessionAgent
                 var className = GetWindowClass(window);
                 DesktopNative.Rect rect;
                 var hasRect = DesktopNative.GetWindowRect(window, out rect);
+                var appKind = SessionAgentWindowTraits.GetAppKind(className);
+                var controllable = GetControllableState(
+                    processId,
+                    agentIntegrityKnown,
+                    agentIntegrityRid,
+                    controllableByProcess);
+                var clickSupport = SessionAgentWindowTraits.GetBackgroundSupport(className, true);
+                var textSupport = SessionAgentWindowTraits.GetBackgroundSupport(className, false);
                 var item = new Dictionary<string, object>
                 {
                     { "windowId", window.ToInt64() },
@@ -2842,29 +3157,19 @@ namespace DesktopTwinSessionAgent
                     { "title", title },
                     { "className", className },
                     { "visible", DesktopNative.IsWindowVisible(window) },
-                    { "appKind", SessionAgentWindowTraits.GetAppKind(className) },
-                    {
-                        "controllable",
-                        GetControllableState(
-                            processId,
-                            agentIntegrityKnown,
-                            agentIntegrityRid,
-                            controllableByProcess)
-                    },
+                    { "appKind", appKind },
+                    { "controllable", controllable },
                     {
                         "backgroundDelivery",
                         new Dictionary<string, object>
                         {
-                            {
-                                "click",
-                                SessionAgentWindowTraits.GetBackgroundSupport(className, true)
-                            },
-                            {
-                                "text",
-                                SessionAgentWindowTraits.GetBackgroundSupport(className, false)
-                            }
+                            { "click", clickSupport },
+                            { "text", textSupport }
                         }
-                    }
+                    },
+                    { "cloaked", GetCloakedState(window) },
+                    { "otherVirtualDesktop", GetOtherVirtualDesktopState(window, virtualDesktopManager) },
+                    { "plan", SessionAgentWindowTraits.BuildWindowPlan(appKind, controllable, clickSupport, textSupport) }
                 };
                 var owner = DesktopNative.GetWindow(window, 4);
                 item["ownerWindowId"] = owner == IntPtr.Zero ? 0L : owner.ToInt64();
@@ -2902,11 +3207,61 @@ namespace DesktopTwinSessionAgent
                 return true;
             }, IntPtr.Zero);
 
+            if (virtualDesktopManager != null)
+            {
+                try
+                {
+                    Marshal.ReleaseComObject(virtualDesktopManager);
+                }
+                catch
+                {
+                }
+            }
+
             return new Dictionary<string, object>
             {
                 { "windows", windows },
                 { "count", windows.Count }
             };
+        }
+
+        private static object GetCloakedState(IntPtr window)
+        {
+            try
+            {
+                int cloaked;
+                var hr = DesktopNative.DwmGetWindowAttribute(
+                    window,
+                    DesktopNative.DwmwaCloaked,
+                    out cloaked,
+                    4);
+                return hr == 0 ? (object)cloaked : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static object GetOtherVirtualDesktopState(
+            IntPtr window,
+            IVirtualDesktopManager manager)
+        {
+            if (manager == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                int onCurrent;
+                var hr = manager.IsWindowOnCurrentVirtualDesktop(window, out onCurrent);
+                return hr == 0 ? (object)(onCurrent == 0) : null;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         /// <summary>
@@ -3164,6 +3519,271 @@ namespace DesktopTwinSessionAgent
             };
         }
 
+        private static string PrepareProfileSandbox(
+            Dictionary<string, object> args,
+            out Dictionary<string, string> environmentOverrides)
+        {
+            environmentOverrides = null;
+            var profileName = GetString(args, "profileName", false);
+            if (String.IsNullOrWhiteSpace(profileName))
+            {
+                return null;
+            }
+
+            if (profileName.Length > 64
+                || profileName == "."
+                || profileName == ".."
+                || profileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "profileName 需要 1-64 个字符，且不能包含路径分隔符或非法文件名字符。");
+            }
+
+            for (var i = 0; i < profileName.Length; i++)
+            {
+                var c = profileName[i];
+                if (!(Char.IsLetterOrDigit(c) || c == '.' || c == '_' || c == '-'))
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "profileName 只允许字母、数字、点、下划线和短横线。");
+                }
+            }
+
+            var root = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DesktopTwin",
+                "profiles",
+                profileName);
+            var roaming = Path.Combine(root, "AppData", "Roaming");
+            var local = Path.Combine(root, "AppData", "Local");
+            var localLow = Path.Combine(root, "AppData", "LocalLow");
+            var temp = Path.Combine(root, "Temp");
+            var userProfile = Path.Combine(root, "UserProfile");
+            Directory.CreateDirectory(roaming);
+            Directory.CreateDirectory(local);
+            Directory.CreateDirectory(localLow);
+            Directory.CreateDirectory(temp);
+            Directory.CreateDirectory(userProfile);
+
+            environmentOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "APPDATA", roaming },
+                { "LOCALAPPDATA", local }
+            };
+            if (GetBool(args, "profileRedirectTemp", true))
+            {
+                environmentOverrides["TEMP"] = temp;
+                environmentOverrides["TMP"] = temp;
+            }
+
+            if (GetBool(args, "redirectUserProfile", false))
+            {
+                environmentOverrides["USERPROFILE"] = userProfile;
+            }
+
+            return root;
+        }
+
+        private static void AddProfileResult(
+            Dictionary<string, object> result,
+            string profileName,
+            string profileDirectory)
+        {
+            if (!String.IsNullOrWhiteSpace(profileName))
+            {
+                result["profileName"] = profileName;
+                result["profileDirectory"] = profileDirectory;
+            }
+        }
+
+        private static void CheckExistingInstanceConflict(
+            string target,
+            string profileName)
+        {
+            try
+            {
+                var fullTarget = Path.GetFullPath(target);
+                var conflicts = new List<string>();
+                foreach (var process in Process.GetProcesses())
+                {
+                    try
+                    {
+                        if (process.Id == Process.GetCurrentProcess().Id)
+                        {
+                            continue;
+                        }
+
+                        string path = null;
+                        try
+                        {
+                            path = process.MainModule == null ? null : process.MainModule.FileName;
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        if (!String.IsNullOrWhiteSpace(path)
+                            && String.Equals(
+                                Path.GetFullPath(path),
+                                fullTarget,
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            conflicts.Add(process.ProcessName + " (pid=" + process.Id + ")");
+                            if (conflicts.Count >= 3)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        process.Dispose();
+                    }
+                }
+
+                if (conflicts.Count > 0)
+                {
+                    throw new AgentOperationException(
+                        "application_conflict",
+                        "检测到同一程序已在运行：" + String.Join("、", conflicts.ToArray())
+                        + "。可能被单实例机制合并窗口；可传 allowExistingInstance=true 仍启动，或使用独立 profileName。");
+                }
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch
+            {
+                // 无法枚举其他进程时不做阻塞，仍按请求启动。
+            }
+        }
+
+        private sealed class CapturedTextStream
+        {
+            private readonly object _sync = new object();
+            private readonly StringBuilder _builder = new StringBuilder();
+            private volatile bool _done;
+            private bool _truncated;
+
+            public bool Done { get { return _done; } }
+
+            public void ReadAll(StreamReader reader)
+            {
+                try
+                {
+                    var buffer = new char[4096];
+                    while (true)
+                    {
+                        var read = reader.Read(buffer, 0, buffer.Length);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+
+                        lock (_sync)
+                        {
+                            var remaining = MaxCapturedCharsPerStream - _builder.Length;
+                            if (read > remaining)
+                            {
+                                _truncated = true;
+                                if (remaining > 0)
+                                {
+                                    _builder.Append(buffer, 0, remaining);
+                                }
+                            }
+                            else
+                            {
+                                _builder.Append(buffer, 0, read);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    try { reader.Dispose(); } catch { }
+                    _done = true;
+                }
+            }
+
+            public string Snapshot(out bool truncated)
+            {
+                lock (_sync)
+                {
+                    truncated = _truncated;
+                    return _builder.ToString();
+                }
+            }
+        }
+
+        private static Dictionary<string, object> CaptureProcessOutput(
+            ProcessStartInfo startInfo,
+            int waitSeconds,
+            string target,
+            bool requestedElevated,
+            bool actualElevated)
+        {
+            startInfo.UseShellExecute = false;
+            startInfo.RedirectStandardOutput = true;
+            startInfo.RedirectStandardError = true;
+            startInfo.CreateNoWindow = true;
+            using (var process = Process.Start(startInfo))
+            {
+                if (process == null)
+                {
+                    throw new AgentOperationException("launch_failed", "启动程序失败。");
+                }
+
+                var stdoutCapture = new CapturedTextStream();
+                var stderrCapture = new CapturedTextStream();
+                var stdoutThread = new Thread(delegate() { stdoutCapture.ReadAll(process.StandardOutput); });
+                stdoutThread.IsBackground = true;
+                var stderrThread = new Thread(delegate() { stderrCapture.ReadAll(process.StandardError); });
+                stderrThread.IsBackground = true;
+                stdoutThread.Start();
+                stderrThread.Start();
+                var exited = process.WaitForExit(waitSeconds * 1000);
+                if (exited)
+                {
+                    stdoutThread.Join(1000);
+                    stderrThread.Join(1000);
+                }
+
+                bool stdoutTruncated;
+                bool stderrTruncated;
+                var result = new Dictionary<string, object>
+                {
+                    { "started", true },
+                    { "processId", process.Id },
+                    { "target", target },
+                    { "elevated", actualElevated },
+                    { "requestedElevated", requestedElevated },
+                    { "stdout", stdoutCapture.Snapshot(out stdoutTruncated) },
+                    { "stderr", stderrCapture.Snapshot(out stderrTruncated) },
+                    { "outputTruncated", stdoutTruncated || stderrTruncated },
+                    { "streamsComplete", exited && stdoutCapture.Done && stderrCapture.Done },
+                    { "timedOut", !exited },
+                    { "waitSeconds", waitSeconds }
+                };
+                if (exited)
+                {
+                    result["exitCode"] = process.ExitCode;
+                }
+                else
+                {
+                    result["exitCode"] = null;
+                }
+
+                return result;
+            }
+        }
+
         public static object LaunchProcess(Dictionary<string, object> args)
         {
             var target = GetString(args, "target", true);
@@ -3178,6 +3798,20 @@ namespace DesktopTwinSessionAgent
             {
                 workingDirectory = Path.GetDirectoryName(target);
             }
+
+            Dictionary<string, string> profileEnvironment;
+            var profileDirectory = PrepareProfileSandbox(args, out profileEnvironment);
+            var profileName = GetString(args, "profileName", false);
+            if (!String.IsNullOrWhiteSpace(profileName)
+                && !GetBool(args, "allowExistingInstance", false))
+            {
+                CheckExistingInstanceConflict(target, profileName);
+            }
+
+            var captureOutput = GetBool(args, "captureOutput", false);
+            var waitSeconds = HasValue(args, "waitSeconds")
+                ? GetInt(args, "waitSeconds", 1, 45)
+                : 5;
 
             var requestedElevated = GetBool(args, "elevated", false);
             var elevationState = SessionAgentTokenHelper.GetElevationState();
@@ -3210,6 +3844,30 @@ namespace DesktopTwinSessionAgent
                 {
                     try
                     {
+                        if (captureOutput)
+                        {
+                            int capturePid;
+                            string captureError;
+                            var captured = SessionAgentTokenHelper.LaunchWithTokenCapture(
+                                target,
+                                arguments,
+                                workingDirectory,
+                                limitedToken,
+                                profileEnvironment,
+                                waitSeconds,
+                                out capturePid,
+                                out captureError);
+                            if (captured == null)
+                            {
+                                throw new AgentOperationException(
+                                    "launch_failed",
+                                    captureError ?? "捕获输出启动失败。");
+                            }
+
+                            AddProfileResult(captured, profileName, profileDirectory);
+                            return captured;
+                        }
+
                         int processId;
                         string error;
                         if (!SessionAgentTokenHelper.TryLaunchWithToken(
@@ -3217,6 +3875,7 @@ namespace DesktopTwinSessionAgent
                                 arguments,
                                 workingDirectory,
                                 limitedToken,
+                                profileEnvironment,
                                 out processId,
                                 out error))
                         {
@@ -3243,6 +3902,7 @@ namespace DesktopTwinSessionAgent
                             // 名称只是附加信息。
                         }
 
+                        AddProfileResult(limitedResult, profileName, profileDirectory);
                         return limitedResult;
                     }
                     finally
@@ -3262,6 +3922,43 @@ namespace DesktopTwinSessionAgent
             if (!String.IsNullOrWhiteSpace(workingDirectory))
             {
                 startInfo.WorkingDirectory = workingDirectory;
+            }
+
+            if (profileEnvironment != null)
+            {
+                foreach (var pair in profileEnvironment)
+                {
+                    startInfo.EnvironmentVariables[pair.Key] = pair.Value;
+                }
+            }
+
+            if (captureOutput)
+            {
+                try
+                {
+                    var captured = CaptureProcessOutput(
+                        startInfo,
+                        waitSeconds,
+                        target,
+                        requestedElevated,
+                        actualElevated);
+                    AddProfileResult(captured, profileName, profileDirectory);
+                    if (!requestedElevated && actualElevated)
+                    {
+                        captured["warning"] =
+                            "当前账户没有可用的普通权限令牌（内置管理员或 UAC 未启用），实际以管理员权限启动。";
+                    }
+
+                    return captured;
+                }
+                catch (AgentOperationException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    throw new AgentOperationException("launch_failed", "启动程序失败: " + exception.Message);
+                }
             }
 
             try
@@ -3298,6 +3995,7 @@ namespace DesktopTwinSessionAgent
                     {
                     }
 
+                    AddProfileResult(result, profileName, profileDirectory);
                     if (!requestedElevated && actualElevated)
                     {
                         result["warning"] =
@@ -4480,6 +5178,64 @@ namespace DesktopTwinSessionAgent
                 ? IsBackgroundClickUnsupported(className)
                 : IsBackgroundTextUnsupported(className);
             return unsupported ? "unsupported" : "supported";
+        }
+
+        public static Dictionary<string, object> BuildWindowPlan(
+            string appKind,
+            string controllable,
+            string clickSupport,
+            string textSupport)
+        {
+            string preferred;
+            string advice;
+            if (String.Equals(controllable, "no", StringComparison.Ordinal))
+            {
+                preferred = "elevated_required";
+                advice = "目标窗口完整性高于代理；先检查代理是否被降级，必要时用提权方式操作或由用户处理。";
+            }
+            else if (String.Equals(appKind, "chromium", StringComparison.Ordinal))
+            {
+                preferred = "uia_or_foreground";
+                advice = "Chromium/Electron 后台点击和后台文本可能被丢弃；优先 UIA 元素操作，否则用 delivery=foreground。";
+            }
+            else if (String.Equals(appKind, "unknown", StringComparison.Ordinal))
+            {
+                preferred = "screenshot_then_foreground";
+                advice = "未能识别应用类型；先截图观察，坐标操作优先使用 foreground，必要时再尝试 UIA。";
+            }
+            else if (String.Equals(appKind, "tk", StringComparison.Ordinal)
+                     || String.Equals(appKind, "gtk", StringComparison.Ordinal))
+            {
+                preferred = "uia_or_foreground";
+                advice = "该窗口后台投递支持有限；优先 UIA，失败时用 delivery=foreground。";
+            }
+            else
+            {
+                preferred = "uia_or_background";
+                advice = "优先使用 UIA 元素或背景投递；支持后台时坐标动作可设 delivery=background，避免抢占前台。";
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "preferred", preferred },
+                {
+                    "click",
+                    String.Equals(controllable, "no", StringComparison.Ordinal)
+                        ? "blocked"
+                        : (String.Equals(clickSupport, "supported", StringComparison.Ordinal)
+                            ? "uia_or_background"
+                            : "uia_or_foreground")
+                },
+                {
+                    "text",
+                    String.Equals(controllable, "no", StringComparison.Ordinal)
+                        ? "blocked"
+                        : (String.Equals(textSupport, "supported", StringComparison.Ordinal)
+                            ? "uia_or_background"
+                            : "uia_or_foreground")
+                },
+                { "advice", advice }
+            };
         }
     }
 

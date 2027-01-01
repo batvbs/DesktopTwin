@@ -1,8 +1,13 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace DesktopTwinSessionAgent
 {
@@ -88,6 +93,23 @@ namespace DesktopTwinSessionAgent
             public int dwProcessId;
             public int dwThreadId;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SecurityAttributes
+        {
+            public int Length;
+            public IntPtr SecurityDescriptor;
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool InheritHandle;
+        }
+
+        private const uint StartfUseStdHandles = 0x00000100;
+        private const uint HandleFlagInherit = 0x00000001;
+        private const uint WaitObject0 = 0x00000000;
+        private const uint WaitTimeout = 0x00000102;
+        private const uint WaitFailed = 0xFFFFFFFF;
+        private const int MaxCapturedBytesPerStream = 400000;
+        private const int MaxCapturedCharsPerStream = 200000;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct SidAndAttributes
@@ -237,6 +259,35 @@ namespace DesktopTwinSessionAgent
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreatePipe(
+            out IntPtr readPipe,
+            out IntPtr writePipe,
+            ref SecurityAttributes securityAttributes,
+            uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetHandleInformation(
+            IntPtr handle,
+            uint mask,
+            uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateFileW(
+            string name,
+            uint access,
+            uint share,
+            ref SecurityAttributes securityAttributes,
+            uint creationDisposition,
+            uint flags,
+            IntPtr templateFile);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -450,10 +501,33 @@ namespace DesktopTwinSessionAgent
             out int processId,
             out string error)
         {
+            return TryLaunchWithToken(
+                target,
+                arguments,
+                workingDirectory,
+                token,
+                null,
+                out processId,
+                out error);
+        }
+
+        public static bool TryLaunchWithToken(
+            string target,
+            string arguments,
+            string workingDirectory,
+            IntPtr token,
+            IDictionary<string, string> environmentOverrides,
+            out int processId,
+            out string error)
+        {
             processId = 0;
             error = null;
-            IntPtr environment = IntPtr.Zero;
-            var environmentCreated = CreateEnvironmentBlock(out environment, token, false);
+            bool environmentCustom;
+            IntPtr environment = CreateEnvironmentForToken(
+                token,
+                environmentOverrides,
+                out environmentCustom);
+            var environmentCreated = environment != IntPtr.Zero;
 
             var commandLine = new StringBuilder();
             commandLine.Append('"');
@@ -509,11 +583,7 @@ namespace DesktopTwinSessionAgent
                 var code = Marshal.GetLastWin32Error();
                 error = "CreateProcessWithTokenW 失败（Win32 " + code + "）："
                         + new Win32Exception(code).Message;
-                if (environmentCreated)
-                {
-                    DestroyEnvironmentBlock(environment);
-                }
-
+                FreeEnvironment(environment, environmentCustom);
                 return false;
             }
 
@@ -528,12 +598,372 @@ namespace DesktopTwinSessionAgent
                 CloseHandle(process.hProcess);
             }
 
-            if (environmentCreated)
+            FreeEnvironment(environment, environmentCustom);
+            return true;
+        }
+
+        private static IntPtr CreateEnvironmentForToken(
+            IntPtr token,
+            IDictionary<string, string> overrides,
+            out bool customAllocated)
+        {
+            customAllocated = false;
+            if (overrides == null || overrides.Count == 0)
+            {
+                IntPtr inherited;
+                return CreateEnvironmentBlock(out inherited, token, false)
+                    ? inherited
+                    : IntPtr.Zero;
+            }
+
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            IntPtr baseEnvironment;
+            if (CreateEnvironmentBlock(out baseEnvironment, token, false))
+            {
+                try
+                {
+                    var cursor = baseEnvironment;
+                    while (true)
+                    {
+                        var entry = Marshal.PtrToStringUni(cursor);
+                        if (String.IsNullOrEmpty(entry))
+                        {
+                            break;
+                        }
+
+                        var separator = entry.IndexOf('=', 1);
+                        if (separator > 0)
+                        {
+                            values[entry.Substring(0, separator)] = entry.Substring(separator + 1);
+                        }
+
+                        cursor = IntPtr.Add(cursor, (entry.Length + 1) * 2);
+                    }
+                }
+                finally
+                {
+                    DestroyEnvironmentBlock(baseEnvironment);
+                }
+            }
+            else
+            {
+                foreach (DictionaryEntry pair in Environment.GetEnvironmentVariables())
+                {
+                    values[pair.Key.ToString()] = pair.Value == null ? String.Empty : pair.Value.ToString();
+                }
+            }
+
+            foreach (var pair in overrides)
+            {
+                values[pair.Key] = pair.Value;
+            }
+
+            var keys = new List<string>(values.Keys);
+            keys.Sort(StringComparer.OrdinalIgnoreCase);
+            var builder = new StringBuilder();
+            foreach (var key in keys)
+            {
+                builder.Append(key).Append('=').Append(values[key]).Append('\0');
+            }
+
+            builder.Append('\0');
+            var bytes = Encoding.Unicode.GetBytes(builder.ToString());
+            var block = Marshal.AllocHGlobal(bytes.Length);
+            Marshal.Copy(bytes, 0, block, bytes.Length);
+            customAllocated = true;
+            return block;
+        }
+
+        private static void FreeEnvironment(IntPtr environment, bool customAllocated)
+        {
+            if (environment == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (customAllocated)
+            {
+                Marshal.FreeHGlobal(environment);
+            }
+            else
             {
                 DestroyEnvironmentBlock(environment);
             }
+        }
 
-            return true;
+        private sealed class CapturedStream
+        {
+            private readonly object _sync = new object();
+            private readonly MemoryStream _buffer = new MemoryStream();
+            private bool _truncated;
+            private volatile bool _done;
+
+            public bool Done { get { return _done; } }
+            public bool Truncated { get { lock (_sync) { return _truncated; } } }
+
+            public void ReadAll(Stream stream)
+            {
+                try
+                {
+                    var chunk = new byte[8192];
+                    while (true)
+                    {
+                        var read = stream.Read(chunk, 0, chunk.Length);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+
+                        lock (_sync)
+                        {
+                            var remaining = MaxCapturedBytesPerStream - (int)_buffer.Length;
+                            if (read > remaining)
+                            {
+                                _truncated = true;
+                                if (remaining > 0)
+                                {
+                                    _buffer.Write(chunk, 0, remaining);
+                                }
+                            }
+                            else
+                            {
+                                _buffer.Write(chunk, 0, read);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // 读取失败按流结束处理，由调用方标记 streamsComplete=false。
+                }
+                finally
+                {
+                    try { stream.Dispose(); } catch { }
+                    _done = true;
+                }
+            }
+
+            public string Snapshot(out bool truncated)
+            {
+                byte[] data;
+                lock (_sync)
+                {
+                    data = _buffer.ToArray();
+                    truncated = _truncated;
+                }
+
+                string text = DecodeCapturedText(data);
+                if (text.Length > MaxCapturedCharsPerStream)
+                {
+                    text = text.Substring(0, MaxCapturedCharsPerStream);
+                    truncated = true;
+                }
+
+                return text;
+            }
+        }
+
+        private static string DecodeCapturedText(byte[] data)
+        {
+            if (data == null || data.Length == 0)
+            {
+                return String.Empty;
+            }
+
+            if (data.Length >= 2 && data[0] == 0xFF && data[1] == 0xFE)
+            {
+                return Encoding.Unicode.GetString(data, 2, data.Length - 2);
+            }
+
+            if (data.Length >= 2 && data[0] == 0xFE && data[1] == 0xFF)
+            {
+                return Encoding.BigEndianUnicode.GetString(data, 2, data.Length - 2);
+            }
+
+            try
+            {
+                var strictUtf8 = new UTF8Encoding(false, true);
+                return strictUtf8.GetString(data);
+            }
+            catch (DecoderFallbackException)
+            {
+                return Encoding.Default.GetString(data);
+            }
+        }
+
+        public static Dictionary<string, object> LaunchWithTokenCapture(
+            string target,
+            string arguments,
+            string workingDirectory,
+            IntPtr token,
+            IDictionary<string, string> environmentOverrides,
+            int waitSeconds,
+            out int processId,
+            out string error)
+        {
+            processId = 0;
+            error = null;
+            bool environmentCustom;
+            IntPtr environment = CreateEnvironmentForToken(
+                token,
+                environmentOverrides,
+                out environmentCustom);
+            var environmentCreated = environment != IntPtr.Zero;
+            IntPtr outRead = IntPtr.Zero, outWrite = IntPtr.Zero;
+            IntPtr errRead = IntPtr.Zero, errWrite = IntPtr.Zero;
+            IntPtr stdinNul = IntPtr.Zero;
+            var security = new SecurityAttributes
+            {
+                Length = Marshal.SizeOf(typeof(SecurityAttributes)),
+                InheritHandle = true
+            };
+            ProcessInformation process = new ProcessInformation();
+            var launched = false;
+            try
+            {
+                if (!CreatePipe(out outRead, out outWrite, ref security, 0)
+                    || !CreatePipe(out errRead, out errWrite, ref security, 0))
+                {
+                    error = "创建输出管道失败（Win32 " + Marshal.GetLastWin32Error() + "）。";
+                    return null;
+                }
+
+                SetHandleInformation(outRead, HandleFlagInherit, 0);
+                SetHandleInformation(errRead, HandleFlagInherit, 0);
+                stdinNul = CreateFileW(
+                    "NUL",
+                    0x80000000,
+                    0x00000001 | 0x00000002,
+                    ref security,
+                    3,
+                    0,
+                    IntPtr.Zero);
+                if (stdinNul == new IntPtr(-1) || stdinNul == IntPtr.Zero)
+                {
+                    error = "打开标准输入占位句柄失败（Win32 " + Marshal.GetLastWin32Error() + "）。";
+                    return null;
+                }
+
+                var commandLine = new StringBuilder();
+                commandLine.Append('"');
+                commandLine.Append(target);
+                commandLine.Append('"');
+                if (!String.IsNullOrEmpty(arguments))
+                {
+                    commandLine.Append(' ');
+                    commandLine.Append(arguments);
+                }
+
+                var startup = new StartupInfo
+                {
+                    cb = Marshal.SizeOf(typeof(StartupInfo)),
+                    lpDesktop = "winsta0\\default",
+                    dwFlags = (int)StartfUseStdHandles,
+                    hStdInput = stdinNul,
+                    hStdOutput = outWrite,
+                    hStdError = errWrite
+                };
+                TryEnablePrivilege("SeAssignPrimaryTokenPrivilege");
+                TryEnablePrivilege("SeIncreaseQuotaPrivilege");
+                if (!CreateProcessAsUserW(
+                        token,
+                        null,
+                        commandLine,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        true,
+                        CreateUnicodeEnvironment,
+                        environmentCreated ? environment : IntPtr.Zero,
+                        String.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
+                        ref startup,
+                        out process))
+                {
+                    var code = Marshal.GetLastWin32Error();
+                    error = "捕获输出启动失败（Win32 " + code + "）："
+                            + new Win32Exception(code).Message;
+                    return null;
+                }
+
+                launched = true;
+                processId = process.dwProcessId;
+                CloseHandle(outWrite);
+                outWrite = IntPtr.Zero;
+                CloseHandle(errWrite);
+                errWrite = IntPtr.Zero;
+                CloseHandle(stdinNul);
+                stdinNul = IntPtr.Zero;
+
+                var stdoutCapture = new CapturedStream();
+                var stderrCapture = new CapturedStream();
+                var stdoutStream = new FileStream(
+                    new SafeFileHandle(outRead, ownsHandle: true),
+                    FileAccess.Read);
+                outRead = IntPtr.Zero;
+                var stderrStream = new FileStream(
+                    new SafeFileHandle(errRead, ownsHandle: true),
+                    FileAccess.Read);
+                errRead = IntPtr.Zero;
+                var stdoutThread = new Thread(delegate() { stdoutCapture.ReadAll(stdoutStream); });
+                stdoutThread.IsBackground = true;
+                stdoutThread.Start();
+                var stderrThread = new Thread(delegate() { stderrCapture.ReadAll(stderrStream); });
+                stderrThread.IsBackground = true;
+                stderrThread.Start();
+
+                var waitResult = WaitForSingleObject(process.hProcess, (uint)(waitSeconds * 1000));
+                var exited = waitResult == WaitObject0;
+                var timedOut = waitResult == WaitTimeout;
+                uint exitCode = 0;
+                if (exited)
+                {
+                    GetExitCodeProcess(process.hProcess, out exitCode);
+                    stdoutThread.Join(1000);
+                    stderrThread.Join(1000);
+                }
+
+                bool stdoutTruncated;
+                bool stderrTruncated;
+                var result = new Dictionary<string, object>
+                {
+                    { "started", true },
+                    { "processId", processId },
+                    { "target", target },
+                    { "elevated", false },
+                    { "requestedElevated", false },
+                    { "stdout", stdoutCapture.Snapshot(out stdoutTruncated) },
+                    { "stderr", stderrCapture.Snapshot(out stderrTruncated) },
+                    { "outputTruncated", stdoutTruncated || stderrTruncated },
+                    { "streamsComplete", exited && stdoutCapture.Done && stderrCapture.Done },
+                    { "timedOut", timedOut },
+                    { "waitSeconds", waitSeconds }
+                };
+                if (exited)
+                {
+                    result["exitCode"] = unchecked((int)exitCode);
+                }
+                else
+                {
+                    result["exitCode"] = null;
+                }
+
+                return result;
+            }
+            finally
+            {
+                if (!launched && process.dwProcessId == 0 && error == null)
+                {
+                    error = "捕获输出启动失败。";
+                }
+
+                if (outRead != IntPtr.Zero) CloseHandle(outRead);
+                if (outWrite != IntPtr.Zero) CloseHandle(outWrite);
+                if (errRead != IntPtr.Zero) CloseHandle(errRead);
+                if (errWrite != IntPtr.Zero) CloseHandle(errWrite);
+                if (stdinNul != IntPtr.Zero) CloseHandle(stdinNul);
+                if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
+                if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
+                FreeEnvironment(environment, environmentCustom);
+            }
         }
 
         public static bool TryKillWithToken(

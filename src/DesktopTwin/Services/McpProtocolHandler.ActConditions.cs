@@ -23,6 +23,36 @@ internal sealed partial class McpProtocolHandler
         public JsonObject? Details { get; init; }
     }
 
+    private static string ComputeActDispatch(JsonArray steps)
+    {
+        var anySent = false;
+        var anyUnknown = false;
+        foreach (var node in steps)
+        {
+            if (node is not JsonObject step)
+            {
+                continue;
+            }
+
+            var dispatch = ReadString(step["dispatch"]);
+            if (string.Equals(dispatch, "sent", StringComparison.Ordinal))
+            {
+                anySent = true;
+            }
+            else if (string.Equals(dispatch, "unknown", StringComparison.Ordinal))
+            {
+                anyUnknown = true;
+            }
+        }
+
+        return anyUnknown ? "unknown" : anySent ? "sent" : "not_sent";
+    }
+
+    private static void AttachActDispatch(JsonObject payload, JsonArray steps)
+    {
+        payload["dispatch"] = ComputeActDispatch(steps);
+    }
+
     private static JsonObject BuildActRefusedFailure(
         JsonArray stepResults,
         JsonObject stepEntry,
@@ -31,6 +61,11 @@ internal sealed partial class McpProtocolHandler
         string message,
         JsonObject? details = null)
     {
+        if (stepEntry["dispatch"] is null)
+        {
+            stepEntry["dispatch"] = "not_sent";
+        }
+
         stepResults.Add(stepEntry);
         var payload = new JsonObject
         {
@@ -41,6 +76,7 @@ internal sealed partial class McpProtocolHandler
             ["errorCode"] = errorCode,
             ["message"] = message
         };
+        AttachActDispatch(payload, stepResults);
         if (details is not null)
         {
             foreach (var pair in details)

@@ -269,6 +269,7 @@ internal sealed partial class McpProtocolHandler
                     {
                         ["steps"] = stepResults,
                         ["failedStep"] = "focus",
+                        ["dispatch"] = ComputeActDispatch(stepResults),
                         ["haltedAtStep"] = "focus",
                         ["notSentFromStep"] = 0
                     },
@@ -292,6 +293,27 @@ internal sealed partial class McpProtocolHandler
             if (string.IsNullOrWhiteSpace(action))
             {
                 return Result(id, ToolError("invalid_arguments", $"第 {index} 个动作缺少 action。"));
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (IsPaused)
+            {
+                var pausedEntry = new JsonObject
+                {
+                    ["index"] = index,
+                    ["action"] = action,
+                    ["ok"] = false,
+                    ["effect"] = "refused",
+                    ["dispatch"] = "not_sent",
+                    ["error"] = "MCP 自动化已暂停；请先调用 desktop_resume。"
+                };
+                return Result(id, BuildActRefusedFailure(
+                    stepResults,
+                    pausedEntry,
+                    index,
+                    "paused",
+                    "MCP 自动化已暂停；请先调用 desktop_resume 恢复。"));
             }
 
             if (string.Equals(action, "wait", StringComparison.Ordinal))
@@ -339,6 +361,7 @@ internal sealed partial class McpProtocolHandler
                         ["action"] = action,
                         ["ok"] = true,
                         ["effect"] = "confirmed",
+                        ["dispatch"] = "not_sent",
                         ["milliseconds"] = milliseconds
                     });
                     continue;
@@ -419,6 +442,7 @@ internal sealed partial class McpProtocolHandler
                     ["action"] = action,
                     ["ok"] = true,
                     ["effect"] = "confirmed",
+                    ["dispatch"] = "not_sent",
                     ["elapsedMs"] = waitResult.ElapsedMs
                 };
                 if (waitResult.Window is not null)
@@ -569,6 +593,7 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
                             ["haltedAtStep"] = index,
                             ["notSentFromStep"] = index,
                             ["errorCode"] = conversion.ErrorCode,
@@ -593,6 +618,7 @@ internal sealed partial class McpProtocolHandler
                         ["action"] = action,
                         ["ok"] = false,
                         ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
                         ["error"] = "截图帧已过期，请重新 observe 或截图。"
                     });
                     return Result(id, BuildCompositeResult(
@@ -600,6 +626,7 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
                             ["haltedAtStep"] = index,
                             ["notSentFromStep"] = index,
                             ["errorCode"] = "frame_expired"
@@ -621,6 +648,7 @@ internal sealed partial class McpProtocolHandler
                         ["action"] = action,
                         ["ok"] = false,
                         ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
                         ["error"] = coordinateError
                     });
                     return Result(id, BuildCompositeResult(
@@ -628,6 +656,7 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
                             ["haltedAtStep"] = index,
                             ["notSentFromStep"] = index,
                             ["errorCode"] = "coordinate_outside_frame"
@@ -656,6 +685,7 @@ internal sealed partial class McpProtocolHandler
                     ["action"] = action,
                     ["ok"] = false,
                     ["effect"] = "refused",
+                    ["dispatch"] = "not_sent",
                     ["error"] = inline.ErrorMessage,
                     ["candidates"] = inline.Candidates?.DeepClone()
                 });
@@ -664,6 +694,7 @@ internal sealed partial class McpProtocolHandler
                     {
                         ["steps"] = stepResults,
                         ["failedStep"] = index,
+                        ["dispatch"] = ComputeActDispatch(stepResults),
                         ["haltedAtStep"] = index,
                         ["notSentFromStep"] = index,
                         ["errorCode"] = inline.ErrorCode,
@@ -840,6 +871,7 @@ internal sealed partial class McpProtocolHandler
                             ["action"] = action,
                             ["ok"] = false,
                             ["effect"] = "refused",
+                            ["dispatch"] = "not_sent",
                             ["error"] = "目标窗口存在模态对话框，后台动作已拒绝。"
                         });
                         return Result(id, BuildCompositeResult(
@@ -847,6 +879,7 @@ internal sealed partial class McpProtocolHandler
                             {
                                 ["steps"] = stepResults,
                                 ["failedStep"] = index,
+                                ["dispatch"] = ComputeActDispatch(stepResults),
                                 ["haltedAtStep"] = index,
                                 ["notSentFromStep"] = index,
                                 ["errorCode"] = "blocked_by_modal_dialog",
@@ -888,6 +921,7 @@ internal sealed partial class McpProtocolHandler
                         ["action"] = action,
                         ["ok"] = false,
                         ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
                         ["error"] = guard.Error
                     });
                     return Result(id, BuildCompositeResult(
@@ -895,6 +929,7 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
                             ["haltedAtStep"] = index,
                             ["notSentFromStep"] = index,
                             ["errorCode"] = "focus_lost"
@@ -1063,6 +1098,15 @@ internal sealed partial class McpProtocolHandler
                 }
             }
 
+            long? backgroundForegroundBefore = null;
+            if (string.Equals(stepDelivery, "background", StringComparison.Ordinal))
+            {
+                backgroundForegroundBefore = await TryReadForegroundWindowAsync(
+                        pipeName,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             var result = await ExecuteAgentAsync(
                     pipeName,
                     operation!,
@@ -1076,7 +1120,8 @@ internal sealed partial class McpProtocolHandler
                 ["action"] = action,
                 ["operation"] = operation,
                 ["delivery"] = stepDelivery,
-                ["ok"] = result.Ok
+                ["ok"] = result.Ok,
+                ["dispatch"] = result.Ok ? "sent" : "unknown"
             };
             if (!string.Equals(stepCoordinateSpace, "screen", StringComparison.Ordinal))
             {
@@ -1091,7 +1136,25 @@ internal sealed partial class McpProtocolHandler
             {
                 entry["result"] = JsonNode.Parse(result.Result.GetRawText());
                 if (entry["result"] is JsonObject stepResult
-                    && ReadNullableString(stepResult["warning"]) is { } stepWarning)
+                    && backgroundForegroundBefore is > 0)
+                {
+                    await ApplyFocusViolationAsync(
+                            pipeName,
+                            backgroundForegroundBefore.Value,
+                            stepResult,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (stepResult["focusViolation"] is not null)
+                    {
+                        entry["focusViolation"] = stepResult["focusViolation"]!.DeepClone();
+                        entry["foregroundBefore"] = stepResult["foregroundBefore"]!.DeepClone();
+                        entry["foregroundAfter"] = stepResult["foregroundAfter"]!.DeepClone();
+                        entry["focusRestored"] = stepResult["focusRestored"]!.DeepClone();
+                    }
+                }
+
+                if (entry["result"] is JsonObject stepResultForWarning
+                    && ReadNullableString(stepResultForWarning["warning"]) is { } stepWarning)
                 {
                     entry["warning"] = stepWarning;
                 }
@@ -1310,6 +1373,7 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
                             ["haltedAtStep"] = index,
                             ["notSentFromStep"] = index + 1,
                             ["errorCode"] = suspected ? "step_suspected_noop" : "step_unverifiable"
@@ -1352,6 +1416,7 @@ internal sealed partial class McpProtocolHandler
                 {
                     ["steps"] = stepResults,
                     ["failedStep"] = index,
+                    ["dispatch"] = ComputeActDispatch(stepResults),
                     ["haltedAtStep"] = index,
                     ["notSentFromStep"] = index + 1
                 },
@@ -1392,6 +1457,8 @@ internal sealed partial class McpProtocolHandler
         {
             payload["after"] = afterMetadata;
         }
+
+        AttachActDispatch(payload, stepResults);
         string? screenshotData = null;
         var screenshotWidth = 0;
         var screenshotHeight = 0;
@@ -1594,16 +1661,18 @@ internal sealed partial class McpProtocolHandler
         string errorCode,
         string message)
     {
+        var failurePayload = new JsonObject
+        {
+            ["steps"] = completedSteps,
+            ["failedStep"] = failedIndex,
+            ["haltedAtStep"] = failedIndex,
+            ["notSentFromStep"] = failedIndex,
+            ["errorCode"] = errorCode,
+            ["message"] = message
+        };
+        AttachActDispatch(failurePayload, completedSteps);
         return BuildCompositeResult(
-            new JsonObject
-            {
-                ["steps"] = completedSteps,
-                ["failedStep"] = failedIndex,
-                ["haltedAtStep"] = failedIndex,
-                ["notSentFromStep"] = failedIndex,
-                ["errorCode"] = errorCode,
-                ["message"] = message
-            },
+            failurePayload,
             null,
             null,
             0,

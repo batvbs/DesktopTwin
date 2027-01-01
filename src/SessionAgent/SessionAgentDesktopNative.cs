@@ -196,5 +196,35 @@ namespace DesktopTwinSessionAgent
             int width,
             int height,
             uint flags);
+
+        public const int DwmwaCloaked = 14;
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(
+            IntPtr window,
+            int attribute,
+            out int value,
+            int valueSize);
+    }
+
+    [ComImport]
+    [Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A")]
+    internal class VirtualDesktopManager
+    {
+    }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B")]
+    internal interface IVirtualDesktopManager
+    {
+        [PreserveSig]
+        int IsWindowOnCurrentVirtualDesktop(IntPtr topLevelWindow, out int onCurrentDesktop);
+
+        [PreserveSig]
+        int GetWindowDesktopId(IntPtr topLevelWindow, out Guid desktopId);
+
+        [PreserveSig]
+        int MoveWindowToDesktop(IntPtr topLevelWindow, ref Guid desktopId);
     }
 }

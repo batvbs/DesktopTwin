@@ -289,13 +289,15 @@ internal sealed partial class McpProtocolHandler
             },
             ["instructions"] =
                 "Controls the isolated Windows child-session desktop hosted by DesktopTwin. "
-                + "Start with desktop_observe to get session geometry, windows, UIA elements and a screenshot in one call. "
-                + "Use desktop_act for one or more actions and desktop_wait_until instead of sleeping and polling. "
-                + "Use the lower-level desktop_mouse_*, desktop_keyboard_*, desktop_uia_* and desktop_screenshot tools only when an explicit single action is needed. "
-                + "Use desktop_session_* to start, log off, disconnect, reconnect, mute, resize or switch input mode. "
-                + "Use desktop_terminal_exec for shell commands (elevated=true for administrator). "
-                + "Mouse and keyboard tools inject inside the child session only. "
-                + "Coordinates are child-desktop screen coordinates; mouse and keyboard input never target the host desktop."
+                + "Start with desktop_observe to get session geometry, windows, focused element (selectedText), UIA elements and a screenshot in one call; use includeDocumentText, annotate, keyframes, query or diffFromSnapshotId only when needed. "
+                + "Use desktop_act for one or more actions and desktop_wait_until instead of sleeping and polling. Frames returned by observe/screenshot bind coordinates: pass frameId and optionally coordinateSpace=image_pixels|image_fraction|normalized_1000 (with viewWidth/viewHeight for an additionally scaled image) to desktop_act. "
+                + "Steps may use expect (focused/receiver preconditions or toggleState with alreadySatisfied short-circuit), wait steps with window/element conditions (owned modal windows hand off and restore target automatically), and top-level after (window + requireChange + waitMs). "
+                + "Use desktop_batch for up to 20 whitelisted tool calls in one request when you need composed reads/actions; it cannot call itself, terminal, session, procedure or browser tools. "
+                + "Pass operationId to desktop_act/desktop_procedure_run for idempotent receipts; duplicate calls with the same body return the same result, different bodies return operation_conflict. Failures include failedStep, haltedAtStep and notSentFromStep; query receipts with desktop_status(operationId) or cancel a running action with desktop_operation_cancel. "
+                + "For held input use keyboard_key/mouse_button action=down with leaseMs (auto-released at expiry), renew=true to extend, and desktop_release_inputs to release all held keys/buttons. Use desktop_pause before human takeover (releases held inputs and rejects further automation input) and desktop_resume afterwards. "
+                + "Use the lower-level desktop_mouse_*, desktop_keyboard_*, desktop_uia_* and desktop_screenshot tools when a single explicit action is needed; desktop_window_list/observe include appKind, controllable, backgroundDelivery and a plan/recommended path plus cloaked/otherVirtualDesktop flags. "
+                + "Use desktop_session_* to start, log off, disconnect, reconnect, mute, resize or switch input mode. Use desktop_process_launch (profileName/profileRedirectTemp/redirectUserProfile/captureOutput) or desktop_terminal_exec for shell commands (elevated=true for administrator). "
+                + "Mouse and keyboard tools inject inside the child session only. Coordinates default to child-desktop screen pixels; mouse and keyboard input never target the host desktop."
         };
     }
 
@@ -1119,6 +1121,8 @@ internal sealed partial class McpProtocolHandler
             or "operation_timeout"
             or "window_not_found"
             or "wait_timeout"
+            or "paused"
+            or "input_not_held"
             or "snapshot_expired"
             or "frame_expired"
             or "frame_stale"
@@ -1217,6 +1221,22 @@ internal sealed partial class McpProtocolHandler
                 (JsonObject?)null),
             "cancelled" => (
                 "操作已取消；请重新 observe 当前状态后再决定是否重试。",
+                (JsonObject?)null),
+            "paused" => (
+                "MCP 自动化已暂停；人工接管完成后调用 desktop_resume 再继续。",
+                new JsonObject
+                {
+                    ["tool"] = "desktop_resume",
+                    ["arguments"] = new JsonObject()
+                }),
+            "input_not_held" => (
+                "该输入当前没有按住租约；先发送 action=down 再续期。",
+                (JsonObject?)null),
+            "application_conflict" => (
+                "使用独立 profileName 隔离，或显式传入 allowExistingInstance=true。",
+                (JsonObject?)null),
+            "batch_tool_not_allowed" => (
+                "desktop_batch 只允许白名单中的读/输入工具；该工具请单独调用。",
                 (JsonObject?)null),
             _ => (null, (JsonObject?)null)
         };

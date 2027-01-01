@@ -120,7 +120,8 @@ internal sealed partial class McpProtocolHandler
         var payload = new JsonObject
         {
             ["textOnly"] = IsTextOnly,
-            ["allowRdpScreenshot"] = IsRdpScreenshotAllowed
+            ["allowRdpScreenshot"] = IsRdpScreenshotAllowed,
+            ["paused"] = IsPaused
         };
         var warnings = new JsonArray();
 

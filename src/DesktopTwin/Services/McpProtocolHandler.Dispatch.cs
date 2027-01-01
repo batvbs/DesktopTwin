@@ -459,6 +459,27 @@ internal sealed partial class McpProtocolHandler
             return Error(id, -32602, argumentError);
         }
 
+        if (string.Equals(toolName, "desktop_operation_cancel", StringComparison.Ordinal))
+        {
+            return await CancelActionOperationAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (toolName is "desktop_pause" or "desktop_resume" or "desktop_release_inputs")
+        {
+            return await ControlToolAsync(id, toolName, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (IsPaused && !PausedAllowedTools.Contains(toolName))
+        {
+            return Result(id, ToolError(
+                "paused",
+                "MCP 自动化已暂停；请先调用 desktop_resume 恢复后再执行该工具。",
+                new JsonObject
+                {
+                    ["paused"] = true
+                }));
+        }
+
         if (IsTextOnly && string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal))
         {
             return Result(id, BuildJsonResult(new JsonObject
@@ -475,6 +496,11 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError(
                 "rdp_screenshot_disabled",
                 "MCP 桌面控制菜单未允许 RDP 截图；请改用 transport=agent，或在菜单中开启「允许RDP截图」。"));
+        }
+
+        if (string.Equals(toolName, "desktop_batch", StringComparison.Ordinal))
+        {
+            return await BatchAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, "desktop_observe", StringComparison.Ordinal))
@@ -625,6 +651,11 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
+        var guardFocus = ShouldGuardBackgroundFocus(toolName, arguments);
+        long? foregroundBefore = guardFocus
+            ? await TryReadForegroundWindowAsync(pipeName, cancellationToken).ConfigureAwait(false)
+            : null;
+
         McpAgentResult agentResult;
         try
         {
@@ -718,6 +749,22 @@ internal sealed partial class McpProtocolHandler
             }
 
             return Result(id, BuildScreenshotResponse(screenshotPayload, arguments, screenshotWindowSpace));
+        }
+
+        if (guardFocus
+            && foregroundBefore is > 0
+            && agentResult.Result.ValueKind == JsonValueKind.Object)
+        {
+            if (JsonNode.Parse(agentResult.Result.GetRawText()) is JsonObject payload)
+            {
+                await ApplyFocusViolationAsync(
+                        pipeName,
+                        foregroundBefore.Value,
+                        payload,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return Result(id, BuildJsonResult(payload));
+            }
         }
 
         return Result(id, BuildJsonResult(agentResult.Result));

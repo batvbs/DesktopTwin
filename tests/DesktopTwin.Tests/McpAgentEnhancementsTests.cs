@@ -771,6 +771,277 @@ public sealed class McpAgentEnhancementsTests
         Assert.True(Payload(response)["after"]!["satisfied"]!.GetValue<bool>());
     }
 
+    [Fact]
+    public async Task pause释放按住输入并阻止自动化工具直到resume()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_release_inputs"] = JsonSerializer.SerializeToElement(new
+        {
+            keys = new[] { "A" },
+            buttons = new[] { "left" },
+            count = 2
+        });
+
+        var paused = await CallToolAsync(handler, "desktop_pause", new JsonObject());
+        Assert.False(IsError(paused), paused.ToJsonString());
+        var pausePayload = Payload(paused);
+        Assert.True(pausePayload["paused"]!.GetValue<bool>());
+        Assert.Equal(2, pausePayload["released"]!["count"]!.GetValue<int>());
+        Assert.Contains("desktop_release_inputs", bridge.Operations);
+
+        var blocked = await CallToolAsync(handler, "desktop_mouse_move", new JsonObject
+        {
+            ["x"] = 1,
+            ["y"] = 2
+        });
+        Assert.True(IsError(blocked));
+        Assert.Equal("paused", Payload(blocked)["code"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_mouse_move", bridge.Operations);
+
+        ConfigureObserver(bridge, 40, 30, 0, 0, 1, 1);
+        var observed = await CallToolAsync(handler, "desktop_observe", new JsonObject
+        {
+            ["includeUia"] = false,
+            ["includeWindows"] = false,
+            ["includeFocus"] = false
+        });
+        Assert.False(IsError(observed), observed.ToJsonString());
+
+        var resumed = await CallToolAsync(handler, "desktop_resume", new JsonObject());
+        Assert.True(Payload(resumed)["resumed"]!.GetValue<bool>());
+        var move = await CallToolAsync(handler, "desktop_mouse_move", new JsonObject
+        {
+            ["x"] = 1,
+            ["y"] = 2
+        });
+        Assert.False(IsError(move), move.ToJsonString());
+        Assert.Contains("desktop_mouse_move", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task release_inputs转发代理并返回释放结果()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_release_inputs"] = JsonSerializer.SerializeToElement(new
+        {
+            keys = new[] { "A" },
+            buttons = new[] { "left" },
+            count = 2
+        });
+
+        var response = await CallToolAsync(handler, "desktop_release_inputs", new JsonObject());
+
+        Assert.False(IsError(response));
+        Assert.Equal(2, Payload(response)["count"]!.GetValue<int>());
+        Assert.Contains("desktop_release_inputs", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task keyboard_key和mouse_button转发leaseMs与renew参数()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+
+        var keyDown = await CallToolAsync(handler, "desktop_keyboard_key", new JsonObject
+        {
+            ["key"] = "A",
+            ["action"] = "down",
+            ["leaseMs"] = 60000
+        });
+        Assert.False(IsError(keyDown), keyDown.ToJsonString());
+        var keyArgs = bridge.ArgumentsByOperation["desktop_keyboard_key"];
+        Assert.Equal(60000, keyArgs.GetProperty("leaseMs").GetInt32());
+
+        var keyRenew = await CallToolAsync(handler, "desktop_keyboard_key", new JsonObject
+        {
+            ["key"] = "A",
+            ["action"] = "down",
+            ["renew"] = true,
+            ["leaseMs"] = 30000
+        });
+        Assert.False(IsError(keyRenew), keyRenew.ToJsonString());
+        Assert.True(bridge.ArgumentsByOperation["desktop_keyboard_key"].GetProperty("renew").GetBoolean());
+
+        var mouseDown = await CallToolAsync(handler, "desktop_mouse_button", new JsonObject
+        {
+            ["button"] = "left",
+            ["action"] = "down",
+            ["leaseMs"] = 45000
+        });
+        Assert.False(IsError(mouseDown), mouseDown.ToJsonString());
+        Assert.Equal(45000, bridge.ArgumentsByOperation["desktop_mouse_button"].GetProperty("leaseMs").GetInt32());
+    }
+
+    [Fact]
+    public async Task operation_cancel取消运行中的动作并返回cancelled回执()
+    {
+        var bridge = new CancellingBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        var owner = Task.Run(async () =>
+        {
+            try
+            {
+                await CallToolAsync(handler, "desktop_act", new JsonObject
+                {
+                    ["operationId"] = "cancel-running-1",
+                    ["focusFirst"] = false,
+                    ["verify"] = "none",
+                    ["evidence"] = "none",
+                    ["steps"] = new JsonArray
+                    {
+                        new JsonObject { ["action"] = "move", ["x"] = 10, ["y"] = 20 }
+                    }
+                });
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                return true;
+            }
+        });
+        await bridge.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var cancel = await CallToolAsync(handler, "desktop_operation_cancel", new JsonObject
+        {
+            ["operationId"] = "cancel-running-1",
+            ["waitMs"] = 1000
+        });
+
+        Assert.False(IsError(cancel), cancel.ToJsonString());
+        var payload = Payload(cancel);
+        Assert.True(payload["cancelRequested"]!.GetValue<bool>());
+        Assert.Equal("cancelled", payload["state"]!.GetValue<string>());
+        Assert.True(await owner);
+
+        var status = await CallToolAsync(handler, "desktop_status", new JsonObject
+        {
+            ["operationId"] = "cancel-running-1"
+        });
+        Assert.Equal("cancelled", Payload(status)["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task desktop_batch顺序执行白名单工具并拒绝非白名单工具()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = Array.Empty<object>(),
+            count = 0
+        });
+
+        var response = await CallToolAsync(handler, "desktop_batch", new JsonObject
+        {
+            ["steps"] = new JsonArray
+            {
+                new JsonObject { ["tool"] = "desktop_window_list" },
+                new JsonObject
+                {
+                    ["tool"] = "desktop_mouse_move",
+                    ["arguments"] = new JsonObject { ["x"] = 3, ["y"] = 4 }
+                }
+            }
+        });
+
+        Assert.False(IsError(response), response.ToJsonString());
+        var payload = Payload(response);
+        Assert.Equal(2, payload["ran"]!.GetValue<int>());
+        Assert.Equal(2, payload["of"]!.GetValue<int>());
+        Assert.True(payload["steps"]![1]!["ok"]!.GetValue<bool>());
+        Assert.Contains("desktop_mouse_move", bridge.Operations);
+
+        var denied = await CallToolAsync(handler, "desktop_batch", new JsonObject
+        {
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["tool"] = "desktop_terminal_exec",
+                    ["arguments"] = new JsonObject { ["command"] = "whoami" }
+                }
+            }
+        });
+        Assert.True(IsError(denied));
+        Assert.Equal(
+            "batch_tool_not_allowed",
+            Payload(denied)["steps"]![0]!["errorCode"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task 后台点击前台被抢时报告focusViolation并尝试恢复()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.ResultQueues["desktop_get_info"] = new Queue<JsonElement>(new[]
+        {
+            ForegroundInfo(100),
+            ForegroundInfo(200),
+            ForegroundInfo(100)
+        });
+        bridge.Results["desktop_mouse_click"] = JsonSerializer.SerializeToElement(new
+        {
+            clicked = true
+        });
+
+        var response = await CallToolAsync(handler, "desktop_mouse_click", new JsonObject
+        {
+            ["x"] = 5,
+            ["y"] = 6,
+            ["windowId"] = 50,
+            ["delivery"] = "background"
+        });
+
+        Assert.False(IsError(response), response.ToJsonString());
+        var payload = Payload(response);
+        Assert.True(payload["focusViolation"]!.GetValue<bool>());
+        Assert.Equal(100L, payload["foregroundBefore"]!.GetValue<long>());
+        Assert.Equal(200L, payload["foregroundAfter"]!.GetValue<long>());
+        Assert.True(payload["focusRestored"]!.GetValue<bool>());
+        Assert.Contains("desktop_window_focus", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task process_launch转发profile与captureOutput参数()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_process_launch"] = JsonSerializer.SerializeToElement(new
+        {
+            started = true,
+            processId = 123,
+            profileName = "game1",
+            captureOutput = true
+        });
+
+        var response = await CallToolAsync(handler, "desktop_process_launch", new JsonObject
+        {
+            ["target"] = @"C:\Windows\System32\cmd.exe",
+            ["arguments"] = "/c echo hi",
+            ["profileName"] = "game1",
+            ["profileRedirectTemp"] = true,
+            ["redirectUserProfile"] = false,
+            ["captureOutput"] = true,
+            ["waitSeconds"] = 10
+        });
+
+        Assert.False(IsError(response), response.ToJsonString());
+        var arguments = bridge.ArgumentsByOperation["desktop_process_launch"];
+        Assert.Equal("game1", arguments.GetProperty("profileName").GetString());
+        Assert.True(arguments.GetProperty("profileRedirectTemp").GetBoolean());
+        Assert.True(arguments.GetProperty("captureOutput").GetBoolean());
+        Assert.Equal(10, arguments.GetProperty("waitSeconds").GetInt32());
+    }
+
+    private static JsonElement ForegroundInfo(long windowId) =>
+        JsonSerializer.SerializeToElement(new
+        {
+            foregroundWindowId = windowId,
+            virtualScreen = new { left = 0, top = 0, width = 1920, height = 1080 }
+        });
+
     private static async Task<string> ObserveFrameAsync(McpProtocolHandler handler)
     {
         var response = await CallToolAsync(handler, "desktop_observe", new JsonObject
@@ -901,6 +1172,23 @@ public sealed class McpAgentEnhancementsTests
 
     private static JsonObject Payload(JsonObject response) =>
         (JsonObject)response["result"]!["structuredContent"]!;
+
+    private sealed class CancellingBridge : IMcpAgentBridge
+    {
+        public TaskCompletionSource<bool> Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<McpAgentResult> ExecuteAsync(
+            string pipeName,
+            string operation,
+            JsonElement arguments,
+            CancellationToken cancellationToken)
+        {
+            Started.TrySetResult(true);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new OperationCanceledException(cancellationToken);
+        }
+    }
 
     private sealed class TestBridge : IMcpAgentBridge
     {

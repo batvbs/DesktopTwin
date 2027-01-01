@@ -37,6 +37,8 @@ internal sealed partial class McpProtocolHandler
 
         public TaskCompletionSource<JsonObject> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CancellationTokenSource Cancellation { get; } = new();
     }
 
     private async Task<JsonObject> ExecuteActionWithReceiptAsync(
@@ -93,9 +95,13 @@ internal sealed partial class McpProtocolHandler
 
         try
         {
+            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                receipt.Cancellation.Token);
+            var operationToken = linkedCancellation.Token;
             var response = toolName == "desktop_act"
-                ? await ActAsync(id, arguments, cancellationToken, actRecording).ConfigureAwait(false)
-                : await ProcedureRunAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+                ? await ActAsync(id, arguments, operationToken, actRecording).ConfigureAwait(false)
+                : await ProcedureRunAsync(id, arguments, operationToken).ConfigureAwait(false);
             var resultObject = response["result"] as JsonObject;
             if (resultObject is null)
             {
@@ -273,6 +279,70 @@ internal sealed partial class McpProtocolHandler
                 builder.Append(node.ToJsonString());
                 break;
         }
+    }
+
+    private async Task<JsonObject> CancelActionOperationAsync(
+        JsonNode? id,
+        JsonObject arguments,
+        CancellationToken cancellationToken)
+    {
+        var operationId = ReadString(arguments["operationId"]);
+        if (string.IsNullOrWhiteSpace(operationId))
+        {
+            return Result(id, ToolError("invalid_arguments", "缺少参数 operationId。"));
+        }
+
+        var waitMs = (int)(ReadInteger(arguments["waitMs"]) ?? 2000);
+        if (waitMs is < 0 or > 10000)
+        {
+            waitMs = 2000;
+        }
+
+        ActionOperationReceipt? receipt;
+        lock (_actionOperationLock)
+        {
+            PurgeActionOperationsLocked();
+            _actionOperations.TryGetValue(operationId!, out receipt);
+        }
+
+        if (receipt is null)
+        {
+            return Result(id, ToolError(
+                "operation_not_found",
+                $"找不到操作：{operationId}。"));
+        }
+
+        var wasRunning = string.Equals(receipt.State, "running", StringComparison.Ordinal);
+        if (wasRunning)
+        {
+            try
+            {
+                receipt.Cancellation.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            if (waitMs > 0)
+            {
+                try
+                {
+                    await Task.WhenAny(
+                            receipt.Completion.Task,
+                            Task.Delay(waitMs, cancellationToken))
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // 客户端等待被取消不影响已经发出的取消请求。
+                }
+            }
+        }
+
+        var payload = BuildActionOperationStatus(receipt);
+        payload["cancelRequested"] = wasRunning;
+        payload["alreadyCompleted"] = !wasRunning;
+        return Result(id, BuildJsonResult(payload));
     }
 
     private JsonObject? TryGetActionOperationStatus(string operationId)
