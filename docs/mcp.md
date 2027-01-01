@@ -72,13 +72,13 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 49 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。面向 Agent 的精简工作流说明见 [mcp-usage-skill.md](mcp-usage-skill.md)，MCP `initialize` 也会返回对应的 `instructions`。
+共 52 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。面向 Agent 的精简工作流说明见 [mcp-usage-skill.md](mcp-usage-skill.md)，MCP `initialize` 也会返回对应的 `instructions`。
 
 ### 高层闭环
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_observe` | 一次返回会话、前台窗口、焦点元素、选区文本、窗口列表、UIA 树和截图，返回 `snapshotId`、`frameId`（截图时）和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeImage`、`includeUia`、`includeWindows`、`includeFocus`、`includeDocumentText`、`documentTextMaxLength`、`annotate`、`keyframes`、`previousFrameId`、`diffFromSnapshotId`、`diffOnly`、`query`、`collapse`、`collapseThreshold`、`maxDepth`、`maxNodes`，以及截图参数 |
+| `desktop_observe` | 一次返回会话、前台窗口、焦点元素、选区文本、窗口列表、UIA 树和截图，返回 `snapshotId`、`frameId`（截图时）和坐标映射 | 可选 `observeProfile`、`windowId`、`includeScreenshot`、`includeImage`、`includeUia`、`includeWindows`、`includeFocus`、`includeDocumentText`、`documentTextMaxLength`、`annotate`、`keyframes`、`previousFrameId`、`diffFromSnapshotId`、`diffOnly`、`query`、`collapse`、`collapseThreshold`、`maxDepth`、`maxNodes`，以及截图参数 |
 | `desktop_act` | 按顺序执行多个动作并验证是否生效 | `steps`；可选 `operationId`、`coordinateSpace`、`viewWidth`、`viewHeight`、`windowId`、`snapshotId`、`frameId`、`focusFirst`、`ensureForeground`、`ensureVisible`、`delivery`、`verify`、`evidence`、`detectWindows`、`settleMs`、`after`、`screenshotAfter` 和截图参数 |
 | `desktop_wait_until` | 等待窗口、UIA 元素或进程条件 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId`）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话、代理可用性、桌面几何、后台操作、暂停状态和警告 | 可选 `operationId`（终端操作或带 `operationId` 的 `act`/`procedure_run` 回执） |
@@ -92,6 +92,16 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 `desktop_observe` 是推荐入口：一次拿到会话尺寸、焦点、窗口、UIA 和截图。指定 `windowId` 且不给区域时，截图裁剪到窗口客户区，`coordinateSpace.window` 给出客户区、实际截图区域、`client=true` 和 `clipped`；用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。指定 `windowId` 时还会返回 `popups`，列出该窗口拥有的可见弹窗；`desktop_act` 使用 `background` 且检测到这类弹窗时返回 `blocked_by_modal_dialog`。
 
 `snapshotId` 缓存 5 分钟。`diffFromSnapshotId` 只返回新增/变化/删除的 UIA 元素（`uia.diff=true`，`uia.nodes` 省略）；基础快照过期时返回完整树并附 `warnings`，`diffOnly=false` 可同时返回完整树和增量。`query` 只保留名称、AutomationId、类名或控件类型包含该子串的元素及祖先，不能与 `diffFromSnapshotId` 同用；`collapse` 默认 `true`，同层同控件类型超过 `collapseThreshold`（默认 12）时折叠并在父节点写 `collapsed`；`includeImage=auto` 只在没有 `query`/`diff` 时附带截图。
+
+`observeProfile` 提供三档预设，显式参数始终优先，返回结果带 `profile`：
+
+| 档位 | UIA `maxDepth` / `maxNodes` | 折叠 | 图片默认 |
+| --- | --- | --- | --- |
+| `fast` | 4 / 120 | 默认 `true`，阈值 8 | 同默认 `auto` |
+| `balanced` | 6 / 300 | 默认 `true`，阈值 12 | 同默认 `auto` |
+| `thorough` | 12 / 2000 | 默认 `false` | 未显式指定时 `always` |
+
+`includeImage=never` 或纯文本模式仍会禁用截图，不受 `thorough` 影响。
 
 观察增强：
 
@@ -192,7 +202,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 #### `desktop_batch` 白名单批处理
 
 - `steps` 为 1–20 个 `{tool, arguments}` 对象；`arguments` 省略时为空对象；
-- 允许调用：`desktop_observe`、`desktop_screenshot`、`desktop_wait_until`、`desktop_window_list`、`desktop_window_focus`、`desktop_process_list`、`desktop_uia_find`、`desktop_uia_get`、`desktop_uia_invoke`、`desktop_uia_set_value`、`desktop_clipboard_read`、`desktop_clipboard_write`、`desktop_act`、鼠标/键盘工具、`desktop_release_inputs`；
+- 允许调用：`desktop_observe`、`desktop_screenshot`、`desktop_wait_until`、`desktop_window_list`、`desktop_window_focus`、`desktop_window_set`、`desktop_process_list`、`desktop_uia_find`、`desktop_uia_get`、`desktop_uia_invoke`、`desktop_uia_set_value`、`desktop_clipboard_read`、`desktop_clipboard_write`、`desktop_act`、鼠标/键盘工具、`desktop_release_inputs`；
 - 不允许调用：`desktop_batch` 自身、终端、会话、浏览器、流程、提权/进程启停、暂停/恢复/取消/状态等控制工具；被拒绝的步骤返回 `batch_tool_not_allowed`；
 - 返回 `{steps, ran, of, stopOnError}`：每个步骤带 `ok`、`result`（嵌套工具的 `structuredContent`），失败步骤额外带 `errorCode`/`error`；任一步失败时外层 `isError=true`，但仍返回已执行步骤；
 - 嵌套 `observe`/`screenshot` 的图片块收集到外层 `content`；`stopOnError=false` 时继续执行后续步骤；
@@ -263,13 +273,17 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_procedure_record_start` | 开始录制 | `name`；可选 `description`、`overwrite`、`captureText`、`redactPasswords` |
 | `desktop_procedure_record_stop` | 停止并保存；`discard=true` 直接放弃录制 | 可选 `discard`（默认 `false`） |
 | `desktop_procedure_list` | 列出流程 | 无 |
-| `desktop_procedure_get` | 读取流程 JSON | `name` |
-| `desktop_procedure_delete` | 删除流程；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
-| `desktop_procedure_run` | 执行流程 | `name`；可选 `operationId`、`parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
+| `desktop_procedure_get` | 读取流程 JSON；`version=0` 当前版，`1`/`2` 为保留的历史版本 | `name`；可选 `version`（0–2，默认 0） |
+| `desktop_procedure_versions` | 列出当前版和最多 2 个历史版本 | `name` |
+| `desktop_procedure_restore` | 把历史版本（1 或 2）恢复为当前版；恢复前的当前版会先归档 | `name`、`version`（1–2） |
+| `desktop_procedure_delete` | 删除流程及历史版本；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
+| `desktop_procedure_run` | 执行流程；可用 `version` 指定当前版或历史版 | `name`；可选 `version`（0–2，默认 0）、`operationId`、`parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
 
 `desktop_procedure_run` 支持与 `desktop_act` 相同的 `operationId` 幂等回执；回放失败时同样返回 `haltedAtStep` 与 `notSentFromStep`（已发送后才判定失败的步骤从下一步开始未发送）。
 
-录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/toggle/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。
+版本历史：流程保存（`overwrite=true` 覆盖或录制保存覆盖）时把旧文件归档到 `%AppData%\DesktopTwin\procedures\history\`，最多保留最近 2 个历史版本；`version=1` 是最近一次归档，`version=2` 是更早一次。历史版本按时间倒序编号，损坏的历史文件会在列表中跳过，不阻断回放或恢复。`desktop_procedure_versions` 返回版本号、`isCurrent`、`updatedAt`、`stepCount`、`warningCount` 和 `description`。
+
+录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/toggle/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。act 步骤的 `expect` 断言会随步骤一起录制；顶层 `after` 挂在本次 `desktop_act` 的最后一个录制步骤上，回放时在对应步骤后传入；坐标动作在录制前已换算成分身屏幕坐标，回放不依赖原 `frameId`。
 
 每个 act 步骤保存窗口锚点（标题/类名）和 UIA 元素锚点（automationId/name/className/controlType）；内联定位条件执行时解析出的元素也会保存为锚点，不保存临时 `elementId`。回放重新解析，找不到或不唯一时以 `procedure_resolve_failed` 停止。记录了标题但所有同类窗口标题都未匹配时也会失败，不会回退到唯一的同类窗口。
 
@@ -489,10 +503,13 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 | --- | --- | --- |
 | `desktop_window_list` | 列出顶层窗口，返回 `bounds`、`clientBounds`、`ownerWindowId`、`appKind`、`controllable`、`backgroundDelivery`、`plan`、`cloaked`、`otherVirtualDesktop` | 可选 `includeHidden`、`includeUntitled` |
 | `desktop_window_focus` | 聚焦窗口；最小化时还原，不把最大化窗口退回普通尺寸；`ensureVisible` 移回屏幕外窗口 | `windowId`；可选 `ensureVisible` |
+| `desktop_window_set` | 不主动聚焦地管理窗口：还原/最小化/最大化/显示/不激活显示/隐藏/置顶/取消置顶/移动缩放 | `windowId`、`state`；`state=move_resize` 时还需 `x`、`y`、`width`、`height` |
 | `desktop_window_close` | 发送 `WM_CLOSE` | `windowId` |
 | `desktop_process_list` | 列出分身会话进程 | 可选 `includePath` |
 | `desktop_process_launch` | 启动可执行程序，可等待窗口；非提权支持 profile 隔离与输出捕获 | `target`；可选 `arguments`、`workingDirectory`、`elevated`、`profileName`、`profileRedirectTemp`、`redirectUserProfile`、`allowExistingInstance`、`captureOutput`、`waitSeconds`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
 | `desktop_process_kill` | 结束分身会话进程 | `processId`；可选 `elevated` |
+
+`desktop_window_set` 的 `state` 取值：`normal`（最小化/最大化时还原）、`minimized`、`maximized`、`show`、`show_noactivate`、`hide`、`topmost`、`not_topmost`、`move_resize`。除 `move_resize` 外只改变对应状态，不调用 `SetForegroundWindow`；`show_noactivate`、置顶与移动缩放均带 `SWP_NOACTIVATE`/`SWP_NOZORDER`，不会主动抢焦点（`normal`/`minimized`/`maximized` 由系统 `ShowWindow` 处理，仍可能被系统激活）。`move_resize` 的 `x`/`y` 为屏幕坐标（-32768–32767），`width`/`height` 为 1–32767。结果返回 `windowId`、`state` 和当前 `bounds`。`desktop_window_set` 也允许放入 `desktop_batch`。
 
 `desktop_window_close` 不会强制结束保存确认。`process_launch` 的 `waitForWindow` 支持 `titleContains`/`className`/`processId`；`stabilityMs>0` 时要求同一窗口几何持续该毫秒数，默认 0 匹配即返回。等待只接受本次启动 PID 的窗口；多个候选且都不属于它时返回 `ambiguous_window_target`；启动未返回 PID 且调用方未显式提供 `processId` 时返回 `window_target_unverified`，不会误认已存在的同名窗口。结果带 `window`、`waitElapsedMs`、`windowStable`；超时 `window_not_found` 但保留启动结果。窗口/进程操作都校验当前子会话，拒绝跨会话目标和后台代理自身。
 
@@ -504,7 +521,8 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
   - `redirectUserProfile` 默认 `false`，设为 `true` 时同时重定向 `USERPROFILE`；
   - 结果带 `profileName`、`profileDirectory`；
 - `allowExistingInstance`：未指定时，带 `profileName` 且检测到同一可执行文件已在运行会返回 `application_conflict`；显式传 `true` 可跳过冲突检查；
-- `captureOutput=true` + `waitSeconds`（1–45，默认 5）：重定向标准输出/错误并等待；结果包含 `stdout`、`stderr`、`exitCode`（超时为 `null`）、`timedOut`、`streamsComplete`、`outputTruncated`、`waitSeconds`，每路最多保留约 200,000 字符并自动识别 UTF-8/UTF-16LE/本地代码页；超时后进程继续运行，只返回已捕获部分；
+- `captureOutput=true` + `waitSeconds`（1–45，默认 5）：重定向标准输出/错误并等待；结果包含 `stdout`、`stderr`、`exitCode`（超时为 `null`）、`timedOut`、`streamsComplete`、`outputTruncated`、`waitSeconds`、`processTreeJob`，每路最多保留约 200,000 字符并自动识别 UTF-8/UTF-16LE/本地代码页；超时后进程继续运行，只返回已捕获部分；
+  - 通过受限令牌捕获路径启动时，进程会先挂起放入 Job Object 再恢复；`processTreeJob=true` 表示已加入作业，命令进程及其子进程全部退出后自动关闭作业句柄；代理退出时句柄由系统关闭，作业中尚未退出的命令/子进程树会被一并结束。作业创建或分配失败时仅 `processTreeJob=false`，不阻断启动；
 - `waitForWindow` 可与 `captureOutput` 组合，但等待的是启动返回的进程 PID。
 
 `window_list` 和 `observe.windows` 返回的选路径字段：
@@ -599,6 +617,7 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `batch_tool_not_allowed` | `desktop_batch` 不含该工具；终端/会话/浏览器/流程/控制类工具需单独调用 |
 | `operation_not_found` | `desktop_status`/`desktop_operation_cancel` 找不到对应 `operationId`，或回执已超过 10 分钟保留期 |
 | `procedure_exists` | 流程已存在；开始录制或保存前用 `overwrite=true` 显式允许覆盖，或换一个名称 |
+| `procedure_version_not_found` | 请求的流程历史版本不存在（最多保留 2 个）或版本号为负；先用 `desktop_procedure_versions` 查看可用版本 |
 | `rdp_screenshot_disabled` | 未允许 RDP 截图；改用 `transport=agent`，或在「MCP 桌面控制」菜单开启 **允许RDP截图** |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |

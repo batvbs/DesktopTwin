@@ -208,6 +208,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             case "desktop_mouse_button":
             case "desktop_mouse_scroll":
             case "desktop_window_focus":
+            case "desktop_window_set":
             case "desktop_window_close":
             case "desktop_clipboard_read":
             case "desktop_clipboard_write":

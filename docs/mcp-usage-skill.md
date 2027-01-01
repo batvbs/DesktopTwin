@@ -4,7 +4,7 @@
 
 ## 核心工作流
 
-1. **先观察**：调用 `desktop_observe`。一次拿到会话几何、窗口列表、焦点元素、`selectedText`、UIA 树和截图；需要时再开 `includeDocumentText`、`annotate`、`keyframes`。
+1. **先观察**：调用 `desktop_observe`。一次拿到会话几何、窗口列表、焦点元素、`selectedText`、UIA 树和截图；需要时再开 `includeDocumentText`、`annotate`、`keyframes`。不确定要多大范围时用 `observeProfile:"fast|balanced|thorough"` 控制 UIA 深度/节点数和默认截图策略，显式参数优先。
 2. **按窗口选路径**：查看 `windows[].plan`、`appKind`、`controllable`、`backgroundDelivery`。
    - `controllable="no"`：先检查代理是否降级，不要盲试 UIA/输入；
    - Chromium/Electron：优先 UIA，失败用 `delivery:"foreground"`；
@@ -33,8 +33,10 @@
 
 ## 进程与命令
 
-- 普通启动用 `desktop_process_launch`（`elevated=false`）：可传 `profileName` 隔离 `APPDATA/LOCALAPPDATA/TEMP`，`captureOutput=true` + `waitSeconds` 收集短命令输出。
+- 普通启动用 `desktop_process_launch`（`elevated=false`）：可传 `profileName` 隔离 `APPDATA/LOCALAPPDATA/TEMP`，`captureOutput=true` + `waitSeconds` 收集短命令输出；捕获路径返回 `processTreeJob` 表示已用 Job Object 兜底子进程树（代理退出时结束）。
 - 提权工具（`elevated=true`）默认需要授权，且不支持 profile/capture 选项。
+- 不需要聚焦的窗口管理（最小化、最大化、不激活显示、置顶、移动缩放）用 `desktop_window_set`，不要用 `desktop_window_focus` 抢焦点。
+- 流程录制支持 act 的 `expect` 与顶层 `after`；覆盖保存会保留最近 2 个历史版本，用 `desktop_procedure_versions` / `desktop_procedure_get(version)` / `desktop_procedure_run(version)` 查看或回放旧版，`desktop_procedure_restore` 恢复旧版。
 - 需要在分身内执行 shell 命令用 `desktop_terminal_exec`；不要在 `desktop_batch` 中调用它。
 
 ## 建议

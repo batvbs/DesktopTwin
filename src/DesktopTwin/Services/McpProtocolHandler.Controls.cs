@@ -27,6 +27,7 @@ internal sealed partial class McpProtocolHandler
         "desktop_clipboard_read",
         "desktop_procedure_list",
         "desktop_procedure_get",
+        "desktop_procedure_versions",
         "desktop_pause",
         "desktop_resume",
         "desktop_release_inputs",

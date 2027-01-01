@@ -34,9 +34,9 @@ internal static class McpToolCatalog
         {
             Tool(
                 "desktop_observe",
-                "Capture one coherent snapshot of the child desktop: session geometry, foreground window, focused element (plus selectedText when available), top-level windows, an optional UI Automation tree and an optional screenshot. Returns a snapshotId that identifies this observation. Use diffFromSnapshotId to fetch only added/changed/removed UIA elements. Use this before acting so coordinates, window ids and element ids come from the same observation. query/collapse trim the UIA tree; includeDocumentText reads documentText on demand; annotate adds a numbered read-only annotated image; keyframes adds a previous/current comparison image (uses the previous frame for the same target unless previousFrameId is given). The returned frameId binds screenshot coordinates to the current window geometry and supports coordinateSpace view/image_pixels/image_fraction/normalized_1000 in desktop_act.",
+                "Capture one coherent snapshot of the child desktop: session geometry, foreground window, focused element (plus selectedText when available), top-level windows, an optional UI Automation tree and an optional screenshot. Returns a snapshotId that identifies this observation. Use diffFromSnapshotId to fetch only added/changed/removed UIA elements. Use this before acting so coordinates, window ids and element ids come from the same observation. observeProfile=fast|balanced|thorough selects preset depth/node/collapse/image defaults (explicit arguments override); query/collapse trim the UIA tree; includeDocumentText reads documentText on demand; annotate adds a numbered read-only annotated image; keyframes adds a previous/current comparison image (uses the previous frame for the same target unless previousFrameId is given). The returned frameId binds screenshot coordinates to the current window geometry and supports coordinateSpace view/image_pixels/image_fraction/normalized_1000 in desktop_act.",
                 """
-                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"includeScreenshot":{"type":"boolean","default":true},"includeUia":{"type":"boolean","default":true},"includeWindows":{"type":"boolean","default":true},"includeFocus":{"type":"boolean","default":true},"includeDocumentText":{"type":"boolean","default":false},"documentTextMaxLength":{"type":"integer","minimum":1,"maximum":100000,"default":4096},"annotate":{"type":"boolean","default":false},"keyframes":{"type":"boolean","default":false},"previousFrameId":{"type":"string","minLength":1},"diffFromSnapshotId":{"type":"string","minLength":1},"diffOnly":{"type":"boolean","default":true},"query":{"type":"string","minLength":1,"maxLength":200},"collapse":{"type":"boolean","default":true},"collapseThreshold":{"type":"integer","minimum":2,"maximum":50,"default":12},"includeImage":{"type":"string","enum":["auto","always","never"]},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"maxBytes":{"type":"integer","minimum":1024,"maximum":20971520},"includeCursor":{"type":"boolean","default":false},"zoom":{"type":"integer","minimum":1,"maximum":8,"default":1},"grid":{"type":"boolean","default":false},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"additionalProperties":false}
+                {"type":"object","properties":{"observeProfile":{"type":"string","enum":["fast","balanced","thorough"]},"windowId":{"type":"integer","minimum":1},"includeScreenshot":{"type":"boolean","default":true},"includeUia":{"type":"boolean","default":true},"includeWindows":{"type":"boolean","default":true},"includeFocus":{"type":"boolean","default":true},"includeDocumentText":{"type":"boolean","default":false},"documentTextMaxLength":{"type":"integer","minimum":1,"maximum":100000,"default":4096},"annotate":{"type":"boolean","default":false},"keyframes":{"type":"boolean","default":false},"previousFrameId":{"type":"string","minLength":1},"diffFromSnapshotId":{"type":"string","minLength":1},"diffOnly":{"type":"boolean","default":true},"query":{"type":"string","minLength":1,"maxLength":200},"collapse":{"type":"boolean","default":true},"collapseThreshold":{"type":"integer","minimum":2,"maximum":50,"default":12},"includeImage":{"type":"string","enum":["auto","always","never"]},"maxDepth":{"type":"integer","minimum":1,"maximum":12,"default":6},"maxNodes":{"type":"integer","minimum":1,"maximum":2000,"default":300},"format":{"type":"string","enum":["png","jpeg"],"default":"png"},"quality":{"type":"integer","minimum":1,"maximum":100,"default":80},"maxWidth":{"type":"integer","minimum":1,"maximum":16384},"maxHeight":{"type":"integer","minimum":1,"maximum":16384},"maxBytes":{"type":"integer","minimum":1024,"maximum":20971520},"includeCursor":{"type":"boolean","default":false},"zoom":{"type":"integer","minimum":1,"maximum":8,"default":1},"grid":{"type":"boolean","default":false},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_act",
@@ -112,21 +112,33 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_procedure_get",
-                "Return the full JSON of a saved procedure.",
+                "Return the full JSON of a saved procedure. Optional version=0 returns the current version, 1 or 2 returns the corresponding previous edition kept by the store (the 2 most recent overwritten versions are archived).",
+                """
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"integer","minimum":0,"maximum":2,"default":0}},"required":["name"],"additionalProperties":false}
+                """),
+            Tool(
+                "desktop_procedure_versions",
+                "List the current saved procedure plus up to two previous archived editions. Versions are numbered 0 (current), 1 (most recent previous) and 2 (older previous), with updatedAt, stepCount, description and isCurrent.",
                 """
                 {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
+                "desktop_procedure_restore",
+                "Restore an archived previous edition (version 1 or 2) as the current procedure. The current edition is archived before replacement and the history remains capped at two previous editions.",
+                """
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"integer","minimum":1,"maximum":2}},"required":["name","version"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_procedure_delete",
-                "Delete a saved procedure file. Normal deletion validates the file like load does; set force=true to remove damaged or mismatched files by name.",
+                "Delete a saved procedure file and its archived editions. Normal deletion validates the file like load does; set force=true to remove damaged or mismatched files by name.",
                 """
                 {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"force":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_procedure_run",
-                "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverifiable/suspected_noop step by default. dryRun only resolves anchors without executing. Optional operationId gives an idempotent receipt (same arguments return the same result, different arguments return operation_conflict); failures include haltedAtStep and notSentFromStep.",
+                "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverifiable/suspected_noop step by default. dryRun only resolves anchors without executing. Optional version selects current (0, default) or previous archived edition (1 or 2). Optional operationId gives an idempotent receipt (same arguments return the same result, different arguments return operation_conflict); failures include haltedAtStep and notSentFromStep.",
                 """
-                {"type":"object","properties":{"operationId":{"type":"string","minLength":1,"maxLength":128},"name":{"type":"string","minLength":1,"maxLength":64},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
+                {"type":"object","properties":{"operationId":{"type":"string","minLength":1,"maxLength":128},"name":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"integer","minimum":0,"maximum":2,"default":0},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_session_start",
@@ -267,6 +279,12 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{"windowId":{"type":"integer"},"ensureVisible":{"type":"boolean","default":false}},"required":["windowId"],"additionalProperties":false}
                 """),
             Tool(
+                "desktop_window_set",
+                "Change a child-desktop window: state=normal|minimized|maximized|show|show_noactivate|hide|topmost|not_topmost|move_resize. move_resize requires x, y, width and height. Does not call SetForegroundWindow; show_noactivate, z-order and move_resize use SWP_NOACTIVATE (system ShowWindow states may still activate the window). Returns windowId, state and bounds.",
+                """
+                {"type":"object","properties":{"windowId":{"type":"integer","minimum":1},"state":{"type":"string","enum":["normal","minimized","maximized","show","show_noactivate","hide","topmost","not_topmost","move_resize"]},"x":{"type":"integer","minimum":-32768,"maximum":32767},"y":{"type":"integer","minimum":-32768,"maximum":32767},"width":{"type":"integer","minimum":1,"maximum":32767},"height":{"type":"integer","minimum":1,"maximum":32767}},"required":["windowId","state"],"additionalProperties":false}
+                """),
+            Tool(
                 "desktop_window_close",
                 "Ask a child-desktop window to close by posting WM_CLOSE. The application may prompt to save data.",
                 """
@@ -351,7 +369,8 @@ internal sealed class McpToolDefinition
         "desktop_doctor",
         "desktop_wait_until",
         "desktop_procedure_list",
-        "desktop_procedure_get"
+        "desktop_procedure_get",
+        "desktop_procedure_versions"
     };
 
     private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)

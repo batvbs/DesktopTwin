@@ -43,6 +43,7 @@ namespace DesktopTwinSessionAgent
         private const int SecurityMandatoryHighRid = 0x3000;
         private const int LogonWithProfile = 0x00000001;
         private const uint CreateUnicodeEnvironment = 0x00000400;
+        private const uint CreateSuspended = 0x00000004;
         private const uint ProcessTerminate = 0x0001;
         private const uint ProcessQueryLimitedInformation = 0x1000;
         private const uint Synchronize = 0x00100000;
@@ -288,6 +289,96 @@ namespace DesktopTwinSessionAgent
             uint creationDisposition,
             uint flags,
             IntPtr templateFile);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectBasicLimitInformation
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectExtendedLimitInformation
+        {
+            public JobObjectBasicLimitInformation BasicLimitInformation;
+            public IoCounters IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectBasicAccountingInformation
+        {
+            public long TotalUserTime;
+            public long TotalKernelTime;
+            public long ThisPeriodTotalUserTime;
+            public long ThisPeriodTotalKernelTime;
+            public uint TotalPageFaultCount;
+            public uint TotalProcesses;
+            public uint ActiveProcesses;
+            public uint TotalTerminatedProcesses;
+        }
+
+        private const int JobObjectBasicAccountingInformationClass = 1;
+        private const int JobObjectExtendedLimitInformationClass = 9;
+        private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint ResumeThread(IntPtr thread);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateJobObjectW(
+            IntPtr securityAttributes,
+            string name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryInformationJobObject(
+            IntPtr job,
+            int informationClass,
+            out JobObjectBasicAccountingInformation information,
+            uint informationLength,
+            out uint returnLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetInformationJobObject(
+            IntPtr job,
+            int informationClass,
+            ref JobObjectExtendedLimitInformation information,
+            uint informationLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AssignProcessToJobObject(
+            IntPtr job,
+            IntPtr process);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool TerminateJobObject(
+            IntPtr job,
+            uint exitCode);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -791,6 +882,102 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        public static IntPtr CreateKillOnCloseJob()
+        {
+            var job = CreateJobObjectW(IntPtr.Zero, null);
+            if (job == IntPtr.Zero)
+            {
+                return IntPtr.Zero;
+            }
+
+            var info = new JobObjectExtendedLimitInformation();
+            info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+            if (!SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformationClass,
+                    ref info,
+                    (uint)Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation))))
+            {
+                CloseHandle(job);
+                return IntPtr.Zero;
+            }
+
+            return job;
+        }
+
+        public static bool AssignProcessToKillJob(IntPtr job, IntPtr process)
+        {
+            return job != IntPtr.Zero
+                   && process != IntPtr.Zero
+                   && AssignProcessToJobObject(job, process);
+        }
+
+        public static void TerminateKillJob(IntPtr job)
+        {
+            if (job != IntPtr.Zero)
+            {
+                TerminateJobObject(job, 1);
+            }
+        }
+
+        public static void CloseKillJob(IntPtr job)
+        {
+            if (job != IntPtr.Zero)
+            {
+                CloseHandle(job);
+            }
+        }
+
+        /// <summary>
+        /// 在后台守候作业直到其中所有进程退出后关闭句柄。句柄由本方法接管。
+        /// 代理退出时操作系统关闭全部句柄，未退出的子进程树会被一并结束。
+        /// </summary>
+        public static void MonitorKillJob(IntPtr job)
+        {
+            if (job == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var thread = new Thread(delegate()
+            {
+                try
+                {
+                    var info = new JobObjectBasicAccountingInformation();
+                    var size = (uint)Marshal.SizeOf(typeof(JobObjectBasicAccountingInformation));
+                    while (true)
+                    {
+                        uint returned;
+                        if (!QueryInformationJobObject(
+                                job,
+                                JobObjectBasicAccountingInformationClass,
+                                out info,
+                                size,
+                                out returned))
+                        {
+                            break;
+                        }
+
+                        if (info.ActiveProcesses == 0)
+                        {
+                            break;
+                        }
+
+                        Thread.Sleep(250);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    CloseHandle(job);
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
         public static Dictionary<string, object> LaunchWithTokenCapture(
             string target,
             string arguments,
@@ -812,6 +999,8 @@ namespace DesktopTwinSessionAgent
             IntPtr outRead = IntPtr.Zero, outWrite = IntPtr.Zero;
             IntPtr errRead = IntPtr.Zero, errWrite = IntPtr.Zero;
             IntPtr stdinNul = IntPtr.Zero;
+            IntPtr job = IntPtr.Zero;
+            var jobAssigned = false;
             var security = new SecurityAttributes
             {
                 Length = Marshal.SizeOf(typeof(SecurityAttributes)),
@@ -865,6 +1054,15 @@ namespace DesktopTwinSessionAgent
                 };
                 TryEnablePrivilege("SeAssignPrimaryTokenPrivilege");
                 TryEnablePrivilege("SeIncreaseQuotaPrivilege");
+                // 先挂起创建，放进 Job 后再恢复，避免启动瞬间派生的子进程
+                // 逃出作业。作业失败不影响启动本身，只是失去孤儿兜底。
+                job = CreateKillOnCloseJob();
+                var createFlags = CreateUnicodeEnvironment;
+                if (job != IntPtr.Zero)
+                {
+                    createFlags |= CreateSuspended;
+                }
+
                 if (!CreateProcessAsUserW(
                         token,
                         null,
@@ -872,13 +1070,19 @@ namespace DesktopTwinSessionAgent
                         IntPtr.Zero,
                         IntPtr.Zero,
                         true,
-                        CreateUnicodeEnvironment,
+                        createFlags,
                         environmentCreated ? environment : IntPtr.Zero,
                         String.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
                         ref startup,
                         out process))
                 {
                     var code = Marshal.GetLastWin32Error();
+                    if (job != IntPtr.Zero)
+                    {
+                        CloseHandle(job);
+                        job = IntPtr.Zero;
+                    }
+
                     error = "捕获输出启动失败（Win32 " + code + "）："
                             + new Win32Exception(code).Message;
                     return null;
@@ -886,6 +1090,35 @@ namespace DesktopTwinSessionAgent
 
                 launched = true;
                 processId = process.dwProcessId;
+                if (job != IntPtr.Zero)
+                {
+                    jobAssigned = AssignProcessToKillJob(job, process.hProcess);
+                    if (jobAssigned)
+                    {
+                        // 句柄所有权转交给守候线程；代理退出时作业关闭，
+                        // 其中尚未退出的命令/子进程会被结束。
+                        MonitorKillJob(job);
+                        job = IntPtr.Zero;
+                    }
+                    else
+                    {
+                        CloseHandle(job);
+                        job = IntPtr.Zero;
+                    }
+
+                    if (ResumeThread(process.hThread) == 0xFFFFFFFF)
+                    {
+                        var resumeError = Marshal.GetLastWin32Error();
+                        if (jobAssigned)
+                        {
+                            TerminateProcess(process.hProcess, 1);
+                        }
+
+                        error = "恢复捕获进程失败（Win32 " + resumeError + "）。";
+                        return null;
+                    }
+                }
+
                 CloseHandle(outWrite);
                 outWrite = IntPtr.Zero;
                 CloseHandle(errWrite);
@@ -935,7 +1168,8 @@ namespace DesktopTwinSessionAgent
                     { "outputTruncated", stdoutTruncated || stderrTruncated },
                     { "streamsComplete", exited && stdoutCapture.Done && stderrCapture.Done },
                     { "timedOut", timedOut },
-                    { "waitSeconds", waitSeconds }
+                    { "waitSeconds", waitSeconds },
+                    { "processTreeJob", jobAssigned }
                 };
                 if (exited)
                 {
@@ -960,6 +1194,7 @@ namespace DesktopTwinSessionAgent
                 if (errRead != IntPtr.Zero) CloseHandle(errRead);
                 if (errWrite != IntPtr.Zero) CloseHandle(errWrite);
                 if (stdinNul != IntPtr.Zero) CloseHandle(stdinNul);
+                if (job != IntPtr.Zero) CloseHandle(job);
                 if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
                 if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
                 FreeEnvironment(environment, environmentCustom);

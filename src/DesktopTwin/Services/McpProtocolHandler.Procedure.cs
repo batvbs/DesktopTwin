@@ -98,6 +98,10 @@ internal sealed partial class McpProtocolHandler
                     return ProcedureGet(id, arguments);
                 case "desktop_procedure_delete":
                     return ProcedureDelete(id, arguments);
+                case "desktop_procedure_versions":
+                    return ProcedureVersions(id, arguments);
+                case "desktop_procedure_restore":
+                    return ProcedureRestore(id, arguments);
                 case "desktop_procedure_run":
                     return await ProcedureRunAsync(id, arguments, cancellationToken)
                         .ConfigureAwait(false);
@@ -319,13 +323,75 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
         }
 
-        var procedure = _procedureStore.LoadOrThrow(name);
+        var version = (int)(ReadInteger(arguments["version"]) ?? 0);
+        if (version is < 0 or > 2)
+        {
+            return Result(id, ToolError("invalid_arguments", "version 必须在 0–2 之间。"));
+        }
+
+        var procedure = _procedureStore.LoadVersion(name!, version);
         if (JsonSerializer.SerializeToNode(procedure, ProcedureJson) is not JsonObject json)
         {
             return Result(id, ToolError("procedure_invalid", "流程无法序列化。"));
         }
 
         return Result(id, BuildJsonResult(json));
+    }
+
+    private JsonObject ProcedureVersions(JsonNode? id, JsonObject arguments)
+    {
+        var name = ReadString(arguments["name"]);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
+        }
+
+        var versions = new JsonArray();
+        foreach (var version in _procedureStore.ListVersions(name!))
+        {
+            versions.Add(new JsonObject
+            {
+                ["version"] = version.Version,
+                ["isCurrent"] = version.IsCurrent,
+                ["updatedAt"] = version.UpdatedAt,
+                ["stepCount"] = version.StepCount,
+                ["warningCount"] = version.WarningCount,
+                ["description"] = version.Description
+            });
+        }
+
+        return Result(id, BuildJsonResult(new JsonObject
+        {
+            ["name"] = name,
+            ["count"] = versions.Count,
+            ["versions"] = versions,
+            ["historyLimit"] = 2
+        }));
+    }
+
+    private JsonObject ProcedureRestore(JsonNode? id, JsonObject arguments)
+    {
+        var name = ReadString(arguments["name"]);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
+        }
+
+        var version = (int)(ReadInteger(arguments["version"]) ?? 0);
+        if (version is < 1 or > 2)
+        {
+            return Result(id, ToolError("invalid_arguments", "恢复历史版本时 version 必须在 1–2 之间。"));
+        }
+
+        var restored = _procedureStore.RestoreVersion(name!, version);
+        return Result(id, BuildJsonResult(new JsonObject
+        {
+            ["restored"] = true,
+            ["name"] = restored.Name,
+            ["fromVersion"] = version,
+            ["stepCount"] = restored.Steps.Count,
+            ["updatedAt"] = restored.UpdatedAt
+        }));
     }
 
     private JsonObject ProcedureDelete(JsonNode? id, JsonObject arguments)
@@ -383,7 +449,13 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
         }
 
-        var procedure = _procedureStore.LoadOrThrow(name);
+        var version = (int)(ReadInteger(arguments["version"]) ?? 0);
+        if (version is < 0 or > 2)
+        {
+            return Result(id, ToolError("invalid_arguments", "version 必须在 0–2 之间。"));
+        }
+
+        var procedure = _procedureStore.LoadVersion(name!, version);
         if (procedure.Version != 1)
         {
             return Result(id, ToolError(
@@ -425,6 +497,10 @@ internal sealed partial class McpProtocolHandler
         foreach (var step in procedure.Steps)
         {
             SubstitutePlaceholders(step.Arguments, parameters, missing);
+            if (step.After is not null)
+            {
+                SubstitutePlaceholders(step.After, parameters, missing);
+            }
         }
 
         if (missing.Count > 0)
@@ -804,6 +880,11 @@ internal sealed partial class McpProtocolHandler
                 if (windowId is { } resolvedWindow)
                 {
                     actArguments["windowId"] = resolvedWindow;
+                }
+
+                if (step.After is not null)
+                {
+                    actArguments["after"] = step.After.DeepClone();
                 }
 
                 return new ProcedureResolution
@@ -1311,9 +1392,15 @@ internal sealed partial class McpProtocolHandler
                                     ?? ReadString(arguments["delivery"])
                                     ?? "foreground";
             copied["delivery"] = effectiveDelivery;
+            CopyIfPresent(actStep, copied, "expect");
 
             step.Arguments = copied;
             steps.Add(step);
+        }
+
+        if (arguments["after"] is JsonObject after && steps.Count > 0)
+        {
+            steps[steps.Count - 1].After = (JsonObject)after.DeepClone();
         }
 
         return steps;

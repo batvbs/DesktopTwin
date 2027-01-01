@@ -46,6 +46,26 @@ internal sealed class McpProcedureStep
     public McpElementAnchor? Element { get; set; }
 
     public JsonObject Arguments { get; set; } = new();
+
+    /// <summary>
+    /// 录制 desktop_act 时的顶层 after 检查；回放 act 步骤时作为 after 传入。
+    /// </summary>
+    public JsonObject? After { get; set; }
+}
+
+internal sealed class McpProcedureVersionInfo
+{
+    public int Version { get; set; }
+
+    public bool IsCurrent { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public int StepCount { get; set; }
+
+    public int WarningCount { get; set; }
+
+    public string? Description { get; set; }
 }
 
 internal sealed class McpWindowAnchor

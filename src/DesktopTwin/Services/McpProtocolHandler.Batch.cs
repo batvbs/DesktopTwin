@@ -15,6 +15,7 @@ internal sealed partial class McpProtocolHandler
         "desktop_wait_until",
         "desktop_window_list",
         "desktop_window_focus",
+        "desktop_window_set",
         "desktop_process_list",
         "desktop_uia_find",
         "desktop_uia_get",

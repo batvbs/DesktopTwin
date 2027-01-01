@@ -1097,6 +1097,7 @@ namespace DesktopTwinSessionAgent
                 case "desktop_keyboard_key":
                 case "desktop_keyboard_hotkey":
                 case "desktop_window_focus":
+                case "desktop_window_set":
                 case "desktop_window_close":
                 case "desktop_clipboard_read":
                 case "desktop_clipboard_write":
@@ -1278,6 +1279,8 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.KeyboardHotkey(args);
                 case "desktop_window_focus":
                     return DesktopOperations.FocusWindow(args);
+                case "desktop_window_set":
+                    return DesktopOperations.SetWindow(args);
                 case "desktop_window_close":
                     return DesktopOperations.CloseWindow(args);
                 case "desktop_clipboard_read":
@@ -3453,6 +3456,132 @@ namespace DesktopTwinSessionAgent
             {
                 throw new AgentOperationException("focus_failed", "Windows 拒绝切换前台窗口。");
             }
+        }
+
+        public static object SetWindow(Dictionary<string, object> args)
+        {
+            var window = GetWindow(args);
+            if (window == IntPtr.Zero || !DesktopNative.IsWindow(window))
+            {
+                throw new AgentOperationException("invalid_window", "找不到目标窗口。");
+            }
+
+            int processId;
+            DesktopNative.GetWindowThreadProcessId(window, out processId);
+            try
+            {
+                using (var process = Process.GetProcessById(processId))
+                {
+                    if (process.SessionId != Process.GetCurrentProcess().SessionId)
+                    {
+                        throw new AgentOperationException("invalid_window", "只允许操作后台分身会话内的窗口。");
+                    }
+                }
+            }
+            catch (AgentOperationException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                throw new AgentOperationException("invalid_window", "无法确认目标窗口所属会话。");
+            }
+
+            var state = (GetString(args, "state", true) ?? String.Empty).ToLowerInvariant();
+            switch (state)
+            {
+                case "normal":
+                    if (DesktopNative.IsIconic(window) || DesktopNative.IsZoomed(window))
+                    {
+                        DesktopNative.ShowWindow(window, DesktopNative.SwRestore);
+                    }
+                    else if (!DesktopNative.IsWindowVisible(window))
+                    {
+                        DesktopNative.ShowWindow(window, 4);
+                    }
+
+                    break;
+                case "minimized":
+                    DesktopNative.ShowWindow(window, 6);
+                    break;
+                case "maximized":
+                    DesktopNative.ShowWindow(window, DesktopNative.SwMaximize);
+                    break;
+                case "show":
+                    DesktopNative.ShowWindow(window, 5);
+                    break;
+                case "show_noactivate":
+                    DesktopNative.ShowWindow(window, 4);
+                    break;
+                case "hide":
+                    DesktopNative.ShowWindow(window, 0);
+                    break;
+                case "topmost":
+                case "not_topmost":
+                {
+                    var insertAfter = state == "topmost" ? new IntPtr(-1) : new IntPtr(-2);
+                    if (!DesktopNative.SetWindowPos(
+                            window,
+                            insertAfter,
+                            0,
+                            0,
+                            0,
+                            0,
+                            DesktopNative.SwpNoMove | DesktopNative.SwpNoSize | DesktopNative.SwpNoActivate))
+                    {
+                        throw new AgentOperationException(
+                            "window_failed",
+                            "设置窗口置顶失败（Win32 " + Marshal.GetLastWin32Error() + "）。");
+                    }
+
+                    break;
+                }
+                case "move_resize":
+                {
+                    var x = GetInt(args, "x", -32768, 32767);
+                    var y = GetInt(args, "y", -32768, 32767);
+                    var width = GetInt(args, "width", 1, 32767);
+                    var height = GetInt(args, "height", 1, 32767);
+                    if (!DesktopNative.SetWindowPos(
+                            window,
+                            IntPtr.Zero,
+                            x,
+                            y,
+                            width,
+                            height,
+                            DesktopNative.SwpNoZOrder | DesktopNative.SwpNoActivate))
+                    {
+                        throw new AgentOperationException(
+                            "window_failed",
+                            "移动或缩放窗口失败（Win32 " + Marshal.GetLastWin32Error() + "）。");
+                    }
+
+                    break;
+                }
+                default:
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "state 必须是 normal、minimized、maximized、show、show_noactivate、hide、topmost、not_topmost 或 move_resize。");
+            }
+
+            var result = new Dictionary<string, object>
+            {
+                { "windowId", window.ToInt64() },
+                { "state", state }
+            };
+            DesktopNative.Rect bounds;
+            if (DesktopNative.GetWindowRect(window, out bounds))
+            {
+                result["bounds"] = new Dictionary<string, object>
+                {
+                    { "left", bounds.Left },
+                    { "top", bounds.Top },
+                    { "width", Math.Max(0, bounds.Right - bounds.Left) },
+                    { "height", Math.Max(0, bounds.Bottom - bounds.Top) }
+                };
+            }
+
+            return result;
         }
 
         public static object CloseWindow(Dictionary<string, object> args)

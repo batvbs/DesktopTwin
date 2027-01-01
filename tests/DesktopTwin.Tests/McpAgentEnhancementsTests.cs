@@ -1035,6 +1035,328 @@ public sealed class McpAgentEnhancementsTests
         Assert.Equal(10, arguments.GetProperty("waitSeconds").GetInt32());
     }
 
+    [Fact]
+    public void procedure_store保留最近两个历史版本并支持恢复和删除()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-history-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            static McpProcedure Make(string description) => new()
+            {
+                Name = "demo",
+                Description = description,
+                Steps = new List<McpProcedureStep>
+                {
+                    new()
+                    {
+                        Type = "wait",
+                        Arguments = new JsonObject { ["timeoutMs"] = 10 }
+                    }
+                }
+            };
+
+            store.Save(Make("v1"), overwrite: false);
+            store.Save(Make("v2"), overwrite: true);
+            store.Save(Make("v3"), overwrite: true);
+
+            var versions = store.ListVersions("demo");
+            Assert.Equal(3, versions.Count);
+            Assert.Equal(0, versions[0].Version);
+            Assert.True(versions[0].IsCurrent);
+            Assert.Equal("v3", versions[0].Description);
+            Assert.Equal("v2", versions[1].Description);
+            Assert.Equal("v1", versions[2].Description);
+            Assert.Equal("v2", store.LoadVersion("demo", 1).Description);
+            Assert.Equal("v1", store.LoadVersion("demo", 2).Description);
+
+            store.Save(Make("v4"), overwrite: true);
+            versions = store.ListVersions("demo");
+            Assert.Equal(3, versions.Count);
+            Assert.Equal("v4", versions[0].Description);
+            Assert.Equal("v3", versions[1].Description);
+            Assert.Equal("v2", versions[2].Description);
+            var missing = Assert.Throws<McpProcedureException>(
+                () => store.LoadVersion("demo", 3));
+            Assert.Equal("procedure_version_not_found", missing.Code);
+
+            var restored = store.RestoreVersion("demo", 2);
+            Assert.Equal("v2", restored.Description);
+            Assert.Equal("v2", store.LoadOrThrow("demo").Description);
+            versions = store.ListVersions("demo");
+            Assert.Equal("v2", versions[0].Description);
+            Assert.Equal("v4", versions[1].Description);
+            Assert.Equal("v3", versions[2].Description);
+
+            Assert.True(store.Delete("demo"));
+            Assert.Empty(store.ListVersions("demo"));
+            var gone = Assert.Throws<McpProcedureException>(
+                () => store.LoadVersion("demo", 1));
+            Assert.Equal("procedure_version_not_found", gone.Code);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure_versions与restore工具可读取并恢复旧版()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-tool-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            static McpProcedure Make(string description) => new()
+            {
+                Name = "demo",
+                Description = description,
+                Steps = new List<McpProcedureStep>
+                {
+                    new()
+                    {
+                        Type = "wait",
+                        Arguments = new JsonObject { ["timeoutMs"] = 10 }
+                    }
+                }
+            };
+
+            store.Save(Make("v1"), overwrite: false);
+            store.Save(Make("v2"), overwrite: true);
+            var bridge = new TestBridge();
+            var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
+
+            var versions = await CallToolAsync(
+                handler,
+                "desktop_procedure_versions",
+                new JsonObject { ["name"] = "demo" });
+            Assert.False(IsError(versions), versions.ToJsonString());
+            Assert.Equal(2, Payload(versions)["count"]!.GetValue<int>());
+            Assert.True(Payload(versions)["versions"]![0]!["isCurrent"]!.GetValue<bool>());
+            Assert.Equal(
+                "v1",
+                Payload(versions)["versions"]![1]!["description"]!.GetValue<string>());
+
+            var old = await CallToolAsync(
+                handler,
+                "desktop_procedure_get",
+                new JsonObject { ["name"] = "demo", ["version"] = 1 });
+            Assert.False(IsError(old), old.ToJsonString());
+            Assert.Equal("v1", Payload(old)["description"]!.GetValue<string>());
+
+            var runOld = await CallToolAsync(
+                handler,
+                "desktop_procedure_run",
+                new JsonObject { ["name"] = "demo", ["version"] = 1, ["dryRun"] = true });
+            Assert.False(IsError(runOld), runOld.ToJsonString());
+
+            var restore = await CallToolAsync(
+                handler,
+                "desktop_procedure_restore",
+                new JsonObject { ["name"] = "demo", ["version"] = 1 });
+            Assert.False(IsError(restore), restore.ToJsonString());
+            Assert.True(Payload(restore)["restored"]!.GetValue<bool>());
+
+            var current = await CallToolAsync(
+                handler,
+                "desktop_procedure_get",
+                new JsonObject { ["name"] = "demo" });
+            Assert.Equal("v1", Payload(current)["description"]!.GetValue<string>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure录制保留expect与after()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-record-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new TestBridge();
+            bridge.Results["desktop_window_list"] = WindowList(new
+            {
+                windowId = 10,
+                processId = 42,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                visible = true,
+                bounds = new { left = 0, top = 0, width = 500, height = 400 }
+            });
+            bridge.Results["desktop_get_focus_state"] = FocusState(10, "Edit1", "Edit");
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
+
+            var start = await CallToolAsync(
+                handler,
+                "desktop_procedure_record_start",
+                new JsonObject { ["name"] = "demo" });
+            Assert.False(IsError(start), start.ToJsonString());
+
+            var act = await CallToolAsync(handler, "desktop_act", new JsonObject
+            {
+                ["windowId"] = 10,
+                ["focusFirst"] = false,
+                ["verify"] = "none",
+                ["evidence"] = "none",
+                ["steps"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["action"] = "move",
+                        ["x"] = 3,
+                        ["y"] = 4,
+                        ["expect"] = new JsonObject
+                        {
+                            ["receiver"] = new JsonObject { ["windowId"] = 10 }
+                        }
+                    }
+                },
+                ["after"] = new JsonObject
+                {
+                    ["window"] = new JsonObject { ["titleContains"] = "Notepad" },
+                    ["waitMs"] = 0,
+                    ["intervalMs"] = 50
+                }
+            });
+            Assert.False(IsError(act), act.ToJsonString());
+
+            var stop = await CallToolAsync(
+                handler,
+                "desktop_procedure_record_stop",
+                new JsonObject());
+            Assert.False(IsError(stop), stop.ToJsonString());
+
+            var procedure = store.LoadOrThrow("demo");
+            var step = Assert.Single(procedure.Steps);
+            Assert.NotNull(step.Arguments["expect"]);
+            Assert.Equal(
+                10,
+                step.Arguments["expect"]!["receiver"]!["windowId"]!.GetValue<int>());
+            Assert.NotNull(step.After);
+            Assert.Equal(
+                "Notepad",
+                step.After!["window"]!["titleContains"]!.GetValue<string>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task observeProfile应用档位预设并保留显式覆盖()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        ConfigureObserver(bridge, 100, 80, 0, 0, 1, 1);
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            nodes = Array.Empty<object>(),
+            count = 0,
+            truncated = false
+        });
+
+        var fast = await CallToolAsync(handler, "desktop_observe", new JsonObject
+        {
+            ["observeProfile"] = "fast",
+            ["includeFocus"] = false,
+            ["includeWindows"] = false,
+            ["maxNodes"] = 75
+        });
+        Assert.False(IsError(fast), fast.ToJsonString());
+        var fastUia = bridge.ArgumentsByOperation["desktop_uia_tree"];
+        Assert.Equal(4, fastUia.GetProperty("maxDepth").GetInt32());
+        Assert.Equal(75, fastUia.GetProperty("maxNodes").GetInt32());
+        Assert.Equal("fast", Payload(fast)["profile"]!.GetValue<string>());
+        Assert.Contains("desktop_screenshot", bridge.Operations);
+
+        var thoroughBridge = new TestBridge();
+        var thoroughHandler = new McpProtocolHandler(thoroughBridge, () => "pipe");
+        ConfigureObserver(thoroughBridge, 100, 80, 0, 0, 1, 1);
+        thoroughBridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            nodes = Array.Empty<object>(),
+            count = 0,
+            truncated = false
+        });
+        var thorough = await CallToolAsync(thoroughHandler, "desktop_observe", new JsonObject
+        {
+            ["observeProfile"] = "thorough",
+            ["includeFocus"] = false,
+            ["includeWindows"] = false
+        });
+        Assert.False(IsError(thorough), thorough.ToJsonString());
+        var thoroughUia = thoroughBridge.ArgumentsByOperation["desktop_uia_tree"];
+        Assert.Equal(12, thoroughUia.GetProperty("maxDepth").GetInt32());
+        Assert.Equal(2000, thoroughUia.GetProperty("maxNodes").GetInt32());
+        Assert.Equal("thorough", Payload(thorough)["profile"]!.GetValue<string>());
+        Assert.Contains("desktop_screenshot", thoroughBridge.Operations);
+    }
+
+    [Fact]
+    public async Task window_set转发参数并允许批处理()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_window_set"] = JsonSerializer.SerializeToElement(new
+        {
+            windowId = 10,
+            state = "move_resize",
+            bounds = new { left = 1, top = 2, width = 300, height = 200 }
+        });
+
+        var response = await CallToolAsync(handler, "desktop_window_set", new JsonObject
+        {
+            ["windowId"] = 10,
+            ["state"] = "move_resize",
+            ["x"] = 1,
+            ["y"] = 2,
+            ["width"] = 300,
+            ["height"] = 200
+        });
+        Assert.False(IsError(response), response.ToJsonString());
+        var arguments = bridge.ArgumentsByOperation["desktop_window_set"];
+        Assert.Equal("move_resize", arguments.GetProperty("state").GetString());
+        Assert.Equal(300, arguments.GetProperty("width").GetInt32());
+        Assert.Equal(200, arguments.GetProperty("height").GetInt32());
+
+        var batched = await CallToolAsync(handler, "desktop_batch", new JsonObject
+        {
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["tool"] = "desktop_window_set",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["windowId"] = 10,
+                        ["state"] = "show_noactivate"
+                    }
+                }
+            }
+        });
+        Assert.False(IsError(batched), batched.ToJsonString());
+        Assert.True(Payload(batched)["steps"]![0]!["ok"]!.GetValue<bool>());
+    }
+
     private static JsonElement ForegroundInfo(long windowId) =>
         JsonSerializer.SerializeToElement(new
         {

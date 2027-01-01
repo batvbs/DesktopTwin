@@ -56,8 +56,34 @@ internal sealed partial class McpProtocolHandler
                 "query 和 diffFromSnapshotId 不能同时使用。"));
         }
 
-        var collapse = arguments["collapse"] is null || ReadBoolean(arguments["collapse"]);
-        var collapseThreshold = (int)(ReadInteger(arguments["collapseThreshold"]) ?? 12);
+        var observeProfile = ReadString(arguments["observeProfile"])?.ToLowerInvariant();
+        if (observeProfile is not (null or "fast" or "balanced" or "thorough"))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "observeProfile 必须是 fast、balanced 或 thorough。"));
+        }
+
+        var profileMaxDepth = observeProfile switch
+        {
+            "fast" => 4,
+            "thorough" => 12,
+            _ => 6
+        };
+        var profileMaxNodes = observeProfile switch
+        {
+            "fast" => 120,
+            "thorough" => 2000,
+            _ => 300
+        };
+        var profileCollapseThreshold = observeProfile == "fast" ? 8 : 12;
+        var profileCollapseDefault = observeProfile != "thorough";
+
+        var collapse = arguments["collapse"] is null
+            ? profileCollapseDefault
+            : ReadBoolean(arguments["collapse"]);
+        var collapseThreshold = (int)(ReadInteger(arguments["collapseThreshold"])
+                                      ?? profileCollapseThreshold);
         if (collapseThreshold is < 2 or > 50)
         {
             return Result(id, ToolError(
@@ -72,6 +98,14 @@ internal sealed partial class McpProtocolHandler
                 "invalid_arguments",
                 "includeImage 必须是 auto、always 或 never。"));
         }
+
+        if (includeImage is null && observeProfile == "thorough")
+        {
+            includeImage = "always";
+        }
+
+        var effectiveMaxDepth = (int)(ReadInteger(arguments["maxDepth"]) ?? profileMaxDepth);
+        var effectiveMaxNodes = (int)(ReadInteger(arguments["maxNodes"]) ?? profileMaxNodes);
 
         var includeDocumentText = arguments["includeDocumentText"] is not null
                                  && ReadBoolean(arguments["includeDocumentText"]);
@@ -189,6 +223,10 @@ internal sealed partial class McpProtocolHandler
             ["snapshotTtlMs"] = (long)SnapshotLifetime.TotalMilliseconds,
             ["session"] = infoNode
         };
+        if (observeProfile is not null)
+        {
+            payload["profile"] = observeProfile;
+        }
         long? foregroundWindowId = null;
         if (infoNode is JsonObject sessionObject
             && ReadInteger(sessionObject["foregroundWindowId"]) is { } foregroundId)
@@ -268,8 +306,8 @@ internal sealed partial class McpProtocolHandler
         {
             var uiaArguments = new JsonObject
             {
-                ["maxDepth"] = (int)(ReadInteger(arguments["maxDepth"]) ?? 6),
-                ["maxNodes"] = (int)(ReadInteger(arguments["maxNodes"]) ?? 300)
+                ["maxDepth"] = effectiveMaxDepth,
+                ["maxNodes"] = effectiveMaxNodes
             };
             if (includeDocumentText)
             {
