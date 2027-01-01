@@ -187,15 +187,6 @@ namespace DesktopTwinSessionAgent
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
-        [DllImport("user32.dll")]
-        public static extern IntPtr GetKeyboardLayout(uint idThread);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern IntPtr LoadKeyboardLayout(string layoutId, uint flags);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern IntPtr ActivateKeyboardLayout(IntPtr layout, uint flags);
-
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(
             IntPtr window,

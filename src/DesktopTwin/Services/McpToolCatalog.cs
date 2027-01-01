@@ -63,18 +63,6 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{},"additionalProperties":false}
                 """),
             Tool(
-                "desktop_task_begin",
-                "Begin a managed MCP task. By default locks the child-session foreground input method to US plainLayout for the task and temporarily locks watch mode in memory without changing saved settings. Only one task may be active. Reusing the same requestId with the same arguments returns the active task; different arguments return operation_conflict. Call desktop_task_end when finished; ending a task restores the previous input method and viewer mode.",
-                """
-                {"type":"object","properties":{"requestId":{"type":"string","minLength":1,"maxLength":128},"inputMethod":{"type":"string","enum":["plainLayout","preserve"],"default":"plainLayout"},"protectViewer":{"type":"boolean","default":true}},"additionalProperties":false}
-                """),
-            Tool(
-                "desktop_task_end",
-                "End the active managed MCP task started by desktop_task_begin. Restores the input method saved at task start and releases the temporary in-memory watch-mode lock. Returns state=ended, restored and per-resource status; when no task is active returns state=idle with alreadyEnded=true. If taskId is given it must match the active task.",
-                """
-                {"type":"object","properties":{"taskId":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}
-                """),
-            Tool(
                 "desktop_procedure_record_start",
                 "Start recording successful desktop actions into a reusable procedure. Records launch, wait, focus and act steps with window/element anchors. captureText=full keeps text; redact replaces it with {{text}}. redactPasswords only when enabled replaces text typed into UIA password elements with {{password}}.",
                 """

@@ -122,15 +122,6 @@ internal sealed partial class McpProtocolHandler
             ["textOnly"] = IsTextOnly,
             ["allowRdpScreenshot"] = IsRdpScreenshotAllowed
         };
-        if (BuildActiveTaskStatus() is { } activeTask)
-        {
-            payload["task"] = activeTask;
-            if (activeTask["inputMethodGuard"] is not null)
-            {
-                payload["inputMethodGuard"] = activeTask["inputMethodGuard"]!.DeepClone();
-            }
-        }
-
         var warnings = new JsonArray();
 
         if (_hostController is not null

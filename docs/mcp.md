@@ -72,7 +72,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 46 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。
+共 44 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。
 
 ### 高层闭环
 
@@ -81,10 +81,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_observe` | 一次返回会话、前台窗口、焦点元素、选区文本、窗口列表、UIA 树和截图，返回 `snapshotId`、`frameId`（截图时）和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeImage`、`includeUia`、`includeWindows`、`includeFocus`、`includeDocumentText`、`documentTextMaxLength`、`annotate`、`keyframes`、`previousFrameId`、`diffFromSnapshotId`、`diffOnly`、`query`、`collapse`、`collapseThreshold`、`maxDepth`、`maxNodes`，以及截图参数 |
 | `desktop_act` | 按顺序执行多个动作并验证是否生效 | `steps`；可选 `operationId`、`coordinateSpace`、`viewWidth`、`viewHeight`、`windowId`、`snapshotId`、`frameId`、`focusFirst`、`ensureForeground`、`ensureVisible`、`delivery`、`verify`、`evidence`、`detectWindows`、`settleMs`、`after`、`screenshotAfter` 和截图参数 |
 | `desktop_wait_until` | 等待窗口、UIA 元素或进程条件 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId`）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
-| `desktop_status` | 汇总会话、代理可用性、桌面几何、后台操作、活动任务和警告 | 可选 `operationId`（终端操作或带 `operationId` 的 `act`/`procedure_run` 回执） |
+| `desktop_status` | 汇总会话、代理可用性、桌面几何、后台操作和警告 | 可选 `operationId`（终端操作或带 `operationId` 的 `act`/`procedure_run` 回执） |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录、截图/UIA 耗时和调用画像 | 无 |
-| `desktop_task_begin` | 开始托管 MCP 任务：锁定纯英文输入法、内存态锁定仅查看模式 | 可选 `requestId`、`inputMethod`（`plainLayout` 默认 / `preserve`）、`protectViewer`（默认 `true`） |
-| `desktop_task_end` | 结束托管任务并恢复输入法和观看模式 | 可选 `taskId` |
 
 `desktop_observe` 是推荐入口：一次拿到会话尺寸、焦点、窗口、UIA 和截图。指定 `windowId` 且不给区域时，截图裁剪到窗口客户区，`coordinateSpace.window` 给出客户区、实际截图区域、`client=true` 和 `clipped`；用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。指定 `windowId` 时还会返回 `popups`，列出该窗口拥有的可见弹窗；`desktop_act` 使用 `background` 且检测到这类弹窗时返回 `blocked_by_modal_dialog`。
 
@@ -184,18 +182,6 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 - `waitMs` 0–30000（默认 0 表示立即检查一次），`intervalMs` 50–1000（默认 150）；
 - `requireChange=true` 时记录动作前窗口基线，只有不在基线中的新匹配窗口才算满足；
 - 成功时结果带 `after.satisfied=true`、`waitedMs` 与 `window`；超时返回 `after_failed`（保留已执行步骤）并带 `after.satisfied=false`。
-
-#### 托管任务与输入法保护
-
-- `desktop_task_begin` 默认 `inputMethod="plainLayout"`：调用代理在子会话把前台输入法切换到美式英文键盘布局 `00000409`，返回 `inputMethodGuard`（`requested`/`locked`/`effective`/`status`/`currentLayout`/`previousLayout`）；无法确认切换时回滚并返回 `input_method_unconfirmed`，不占用任务；
-- `inputMethod="preserve"` 不修改输入法；
-- 默认 `protectViewer=true`：在主进程中**仅在内存里**临时锁定观看模式（不修改保存的 `WatchMode` 设置）；任务期间尝试切到控制模式会被拒绝，`desktop_status.session.watchMode`/`taskViewerLocked` 可查看状态；
-- 同一时刻只允许一个活动任务；重复相同 `requestId` + 相同参数返回当前任务（`reused=true`），不同参数返回 `operation_conflict`，已有其他任务返回 `task_busy`；
-- 任务期间执行前台 `desktop_act` 步骤或低层键盘工具前会再次调用代理确保布局仍为纯英文；
-- `desktop_task_end` 恢复任务开始前的输入法和观看模式；无活动任务时幂等返回 `state="idle"`、`alreadyEnded=true`；`taskId` 不匹配返回 `task_not_found`；恢复失败会带 `restored=false` 与 `warnings`；
-- 调用 `desktop_session_logoff`/`disconnect`/`reconnect` 前会先结束活动任务；MCP 服务停止时也会尽力恢复；
-- `desktop_status` / `desktop_doctor` 在活动任务期间返回 `task`（含 `taskId`、`state`、`inputMethodGuard`、`viewerProtected`）和顶层 `inputMethodGuard`。
-
 
 `delivery=background` 的坐标 `click` 会自动把步骤或顶层的 `windowId` 转发给代理，此时 `x`/`y` 按该窗口的客户区坐标解释；带 `elementId` 的后台点击不受影响。
 
@@ -558,10 +544,6 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `focus_changed` | `expect.focused`/`expect.receiver` 前置断言不匹配，该步骤未发送输入；按 `actual` 修正焦点或目标窗口 |
 | `expect_failed` | 元素不支持 TogglePattern，或 `expect.toggleState` 遇到 indeterminate/不可读状态；重新 observe 或改用其他动作路径 |
 | `after_failed` | 步骤已执行但 `after.window` 未在等待时间内满足；用 `desktop_window_list`/`desktop_observe` 检查窗口状态（`requireChange=true` 时旧窗口不算） |
-| `task_busy` / `task_not_found` | 已有活动 MCP 任务需先 `desktop_task_end`；或传入的 `taskId` 与当前活动任务不一致 |
-| `viewer_protected` | 活动 MCP 任务正在内存中锁定仅查看模式，不能切到控制模式；先 `desktop_task_end` |
-| `viewer_protection_unavailable` / `viewer_lock_failed` | 任务开始前无法锁定主进程观看模式；任务未创建，输入法已回滚 |
-| `input_method_unconfirmed` / `input_method_unavailable` | 无法在子会话加载或确认美式英文键盘布局；任务未开始，可改用 `inputMethod="preserve"` 或检查代理/输入法状态 |
 | `procedure_exists` | 流程已存在；开始录制或保存前用 `overwrite=true` 显式允许覆盖，或换一个名称 |
 | `rdp_screenshot_disabled` | 未允许 RDP 截图；改用 `transport=agent`，或在「MCP 桌面控制」菜单开启 **允许RDP截图** |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |

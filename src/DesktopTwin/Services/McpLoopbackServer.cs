@@ -160,14 +160,6 @@ internal sealed class McpLoopbackServer : IDisposable
             }
 
             WaitForActiveRequests(acceptLoop, handlers);
-            try
-            {
-                _ = _handler.EndActiveTaskOnShutdownAsync();
-            }
-            catch (Exception exception)
-            {
-                AppLog.Warn("停止 MCP 服务时恢复任务输入法/观看模式失败。", exception);
-            }
 
             lock (_gate)
             {

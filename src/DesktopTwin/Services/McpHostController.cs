@@ -144,8 +144,6 @@ internal sealed class McpHostController : IMcpHostController
                 "desktop_screenshot" => await RdpScreenshotAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_process_launch" => await ElevatedLaunchAsync(arguments, cancellationToken).ConfigureAwait(false),
                 "desktop_process_kill" => await ElevatedKillAsync(arguments, cancellationToken).ConfigureAwait(false),
-                "desktop_task_lock_viewer" => await SetTaskViewerLockAsync(true, cancellationToken).ConfigureAwait(false),
-                "desktop_task_unlock_viewer" => await SetTaskViewerLockAsync(false, cancellationToken).ConfigureAwait(false),
                 _ => McpHostResult.Failure("unknown_operation", "未知的主进程工具：" + toolName)
             };
         }
@@ -320,13 +318,6 @@ internal sealed class McpHostController : IMcpHostController
                 "参数 mode 必须是 watch 或 control。");
         }
 
-        if (!watch && _session.TaskViewerLocked)
-        {
-            return McpHostResult.Failure(
-                "viewer_protected",
-                "活动 MCP 任务正在锁定仅查看模式；请先调用 desktop_task_end 结束任务。");
-        }
-
         await OnUiAsync(
             () =>
             {
@@ -336,31 +327,6 @@ internal sealed class McpHostController : IMcpHostController
             cancellationToken).ConfigureAwait(false);
 
         var status = await OnUiAsync(BuildStatus, cancellationToken).ConfigureAwait(false);
-        return McpHostResult.Success(status);
-    }
-
-    private async Task<McpHostResult> SetTaskViewerLockAsync(
-        bool locked,
-        CancellationToken cancellationToken)
-    {
-        var status = await OnUiAsync(
-            () =>
-            {
-                if (locked)
-                {
-                    _session.BeginTaskViewerLock();
-                }
-                else
-                {
-                    _session.EndTaskViewerLock();
-                }
-
-                var snapshot = BuildStatus();
-                snapshot["viewerProtected"] = locked;
-                snapshot["taskViewerLocked"] = _session.TaskViewerLocked;
-                return snapshot;
-            },
-            cancellationToken).ConfigureAwait(false);
         return McpHostResult.Success(status);
     }
 
@@ -991,7 +957,6 @@ internal sealed class McpHostController : IMcpHostController
             ["sessionExists"] = sessionId is not null,
             ["desktopVisible"] = _session.IsDesktopVisible,
             ["watchMode"] = _session.WatchModeVerified,
-            ["taskViewerLocked"] = _session.TaskViewerLocked,
             ["muted"] = _session.AudioMuted,
             ["width"] = size.Width,
             ["height"] = size.Height

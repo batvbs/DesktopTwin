@@ -1063,11 +1063,6 @@ internal sealed partial class McpProtocolHandler
                 }
             }
 
-            if (!string.Equals(stepDelivery, "background", StringComparison.Ordinal))
-            {
-                await EnsureTaskInputMethodAsync(pipeName, cancellationToken).ConfigureAwait(false);
-            }
-
             var result = await ExecuteAgentAsync(
                     pipeName,
                     operation!,

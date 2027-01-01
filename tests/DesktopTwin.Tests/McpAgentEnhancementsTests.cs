@@ -637,113 +637,6 @@ public sealed class McpAgentEnhancementsTests
     }
 
     [Fact]
-    public async Task task工具锁定输入法和观看模式并幂等恢复()
-    {
-        var bridge = new TestBridge();
-        var host = new TestHostController();
-        var handler = new McpProtocolHandler(bridge, () => "pipe", host);
-        ConfigureInputMethod(bridge);
-
-        var begin = await CallToolAsync(handler, "desktop_task_begin", new JsonObject
-        {
-            ["requestId"] = "task-req-1"
-        });
-        Assert.False(IsError(begin));
-        var beginPayload = Payload(begin);
-        var taskId = beginPayload["taskId"]!.GetValue<string>();
-        Assert.Equal("plainLayout", beginPayload["inputMethod"]!.GetValue<string>());
-        Assert.True(beginPayload["inputMethodGuard"]!["effective"]!.GetValue<bool>());
-        Assert.True(beginPayload["viewerProtected"]!.GetValue<bool>());
-        Assert.Contains("desktop_input_method_lock", bridge.Operations);
-        Assert.Contains("desktop_task_lock_viewer", host.Calls);
-
-        var replayed = await CallToolAsync(handler, "desktop_task_begin", new JsonObject
-        {
-            ["requestId"] = "task-req-1"
-        });
-        Assert.True(Payload(replayed)["reused"]!.GetValue<bool>());
-        Assert.Single(bridge.Operations.FindAll(item => item == "desktop_input_method_lock"));
-        Assert.Single(host.Calls.FindAll(item => item == "desktop_task_lock_viewer"));
-
-        var conflict = await CallToolAsync(handler, "desktop_task_begin", new JsonObject
-        {
-            ["requestId"] = "task-req-1",
-            ["inputMethod"] = "preserve"
-        });
-        Assert.True(IsError(conflict));
-        Assert.Equal("operation_conflict", Payload(conflict)["code"]!.GetValue<string>());
-
-        var busy = await CallToolAsync(handler, "desktop_task_begin", new JsonObject());
-        Assert.True(IsError(busy));
-        Assert.Equal("task_busy", Payload(busy)["code"]!.GetValue<string>());
-
-        var status = await CallToolAsync(handler, "desktop_status", new JsonObject());
-        Assert.Equal("active", Payload(status)["task"]!["state"]!.GetValue<string>());
-
-        var end = await CallToolAsync(handler, "desktop_task_end", new JsonObject
-        {
-            ["taskId"] = taskId
-        });
-        Assert.False(IsError(end));
-        var endPayload = Payload(end);
-        Assert.Equal("ended", endPayload["state"]!.GetValue<string>());
-        Assert.True(endPayload["restored"]!.GetValue<bool>());
-        Assert.Contains("desktop_input_method_restore", bridge.Operations);
-        Assert.Contains("desktop_task_unlock_viewer", host.Calls);
-        Assert.True(endPayload["inputMethodGuard"]!["restored"]!.GetValue<bool>());
-
-        var idle = await CallToolAsync(handler, "desktop_task_end", new JsonObject());
-        Assert.True(Payload(idle)["alreadyEnded"]!.GetValue<bool>());
-        var statusAfter = await CallToolAsync(handler, "desktop_status", new JsonObject());
-        Assert.Null(Payload(statusAfter)["task"]);
-    }
-
-    [Fact]
-    public async Task task_begin输入法未确认时回滚且不占用任务()
-    {
-        var bridge = new TestBridge();
-        var host = new TestHostController();
-        var handler = new McpProtocolHandler(bridge, () => "pipe", host);
-        bridge.Results["desktop_input_method_lock"] = JsonSerializer.SerializeToElement(new
-        {
-            requested = "plainLayout",
-            locked = true,
-            effective = false,
-            status = "pending"
-        });
-
-        var response = await CallToolAsync(handler, "desktop_task_begin", new JsonObject());
-
-        Assert.True(IsError(response));
-        Assert.Equal("input_method_unconfirmed", Payload(response)["code"]!.GetValue<string>());
-        Assert.Contains("desktop_input_method_restore", bridge.Operations);
-        Assert.DoesNotContain("desktop_task_lock_viewer", host.Calls);
-        var status = await CallToolAsync(handler, "desktop_status", new JsonObject());
-        Assert.Null(Payload(status)["task"]);
-    }
-
-    [Fact]
-    public async Task task_begin可保留输入法与查看模式()
-    {
-        var bridge = new TestBridge();
-        var host = new TestHostController();
-        var handler = new McpProtocolHandler(bridge, () => "pipe", host);
-
-        var response = await CallToolAsync(handler, "desktop_task_begin", new JsonObject
-        {
-            ["inputMethod"] = "preserve",
-            ["protectViewer"] = false
-        });
-
-        Assert.False(IsError(response));
-        Assert.DoesNotContain("desktop_input_method_lock", bridge.Operations);
-        Assert.Empty(host.Calls);
-        var end = await CallToolAsync(handler, "desktop_task_end", new JsonObject());
-        Assert.False(IsError(end));
-        Assert.True(Payload(end)["restored"]!.GetValue<bool>());
-    }
-
-    [Fact]
     public async Task procedure_run支持operationId幂等回执()
     {
         var directory = Path.Combine(
@@ -802,43 +695,6 @@ public sealed class McpAgentEnhancementsTests
                 Directory.Delete(directory, recursive: true);
             }
         }
-    }
-
-    [Fact]
-    public async Task task期间低层键盘工具执行前重新确认输入法布局()
-    {
-        var bridge = new TestBridge();
-        var host = new TestHostController();
-        var handler = new McpProtocolHandler(bridge, () => "pipe", host);
-        ConfigureInputMethod(bridge);
-        var begin = await CallToolAsync(handler, "desktop_task_begin", new JsonObject());
-        Assert.False(IsError(begin), begin.ToJsonString());
-        bridge.Operations.Clear();
-
-        var response = await CallToolAsync(handler, "desktop_keyboard_key", new JsonObject
-        {
-            ["key"] = "enter"
-        });
-
-        Assert.False(IsError(response));
-        Assert.Equal(
-            new[] { "desktop_input_method_ensure", "desktop_keyboard_key" },
-            bridge.Operations.Take(2).ToArray());
-        await CallToolAsync(handler, "desktop_task_end", new JsonObject());
-    }
-
-    [Fact]
-    public async Task task_begin缺少主进程观看模式控制时拒绝并回滚输入法()
-    {
-        var bridge = new TestBridge();
-        var handler = new McpProtocolHandler(bridge, () => "pipe");
-        ConfigureInputMethod(bridge);
-
-        var response = await CallToolAsync(handler, "desktop_task_begin", new JsonObject());
-
-        Assert.True(IsError(response));
-        Assert.Equal("viewer_protection_unavailable", Payload(response)["code"]!.GetValue<string>());
-        Assert.Contains("desktop_input_method_restore", bridge.Operations);
     }
 
     [Fact]
@@ -982,28 +838,6 @@ public sealed class McpAgentEnhancementsTests
         });
     }
 
-    private static void ConfigureInputMethod(TestBridge bridge)
-    {
-        bridge.Results["desktop_input_method_lock"] = JsonSerializer.SerializeToElement(new
-        {
-            requested = "plainLayout",
-            locked = true,
-            effective = true,
-            status = "locked",
-            currentLayout = "0x04090409",
-            previousLayout = "0x08040804"
-        });
-        bridge.Results["desktop_input_method_restore"] = JsonSerializer.SerializeToElement(new
-        {
-            requested = "preserve",
-            locked = false,
-            effective = true,
-            status = "idle",
-            restored = true,
-            currentLayout = "0x08040804"
-        });
-    }
-
     private static JsonElement WindowList(object window) =>
         JsonSerializer.SerializeToElement(new { windows = new[] { window } });
 
@@ -1067,27 +901,6 @@ public sealed class McpAgentEnhancementsTests
 
     private static JsonObject Payload(JsonObject response) =>
         (JsonObject)response["result"]!["structuredContent"]!;
-
-    private sealed class TestHostController : IMcpHostController
-    {
-        public List<string> Calls { get; } = new();
-
-        public bool Handles(string toolName) => false;
-
-        public Task<McpHostResult> ExecuteAsync(
-            string toolName,
-            JsonObject arguments,
-            CancellationToken cancellationToken)
-        {
-            Calls.Add(toolName);
-            return Task.FromResult(McpHostResult.Success(new JsonObject
-            {
-                ["watchMode"] = true,
-                ["viewerProtected"] = toolName == "desktop_task_lock_viewer",
-                ["taskViewerLocked"] = toolName == "desktop_task_lock_viewer"
-            }));
-        }
-    }
 
     private sealed class TestBridge : IMcpAgentBridge
     {

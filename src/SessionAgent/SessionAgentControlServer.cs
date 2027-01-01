@@ -1035,8 +1035,6 @@ namespace DesktopTwinSessionAgent
                         { "focus", focus }
                     };
                 }
-                case "desktop_input_method_status":
-                    return DesktopOperations.InputMethodStatus(args);
                 default:
                     throw new AgentOperationException("unknown_operation", "未知控制操作: " + operation);
             }
@@ -1096,9 +1094,6 @@ namespace DesktopTwinSessionAgent
                 case "desktop_window_close":
                 case "desktop_clipboard_read":
                 case "desktop_clipboard_write":
-                case "desktop_input_method_lock":
-                case "desktop_input_method_ensure":
-                case "desktop_input_method_restore":
                     return true;
                 default:
                     return false;
@@ -1236,12 +1231,6 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.ClipboardRead();
                 case "desktop_clipboard_write":
                     return DesktopOperations.ClipboardWrite(args);
-                case "desktop_input_method_lock":
-                    return DesktopOperations.LockInputMethod(args);
-                case "desktop_input_method_ensure":
-                    return DesktopOperations.EnsureInputMethod(args);
-                case "desktop_input_method_restore":
-                    return DesktopOperations.RestoreInputMethod(args);
                 default:
                     throw new AgentOperationException("unknown_operation", "未知输入操作: " + operation);
             }
@@ -1395,196 +1384,9 @@ namespace DesktopTwinSessionAgent
     {
         public const int ApiVersion = 2;
         private const int MaxClipboardTextCharacters = 1000000;
-        private const uint WmInputLangChangeRequest = 0x0050;
-        private const uint KlfActivate = 0x00000001;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();
         private static readonly HashSet<int> ExtendedKeys = BuildExtendedKeys();
-        private static readonly object InputMethodSync = new object();
-        private static bool _inputMethodLocked;
-        private static IntPtr _inputMethodLockedLayout = IntPtr.Zero;
-        private static IntPtr _inputMethodPreviousLayout = IntPtr.Zero;
-
-        private static string LayoutHex(IntPtr layout)
-        {
-            if (layout == IntPtr.Zero)
-            {
-                return null;
-            }
-
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "0x{0:X8}",
-                unchecked((uint)(layout.ToInt64() & 0xFFFFFFFFL)));
-        }
-
-        private static bool IsPlainLayout(IntPtr layout)
-        {
-            return layout != IntPtr.Zero && (layout.ToInt64() & 0xFFFFL) == 0x0409L;
-        }
-
-        private static IntPtr ForegroundKeyboardLayout()
-        {
-            var foreground = DesktopNative.GetForegroundWindow();
-            uint foregroundThread = 0;
-            if (foreground != IntPtr.Zero)
-            {
-                int processId;
-                foregroundThread = DesktopNative.GetWindowThreadProcessId(foreground, out processId);
-            }
-
-            return DesktopNative.GetKeyboardLayout(foregroundThread != 0 ? foregroundThread : 0);
-        }
-
-        private static bool LayoutMatches(IntPtr desired, IntPtr actual)
-        {
-            if (desired == IntPtr.Zero || actual == IntPtr.Zero)
-            {
-                return false;
-            }
-
-            return (desired.ToInt64() & 0xFFFFL) == (actual.ToInt64() & 0xFFFFL);
-        }
-
-        private static bool ApplyKeyboardLayout(IntPtr layout)
-        {
-            if (layout == IntPtr.Zero)
-            {
-                return false;
-            }
-
-            var foreground = DesktopNative.GetForegroundWindow();
-            uint foregroundThread = 0;
-            if (foreground != IntPtr.Zero)
-            {
-                int processId;
-                foregroundThread = DesktopNative.GetWindowThreadProcessId(foreground, out processId);
-                DesktopNative.PostMessage(
-                    foreground,
-                    WmInputLangChangeRequest,
-                    IntPtr.Zero,
-                    layout);
-            }
-
-            var currentThread = DesktopNative.GetCurrentThreadId();
-            var attached = false;
-            if (foregroundThread != 0 && foregroundThread != currentThread)
-            {
-                attached = DesktopNative.AttachThreadInput(currentThread, foregroundThread, true);
-            }
-
-            try
-            {
-                DesktopNative.ActivateKeyboardLayout(layout, 0);
-            }
-            finally
-            {
-                if (attached)
-                {
-                    DesktopNative.AttachThreadInput(currentThread, foregroundThread, false);
-                }
-            }
-
-            Thread.Sleep(40);
-            var current = foregroundThread != 0
-                ? DesktopNative.GetKeyboardLayout(foregroundThread)
-                : DesktopNative.GetKeyboardLayout(0);
-            return LayoutMatches(layout, current);
-        }
-
-        private static Dictionary<string, object> BuildInputMethodState(bool restored)
-        {
-            var current = ForegroundKeyboardLayout();
-            var effective = !_inputMethodLocked || IsPlainLayout(current);
-            return new Dictionary<string, object>
-            {
-                { "requested", _inputMethodLocked ? "plainLayout" : "preserve" },
-                { "locked", _inputMethodLocked },
-                { "effective", effective },
-                {
-                    "status",
-                    _inputMethodLocked
-                        ? (effective ? "locked" : "pending")
-                        : "idle"
-                },
-                { "currentLayout", LayoutHex(current) },
-                {
-                    "previousLayout",
-                    _inputMethodPreviousLayout == IntPtr.Zero
-                        ? null
-                        : LayoutHex(_inputMethodPreviousLayout)
-                },
-                { "restored", restored }
-            };
-        }
-
-        public static object LockInputMethod(Dictionary<string, object> args)
-        {
-            lock (InputMethodSync)
-            {
-                if (!_inputMethodLocked)
-                {
-                    _inputMethodPreviousLayout = ForegroundKeyboardLayout();
-                }
-
-                if (_inputMethodLockedLayout == IntPtr.Zero)
-                {
-                    _inputMethodLockedLayout = DesktopNative.LoadKeyboardLayout("00000409", KlfActivate);
-                }
-
-                if (_inputMethodLockedLayout == IntPtr.Zero)
-                {
-                    throw new AgentOperationException(
-                        "input_method_unavailable",
-                        "无法在子会话加载美式英文键盘布局 00000409。");
-                }
-
-                _inputMethodLocked = true;
-                if (!ApplyKeyboardLayout(_inputMethodLockedLayout))
-                {
-                    ApplyKeyboardLayout(_inputMethodLockedLayout);
-                }
-
-                return BuildInputMethodState(false);
-            }
-        }
-
-        public static object EnsureInputMethod(Dictionary<string, object> args)
-        {
-            lock (InputMethodSync)
-            {
-                if (_inputMethodLocked && _inputMethodLockedLayout != IntPtr.Zero)
-                {
-                    ApplyKeyboardLayout(_inputMethodLockedLayout);
-                }
-
-                return BuildInputMethodState(false);
-            }
-        }
-
-        public static object RestoreInputMethod(Dictionary<string, object> args)
-        {
-            lock (InputMethodSync)
-            {
-                var wasLocked = _inputMethodLocked;
-                if (_inputMethodLocked && _inputMethodPreviousLayout != IntPtr.Zero)
-                {
-                    ApplyKeyboardLayout(_inputMethodPreviousLayout);
-                }
-
-                _inputMethodLocked = false;
-                return BuildInputMethodState(wasLocked);
-            }
-        }
-
-        public static object InputMethodStatus(Dictionary<string, object> args)
-        {
-            lock (InputMethodSync)
-            {
-                return BuildInputMethodState(false);
-            }
-        }
-
         public static object GetInfo()
         {
             var screen = GetVirtualScreen();
