@@ -783,7 +783,10 @@ public sealed class McpAgentEnhancementsTests
             count = 2
         });
 
-        var paused = await CallToolAsync(handler, "desktop_pause", new JsonObject());
+        var paused = await CallToolAsync(handler, "desktop_automation_control", new JsonObject
+        {
+            ["action"] = "pause"
+        });
         Assert.False(IsError(paused), paused.ToJsonString());
         var pausePayload = Payload(paused);
         Assert.True(pausePayload["paused"]!.GetValue<bool>());
@@ -808,7 +811,10 @@ public sealed class McpAgentEnhancementsTests
         });
         Assert.False(IsError(observed), observed.ToJsonString());
 
-        var resumed = await CallToolAsync(handler, "desktop_resume", new JsonObject());
+        var resumed = await CallToolAsync(handler, "desktop_automation_control", new JsonObject
+        {
+            ["action"] = "resume"
+        });
         Assert.True(Payload(resumed)["resumed"]!.GetValue<bool>());
         var move = await CallToolAsync(handler, "desktop_mouse_move", new JsonObject
         {
@@ -831,7 +837,10 @@ public sealed class McpAgentEnhancementsTests
             count = 2
         });
 
-        var response = await CallToolAsync(handler, "desktop_release_inputs", new JsonObject());
+        var response = await CallToolAsync(handler, "desktop_automation_control", new JsonObject
+        {
+            ["action"] = "release_inputs"
+        });
 
         Assert.False(IsError(response));
         Assert.Equal(2, Payload(response)["count"]!.GetValue<int>());
@@ -968,6 +977,23 @@ public sealed class McpAgentEnhancementsTests
         Assert.Equal(
             "batch_tool_not_allowed",
             Payload(denied)["steps"]![0]!["errorCode"]!.GetValue<string>());
+
+        var deniedControl = await CallToolAsync(handler, "desktop_batch", new JsonObject
+        {
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["tool"] = "desktop_automation_control",
+                    ["arguments"] = new JsonObject { ["action"] = "pause" }
+                }
+            }
+        });
+        Assert.True(IsError(deniedControl));
+        Assert.Equal(
+            "batch_tool_not_allowed",
+            Payload(deniedControl)["steps"]![0]!["errorCode"]!.GetValue<string>());
+        Assert.False(handler.IsPaused);
     }
 
     [Fact]

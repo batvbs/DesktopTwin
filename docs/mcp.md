@@ -72,7 +72,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 50 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。面向 Agent 的精简工作流说明见 [mcp-usage-skill.md](mcp-usage-skill.md)，MCP `initialize` 也会返回对应的 `instructions`。
+共 48 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。面向 Agent 的精简工作流说明见 [mcp-usage-skill.md](mcp-usage-skill.md)，MCP `initialize` 也会返回对应的 `instructions`。
 
 ### 高层闭环
 
@@ -83,9 +83,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_wait_until` | 等待窗口、UIA 元素或进程条件 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId`）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
 | `desktop_status` | 汇总会话、代理可用性、桌面几何、后台操作、暂停状态和警告 | 可选 `operationId`（终端操作或带 `operationId` 的 `act`/`procedure_run` 回执） |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录、截图/UIA 耗时和调用画像 | 无 |
-| `desktop_pause` | 暂停自动化并释放所有按住的输入；暂停期间状态变更工具返回 `paused` | 无 |
-| `desktop_resume` | 恢复被 `desktop_pause` 暂停的自动化 | 无 |
-| `desktop_release_inputs` | 仅释放所有按住的键鼠租约，不暂停自动化 | 无 |
+| `desktop_automation_control` | 控制自动化状态：`pause` 暂停并释放所有按住输入，`resume` 恢复，`release_inputs` 仅释放按住输入不暂停；暂停期间状态变更工具返回 `paused` | `action`：`pause` / `resume` / `release_inputs` |
 | `desktop_operation_cancel` | 取消运行中的 `desktop_act` / `desktop_procedure_run` 回执 | `operationId`；可选 `waitMs`（0–10000，默认 2000） |
 | `desktop_batch` | 一次调用顺序执行最多 20 个白名单工具 | `steps`（`{tool, arguments}` 数组）、可选 `stopOnError`（默认 `true`） |
 
@@ -202,7 +200,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 #### `desktop_batch` 白名单批处理
 
 - `steps` 为 1–20 个 `{tool, arguments}` 对象；`arguments` 省略时为空对象；
-- 允许调用：`desktop_observe`、`desktop_screenshot`、`desktop_wait_until`、`desktop_window_list`、`desktop_window_focus`、`desktop_window_set`、`desktop_process_list`、`desktop_uia_find`、`desktop_uia_get`、`desktop_uia_invoke`、`desktop_uia_set_value`、`desktop_clipboard_read`、`desktop_clipboard_write`、`desktop_act`、鼠标/键盘工具、`desktop_release_inputs`；
+- 允许调用：`desktop_observe`、`desktop_screenshot`、`desktop_wait_until`、`desktop_window_list`、`desktop_window_focus`、`desktop_window_set`、`desktop_process_list`、`desktop_uia_find`、`desktop_uia_get`、`desktop_uia_invoke`、`desktop_uia_set_value`、`desktop_clipboard_read`、`desktop_clipboard_write`、`desktop_act`、鼠标/键盘工具；
 - 不允许调用：`desktop_batch` 自身、终端、会话、浏览器、流程、提权/进程启停、暂停/恢复/取消/状态等控制工具；被拒绝的步骤返回 `batch_tool_not_allowed`；
 - 返回 `{steps, ran, of, stopOnError}`：每个步骤带 `ok`、`result`（嵌套工具的 `structuredContent`），失败步骤额外带 `errorCode`/`error`；任一步失败时外层 `isError=true`，但仍返回已执行步骤；
 - 嵌套 `observe`/`screenshot` 的图片块收集到外层 `content`；`stopOnError=false` 时继续执行后续步骤；
@@ -215,9 +213,11 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
   - 续期：再次发送 `action="down"` 并传 `renew=true`、新的 `leaseMs`，不会重复按下；没有租约时返回 `input_not_held`；
   - `action="up"` 释放并清除租约；
   - 代理请求取消/超时会尝试释放全部按住输入。
-- `desktop_release_inputs`：立即释放所有按住租约，返回 `{keys, buttons, count, errors?}`。
-- `desktop_pause`：先在内存中设置暂停状态，再调用代理释放全部按住输入，返回 `{paused:true, alreadyPaused, released?}` 或 `warnings`；暂停期间除只读工具、会话管理、`desktop_pause`、`desktop_resume`、`desktop_release_inputs`、`desktop_operation_cancel` 外的工具返回 `paused`；进行中的 `desktop_act` 会在下一步前停止并返回 `paused`。
-- `desktop_resume`：清除暂停状态，返回 `{paused:false, resumed}`；不会重放或恢复已释放的按住输入，继续前请重新 `observe`。
+- `desktop_automation_control`：
+  - `action="release_inputs"`：立即释放所有按住租约，不改变暂停状态，返回 `{keys, buttons, count, errors?}`；
+  - `action="pause"`：先在内存中设置暂停状态，再调用代理释放全部按住输入，返回 `{paused:true, alreadyPaused, released?}` 或 `warnings`；暂停期间除只读工具、会话管理、`desktop_automation_control`、`desktop_operation_cancel` 外的工具返回 `paused`；进行中的 `desktop_act` 会在下一步前停止并返回 `paused`；
+  - `action="resume"`：清除暂停状态，返回 `{paused:false, resumed}`；不会重放或恢复已释放的按住输入，继续前请重新 `observe`；
+  - 该工具不能放进 `desktop_batch`。
 - 暂停状态仅存在于当前 MCP 服务进程的内存中，不写入设置；`desktop_status`/`desktop_doctor` 返回 `paused`。
 
 #### 后台动作焦点违规
@@ -358,7 +358,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `desktop_mouse_scroll` | 在指定位置滚动 | `x`、`y`、`delta`；可选 `horizontal`、`windowId`、`activate` |
 | `desktop_mouse_button` | 只按下/释放按钮；可按住租约 | `action`：`down`/`up`；可选 `button`、`leaseMs`（1000–120000，默认 10000）、`renew`（默认 `false`） |
 
-按钮为 `left`/`right`/`middle`；点击 1–3 次，拖拽时长 0–10000ms。`durationMs>0` 的 move 按约 15ms 插值，会阻塞代理并触发路径 hover；默认 0 瞬移。跨调用拖拽用 `mouse_button` 先 down、再 move、最后 up。`action=down` 创建按住租约，`leaseMs` 到期后自动释放；`action=down` + `renew=true` 只续期不重复按下；`desktop_release_inputs` 可一次性释放所有按住输入。
+按钮为 `left`/`right`/`middle`；点击 1–3 次，拖拽时长 0–10000ms。`durationMs>0` 的 move 按约 15ms 插值，会阻塞代理并触发路径 hover；默认 0 瞬移。跨调用拖拽用 `mouse_button` 先 down、再 move、最后 up。`action=down` 创建按住租约，`leaseMs` 到期后自动释放；`action=down` + `renew=true` 只续期不重复按下；`desktop_automation_control(action="release_inputs")` 可一次性释放所有按住输入。
 
 带 `windowId` 时 `x/y` 按客户区坐标解释且必须落在客户区内；最小化会先恢复，`activate=true`（默认）先切前台；返回换算后的 `screenX/Y` 和 `windowId`。不带 `windowId` 时是绝对屏幕坐标。坐标点击/拖拽/滚动在按下前会做命中测试；该像素属于其他窗口时返回 `click_obscured`/`drag_obscured`/`scroll_obscured`，不发送输入。
 
@@ -370,7 +370,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `desktop_keyboard_key` | 按下、松开或按住一个键；可按住租约 | `key`；可选 `action`、`repeat`、`holdMs`、`leaseMs`（1000–120000，默认 10000）、`renew`（默认 `false`）、`windowId`、`activate` |
 | `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
-`keyboard_key` 的 `action` 为 `press`（默认）/`down`/`up`，`repeat` 1–100；`press` 时 `repeat` 与 `holdMs` 的组合总时长上限 20 秒。热键最后一项是主键，不能是修饰键，例如 `["ctrl","shift","esc"]`、`["alt","f4"]`。`keyboard_type` 单次最多 100,000 字符。`action=down` 创建按住租约（`leaseMs` 到期自动释放）；`action=down` + `renew=true` 只续期不重复按下；`action=up` 单独释放，`desktop_release_inputs` 可释放全部按住输入。
+`keyboard_key` 的 `action` 为 `press`（默认）/`down`/`up`，`repeat` 1–100；`press` 时 `repeat` 与 `holdMs` 的组合总时长上限 20 秒。热键最后一项是主键，不能是修饰键，例如 `["ctrl","shift","esc"]`、`["alt","f4"]`。`keyboard_type` 单次最多 100,000 字符。`action=down` 创建按住租约（`leaseMs` 到期自动释放）；`action=down` + `renew=true` 只续期不重复按下；`action=up` 单独释放，`desktop_automation_control(action="release_inputs")` 可释放全部按住输入。
 
 `keyboard_type` 的 `mode`：
 
@@ -609,7 +609,7 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `focus_changed` | `expect.focused`/`expect.receiver` 前置断言不匹配，该步骤未发送输入；按 `actual` 修正焦点或目标窗口 |
 | `expect_failed` | 元素不支持 TogglePattern，或 `expect.toggleState` 遇到 indeterminate/不可读状态；重新 observe 或改用其他动作路径 |
 | `after_failed` | 步骤已执行但 `after.window` 未在等待时间内满足；用 `desktop_window_list`/`desktop_observe` 检查窗口状态（`requireChange=true` 时旧窗口不算） |
-| `paused` | MCP 自动化已暂停；人工接管完成后调用 `desktop_resume`，只读工具和会话管理在暂停期间仍可用 |
+| `paused` | MCP 自动化已暂停；人工接管完成后调用 `desktop_automation_control(action="resume")`，只读工具和会话管理在暂停期间仍可用 |
 | `input_not_held` | 对没有按住租约的按键/鼠标按钮传了 `renew=true`；先 `action="down"` 创建租约再续期 |
 | `application_conflict` | 带 `profileName` 启动时检测到同一可执行文件已在运行；使用独立 profile 或显式 `allowExistingInstance=true` |
 | `batch_tool_not_allowed` | `desktop_batch` 不含该工具；终端/会话/浏览器/流程/控制类工具需单独调用 |

@@ -75,22 +75,10 @@ internal static class McpToolCatalog
                 {"type":"object","properties":{},"additionalProperties":false}
                 """),
             Tool(
-                "desktop_pause",
-                "Pause MCP automation for human takeover. Releases every held keyboard key and mouse button lease in the child session (via the agent), then rejects state-changing automation tools with paused until desktop_resume. Read-only tools, session management, desktop_release_inputs, desktop_pause and desktop_resume remain available. Pause is in-memory for the current MCP server lifetime.",
+                "desktop_automation_control",
+                "Control MCP automation state for human takeover. action=pause releases every held keyboard key and mouse button lease in the child session (via the agent) and rejects state-changing automation tools with paused until action=resume; action=resume clears pause and does not replay released inputs; action=release_inputs releases every held key/button without pausing. During pause read-only tools, session management and desktop_automation_control remain available. State is in-memory for the current MCP server lifetime; this tool cannot be called inside desktop_batch.",
                 """
-                {"type":"object","properties":{},"additionalProperties":false}
-                """),
-            Tool(
-                "desktop_resume",
-                "Resume MCP automation after desktop_pause. Does not replay or restore released inputs; observe the desktop again before continuing.",
-                """
-                {"type":"object","properties":{},"additionalProperties":false}
-                """),
-            Tool(
-                "desktop_release_inputs",
-                "Release every held keyboard key and mouse button lease in the child session without pausing automation. Returns the released keys/buttons (and any release errors).",
-                """
-                {"type":"object","properties":{},"additionalProperties":false}
+                {"type":"object","properties":{"action":{"type":"string","enum":["pause","resume","release_inputs"]}},"required":["action"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_procedure_record_start",

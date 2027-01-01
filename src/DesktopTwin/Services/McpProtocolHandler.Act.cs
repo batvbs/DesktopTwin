@@ -306,14 +306,14 @@ internal sealed partial class McpProtocolHandler
                     ["ok"] = false,
                     ["effect"] = "refused",
                     ["dispatch"] = "not_sent",
-                    ["error"] = "MCP 自动化已暂停；请先调用 desktop_resume。"
+                    ["error"] = "MCP 自动化已暂停；请先调用 desktop_automation_control(action=\"resume\")。"
                 };
                 return Result(id, BuildActRefusedFailure(
                     stepResults,
                     pausedEntry,
                     index,
                     "paused",
-                    "MCP 自动化已暂停；请先调用 desktop_resume 恢复。"));
+                    "MCP 自动化已暂停；请先调用 desktop_automation_control(action=\"resume\") 恢复。"));
             }
 
             if (string.Equals(action, "wait", StringComparison.Ordinal))

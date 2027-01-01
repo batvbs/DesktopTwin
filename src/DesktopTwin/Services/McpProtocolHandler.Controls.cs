@@ -27,9 +27,7 @@ internal sealed partial class McpProtocolHandler
         "desktop_clipboard_read",
         "desktop_procedure_list",
         "desktop_procedure_get",
-        "desktop_pause",
-        "desktop_resume",
-        "desktop_release_inputs",
+        "desktop_automation_control",
         "desktop_operation_cancel",
         "desktop_session_start",
         "desktop_session_logoff",
@@ -42,10 +40,18 @@ internal sealed partial class McpProtocolHandler
 
     private async Task<JsonObject> ControlToolAsync(
         JsonNode? id,
-        string toolName,
+        JsonObject arguments,
         CancellationToken cancellationToken)
     {
-        if (string.Equals(toolName, "desktop_resume", StringComparison.Ordinal))
+        var action = ReadString(arguments["action"])?.ToLowerInvariant();
+        if (action is not ("pause" or "resume" or "release_inputs"))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "action 必须是 pause、resume 或 release_inputs。"));
+        }
+
+        if (string.Equals(action, "resume", StringComparison.Ordinal))
         {
             var wasPaused = Interlocked.Exchange(ref _paused, 0) != 0;
             return Result(id, BuildJsonResult(new JsonObject
@@ -55,7 +61,7 @@ internal sealed partial class McpProtocolHandler
             }));
         }
 
-        if (string.Equals(toolName, "desktop_pause", StringComparison.Ordinal))
+        if (string.Equals(action, "pause", StringComparison.Ordinal))
         {
             var alreadyPaused = Interlocked.Exchange(ref _paused, 1) != 0;
             var payload = new JsonObject

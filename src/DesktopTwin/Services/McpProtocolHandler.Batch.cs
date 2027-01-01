@@ -31,8 +31,7 @@ internal sealed partial class McpProtocolHandler
         "desktop_mouse_button",
         "desktop_keyboard_type",
         "desktop_keyboard_key",
-        "desktop_keyboard_hotkey",
-        "desktop_release_inputs"
+        "desktop_keyboard_hotkey"
     };
 
     private async Task<JsonObject> BatchAsync(

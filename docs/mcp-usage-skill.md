@@ -27,8 +27,8 @@
 
 - 跨调用按住键/鼠标时：`desktop_keyboard_key` / `desktop_mouse_button` 用 `action:"down"`，设置 `leaseMs`（1000–120000，默认 10000）；到期自动释放。
 - 续期：再次传 `action:"down"` + `renew:true` + `leaseMs`，不会重复按下。
-- 释放：`action:"up"` 单独释放；`desktop_release_inputs` 释放全部按住输入。
-- 人工接管前调用 `desktop_pause`：它会释放所有按住输入并拒绝新的自动化动作；完成后调用 `desktop_resume`。暂停期间只读工具和会话管理可用。
+- 释放：`action:"up"` 单独释放；`desktop_automation_control` 传 `action:"release_inputs"` 释放全部按住输入（不暂停）。
+- 人工接管前调用 `desktop_automation_control` 传 `action:"pause"`：它会释放所有按住输入并拒绝新的自动化动作；完成后传 `action:"resume"` 恢复。暂停期间只读工具和会话管理可用；该工具不能放进 `desktop_batch`。
 - 后台动作如果意外改变了前台窗口，会返回 `focusViolation`、`foregroundBefore/After` 和 `focusRestored`；不要假设后台操作绝不抢焦点。
 
 ## 进程与命令

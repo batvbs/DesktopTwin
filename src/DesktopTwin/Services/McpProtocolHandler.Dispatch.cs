@@ -464,16 +464,16 @@ internal sealed partial class McpProtocolHandler
             return await CancelActionOperationAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
 
-        if (toolName is "desktop_pause" or "desktop_resume" or "desktop_release_inputs")
+        if (string.Equals(toolName, "desktop_automation_control", StringComparison.Ordinal))
         {
-            return await ControlToolAsync(id, toolName, cancellationToken).ConfigureAwait(false);
+            return await ControlToolAsync(id, arguments, cancellationToken).ConfigureAwait(false);
         }
 
         if (IsPaused && !PausedAllowedTools.Contains(toolName))
         {
             return Result(id, ToolError(
                 "paused",
-                "MCP 自动化已暂停；请先调用 desktop_resume 恢复后再执行该工具。",
+                "MCP 自动化已暂停；请先调用 desktop_automation_control(action=\"resume\") 恢复后再执行该工具。",
                 new JsonObject
                 {
                     ["paused"] = true
