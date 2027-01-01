@@ -608,6 +608,19 @@ internal sealed class McpHostController : IMcpHostController
             return McpHostResult.Failure("invalid_arguments", "缺少参数 target。");
         }
 
+        if (arguments["profileName"] is not null
+            || arguments["profileRedirectTemp"] is not null
+            || arguments["redirectUserProfile"] is not null
+            || arguments["allowExistingInstance"] is not null
+            || arguments["captureOutput"] is not null
+            || arguments["waitSeconds"] is not null)
+        {
+            return McpHostResult.Failure(
+                "invalid_arguments",
+                "elevated=true 暂不支持 profileName/profileRedirectTemp/redirectUserProfile/"
+                + "allowExistingInstance/captureOutput/waitSeconds；请改用 elevated=false。");
+        }
+
         var launchArguments = ReadString(arguments, "arguments") ?? string.Empty;
         var workingDirectory = ReadString(arguments, "workingDirectory");
         var elevated = TryReadBool(arguments, "elevated", out var requestedElevated)

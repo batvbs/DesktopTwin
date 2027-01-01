@@ -18,7 +18,8 @@ internal sealed partial class McpProtocolHandler
         JsonNode? id,
         JsonObject arguments,
         CancellationToken cancellationToken,
-        ActRecordingContext? actRecording = null)
+        ActRecordingContext? actRecording = null,
+        ActionOperationProgress? progress = null)
     {
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
@@ -128,6 +129,29 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
+        var coordinateSpace = ReadString(arguments["coordinateSpace"])?.ToLowerInvariant() ?? "screen";
+        if (!CoordinateSpaces.Contains(coordinateSpace))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "coordinateSpace 必须是 screen、image_pixels、image_fraction 或 normalized_1000。"));
+        }
+
+        var topViewWidth = ReadInteger(arguments["viewWidth"]);
+        var topViewHeight = ReadInteger(arguments["viewHeight"]);
+        var topViewError = ValidateViewDimensions(coordinateSpace, topViewWidth, topViewHeight);
+        if (topViewError is not null)
+        {
+            return Result(id, ToolError("invalid_arguments", topViewError));
+        }
+
+        if (!string.Equals(coordinateSpace, "screen", StringComparison.Ordinal) && frame is null)
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                $"coordinateSpace={coordinateSpace} 需要同时提供 frameId；请使用 desktop_observe 或 desktop_screenshot 返回的 frameId。"));
+        }
+
         var hasBackgroundStep = steps
             .OfType<JsonObject>()
             .Any(step => string.Equals(
@@ -159,7 +183,28 @@ internal sealed partial class McpProtocolHandler
                 "settleMs 必须在 0–5000 之间。"));
         }
 
-        var stepResults = new JsonArray();
+        if (!TryReadActAfter(arguments, out var afterConfig, out var afterError))
+        {
+            return Result(id, ToolError("invalid_arguments", afterError!));
+        }
+
+        HashSet<long>? afterBaseline = null;
+        if (afterConfig is { RequireChange: true })
+        {
+            var baseline = await ReadWindowBaselineAsync(pipeName, cancellationToken)
+                .ConfigureAwait(false);
+            if (baseline.Error is not null)
+            {
+                return Result(id, ToolError(
+                    "after_baseline_failed",
+                    "读取 after 窗口基线失败：" + baseline.Error));
+            }
+
+            afterBaseline = baseline.Baseline;
+        }
+
+        var stepResults = progress?.Steps ?? new JsonArray();
+        var handoffParents = new List<long>();
 
         var detectWindows = arguments["detectWindows"] is null
                             || ReadBoolean(arguments["detectWindows"]);
@@ -224,7 +269,10 @@ internal sealed partial class McpProtocolHandler
                     new JsonObject
                     {
                         ["steps"] = stepResults,
-                        ["failedStep"] = "focus"
+                        ["failedStep"] = "focus",
+                        ["dispatch"] = ComputeActDispatch(stepResults),
+                        ["haltedAtStep"] = "focus",
+                        ["notSentFromStep"] = 0
                     },
                     null,
                     null,
@@ -248,31 +296,230 @@ internal sealed partial class McpProtocolHandler
                 return Result(id, ToolError("invalid_arguments", $"第 {index} 个动作缺少 action。"));
             }
 
+            if (progress is not null)
+            {
+                progress.CurrentIndex = index;
+                progress.CurrentAction = action;
+                progress.CurrentDispatch = "unknown";
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (IsPaused)
+            {
+                var pausedEntry = new JsonObject
+                {
+                    ["index"] = index,
+                    ["action"] = action,
+                    ["ok"] = false,
+                    ["effect"] = "refused",
+                    ["dispatch"] = "not_sent",
+                    ["error"] = "MCP 自动化已暂停；请先调用 desktop_automation_control(action=\"resume\")。"
+                };
+                return Result(id, BuildActRefusedFailure(
+                    stepResults,
+                    pausedEntry,
+                    index,
+                    "paused",
+                    "MCP 自动化已暂停；请先调用 desktop_automation_control(action=\"resume\") 恢复。"));
+            }
+
             if (string.Equals(action, "wait", StringComparison.Ordinal))
             {
-                var milliseconds = (int)(ReadInteger(step["milliseconds"]) ?? 0);
-                if (milliseconds is < 0 or > 10000)
+                var waitWindow = step["window"] as JsonObject;
+                var waitElement = step["element"] as JsonObject;
+                if (step["window"] is not null && waitWindow is null)
                 {
                     return Result(id, ActValidationFailure(
                         stepResults,
                         index,
                         "invalid_arguments",
-                        $"第 {index} 个动作：wait.milliseconds 必须在 0–10000 之间。"));
+                        $"第 {index} 个动作：wait.window 必须是对象。"));
                 }
 
-                if (milliseconds > 0)
+                if (step["element"] is not null && waitElement is null)
                 {
-                    await Task.Delay(milliseconds, cancellationToken).ConfigureAwait(false);
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "invalid_arguments",
+                        $"第 {index} 个动作：wait.element 必须是对象。"));
                 }
 
-                stepResults.Add(new JsonObject
+                if (waitWindow is null && waitElement is null)
+                {
+                    if (progress is not null)
+                    {
+                        progress.CurrentDispatch = "not_sent";
+                    }
+
+                    var milliseconds = (int)(ReadInteger(step["milliseconds"]) ?? 0);
+                    if (milliseconds is < 0 or > 10000)
+                    {
+                        return Result(id, ActValidationFailure(
+                            stepResults,
+                            index,
+                            "invalid_arguments",
+                            $"第 {index} 个动作：wait.milliseconds 必须在 0–10000 之间。"));
+                    }
+
+                    if (milliseconds > 0)
+                    {
+                        await Task.Delay(milliseconds, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    stepResults.Add(new JsonObject
+                    {
+                        ["index"] = index,
+                        ["action"] = action,
+                        ["ok"] = true,
+                        ["effect"] = "confirmed",
+                        ["dispatch"] = "not_sent",
+                        ["milliseconds"] = milliseconds
+                    });
+                    continue;
+                }
+
+                var waitTimeoutMs = (int)(ReadInteger(step["timeoutMs"]) ?? 5000);
+                if (waitTimeoutMs is < 100 or > 30000)
+                {
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "invalid_arguments",
+                        $"第 {index} 个动作：wait.timeoutMs 必须在 100–30000 之间。"));
+                }
+
+                var waitIntervalMs = (int)(ReadInteger(step["intervalMs"]) ?? 150);
+                if (waitIntervalMs is < 50 or > 1000)
+                {
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "invalid_arguments",
+                        $"第 {index} 个动作：wait.intervalMs 必须在 50–1000 之间。"));
+                }
+
+                if (waitWindow is not null
+                    && ValidateWindowCondition(waitWindow, allowAbsent: true) is { } windowConditionError)
+                {
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "invalid_arguments",
+                        $"第 {index} 个动作：{windowConditionError}"));
+                }
+
+                if (waitElement is not null
+                    && ValidateElementWaitCondition(waitElement) is { } elementConditionError)
+                {
+                    return Result(id, ActValidationFailure(
+                        stepResults,
+                        index,
+                        "invalid_arguments",
+                        $"第 {index} 个动作：{elementConditionError}"));
+                }
+
+                if (progress is not null)
+                {
+                    progress.CurrentDispatch = "not_sent";
+                }
+
+                var waitResult = await WaitForActConditionAsync(
+                        pipeName,
+                        waitWindow,
+                        waitElement,
+                        targetWindowId,
+                        waitTimeoutMs,
+                        waitIntervalMs,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (!waitResult.Matched)
+                {
+                    var waitEntry = new JsonObject
+                    {
+                        ["index"] = index,
+                        ["action"] = action,
+                        ["ok"] = false,
+                        ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
+                        ["error"] = waitResult.ErrorMessage
+                    };
+                    return Result(id, BuildActRefusedFailure(
+                        stepResults,
+                        waitEntry,
+                        index,
+                        waitResult.ErrorCode ?? "wait_timeout",
+                        waitResult.ErrorMessage ?? "等待条件超时。"));
+                }
+
+                var matchedNames = new JsonArray();
+                var matchedEntry = new JsonObject
                 {
                     ["index"] = index,
                     ["action"] = action,
                     ["ok"] = true,
                     ["effect"] = "confirmed",
-                    ["milliseconds"] = milliseconds
-                });
+                    ["dispatch"] = "not_sent",
+                    ["elapsedMs"] = waitResult.ElapsedMs
+                };
+                if (waitResult.Window is not null)
+                {
+                    matchedEntry["window"] = waitResult.Window.DeepClone();
+                    matchedNames.Add("window");
+                }
+
+                if (waitResult.Element is not null)
+                {
+                    matchedEntry["element"] = waitResult.Element.DeepClone();
+                    matchedNames.Add("element");
+                }
+
+                if (waitResult.WindowAbsent)
+                {
+                    matchedEntry["windowAbsent"] = true;
+                    if (waitResult.AbsentWindowId > 0)
+                    {
+                        matchedEntry["windowId"] = waitResult.AbsentWindowId;
+                    }
+
+                    matchedNames.Add("window_absent");
+                }
+
+                matchedEntry["matched"] = matchedNames;
+
+                var allowHandoff = step["handoff"] is null || ReadBoolean(step["handoff"]);
+                if (allowHandoff
+                    && waitResult.Window is not null
+                    && targetWindowId is > 0
+                    && ReadInteger(waitResult.Window["windowId"]) is { } matchedWindowId
+                    && matchedWindowId != targetWindowId.Value
+                    && ReadInteger(waitResult.Window["ownerWindowId"]) == targetWindowId.Value)
+                {
+                    handoffParents.Add(targetWindowId.Value);
+                    var fromWindowId = targetWindowId.Value;
+                    targetWindowId = matchedWindowId;
+                    matchedEntry["handoff"] = new JsonObject
+                    {
+                        ["fromWindowId"] = fromWindowId,
+                        ["toWindowId"] = matchedWindowId
+                    };
+                }
+
+                if (waitResult.WindowAbsent
+                    && waitResult.AbsentWindowId > 0
+                    && targetWindowId == waitResult.AbsentWindowId
+                    && handoffParents.Count > 0)
+                {
+                    var closedWindowId = targetWindowId.Value;
+                    var restoredWindowId = handoffParents[handoffParents.Count - 1];
+                    handoffParents.RemoveAt(handoffParents.Count - 1);
+                    targetWindowId = restoredWindowId;
+                    matchedEntry["restoredWindowId"] = restoredWindowId;
+                    matchedEntry["closedWindowId"] = closedWindowId;
+                }
+
+                stepResults.Add(matchedEntry);
                 continue;
             }
 
@@ -296,6 +543,89 @@ internal sealed partial class McpProtocolHandler
                     $"第 {index} 个动作：evidence 必须是 none、auto 或 full。"));
             }
 
+            var stepCoordinateSpace = ReadString(step["coordinateSpace"])?.ToLowerInvariant()
+                                      ?? coordinateSpace;
+            if (!CoordinateSpaces.Contains(stepCoordinateSpace))
+            {
+                return Result(id, ActValidationFailure(
+                    stepResults,
+                    index,
+                    "invalid_arguments",
+                    $"第 {index} 个动作：coordinateSpace 必须是 screen、image_pixels、image_fraction 或 normalized_1000。"));
+            }
+
+            var inheritTopView = string.Equals(
+                stepCoordinateSpace,
+                coordinateSpace,
+                StringComparison.Ordinal);
+            var stepViewWidth = ReadInteger(step["viewWidth"])
+                                ?? (inheritTopView ? topViewWidth : null);
+            var stepViewHeight = ReadInteger(step["viewHeight"])
+                                 ?? (inheritTopView ? topViewHeight : null);
+            var stepViewError = ValidateViewDimensions(
+                stepCoordinateSpace,
+                stepViewWidth,
+                stepViewHeight);
+            if (stepViewError is not null)
+            {
+                return Result(id, ActValidationFailure(
+                    stepResults,
+                    index,
+                    "invalid_arguments",
+                    $"第 {index} 个动作：{stepViewError}"));
+            }
+
+            if (!string.Equals(stepCoordinateSpace, "screen", StringComparison.Ordinal) && frame is null)
+            {
+                return Result(id, ActValidationFailure(
+                    stepResults,
+                    index,
+                    "invalid_arguments",
+                    $"第 {index} 个动作：coordinateSpace={stepCoordinateSpace} 需要同时提供 frameId。"));
+            }
+
+            if (!string.Equals(stepCoordinateSpace, "screen", StringComparison.Ordinal)
+                && frame is not null
+                && action is "click" or "move" or "scroll" or "drag")
+            {
+                var conversion = ConvertActStepCoordinates(
+                    step,
+                    action,
+                    frame,
+                    stepCoordinateSpace,
+                    stepViewWidth,
+                    stepViewHeight);
+                if (conversion.ErrorCode is not null)
+                {
+                    stepResults.Add(new JsonObject
+                    {
+                        ["index"] = index,
+                        ["action"] = action,
+                        ["ok"] = false,
+                        ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
+                        ["error"] = conversion.ErrorMessage
+                    });
+                    return Result(id, BuildCompositeResult(
+                        new JsonObject
+                        {
+                            ["steps"] = stepResults,
+                            ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
+                            ["haltedAtStep"] = index,
+                            ["notSentFromStep"] = index,
+                            ["errorCode"] = conversion.ErrorCode,
+                            ["message"] = conversion.ErrorMessage
+                        },
+                        null,
+                        null,
+                        0,
+                        0,
+                        isError: true,
+                        errorText: conversion.ErrorMessage));
+                }
+            }
+
             if (frame is not null)
             {
                 if (DateTimeOffset.UtcNow - frame.CreatedAt > SnapshotLifetime)
@@ -306,6 +636,7 @@ internal sealed partial class McpProtocolHandler
                         ["action"] = action,
                         ["ok"] = false,
                         ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
                         ["error"] = "截图帧已过期，请重新 observe 或截图。"
                     });
                     return Result(id, BuildCompositeResult(
@@ -313,6 +644,9 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
+                            ["haltedAtStep"] = index,
+                            ["notSentFromStep"] = index,
                             ["errorCode"] = "frame_expired"
                         },
                         null,
@@ -332,6 +666,7 @@ internal sealed partial class McpProtocolHandler
                         ["action"] = action,
                         ["ok"] = false,
                         ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
                         ["error"] = coordinateError
                     });
                     return Result(id, BuildCompositeResult(
@@ -339,6 +674,9 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
+                            ["haltedAtStep"] = index,
+                            ["notSentFromStep"] = index,
                             ["errorCode"] = "coordinate_outside_frame"
                         },
                         null,
@@ -365,6 +703,7 @@ internal sealed partial class McpProtocolHandler
                     ["action"] = action,
                     ["ok"] = false,
                     ["effect"] = "refused",
+                    ["dispatch"] = "not_sent",
                     ["error"] = inline.ErrorMessage,
                     ["candidates"] = inline.Candidates?.DeepClone()
                 });
@@ -373,6 +712,9 @@ internal sealed partial class McpProtocolHandler
                     {
                         ["steps"] = stepResults,
                         ["failedStep"] = index,
+                        ["dispatch"] = ComputeActDispatch(stepResults),
+                        ["haltedAtStep"] = index,
+                        ["notSentFromStep"] = index,
                         ["errorCode"] = inline.ErrorCode,
                         ["candidates"] = inline.Candidates?.DeepClone()
                     },
@@ -547,6 +889,7 @@ internal sealed partial class McpProtocolHandler
                             ["action"] = action,
                             ["ok"] = false,
                             ["effect"] = "refused",
+                            ["dispatch"] = "not_sent",
                             ["error"] = "目标窗口存在模态对话框，后台动作已拒绝。"
                         });
                         return Result(id, BuildCompositeResult(
@@ -554,6 +897,9 @@ internal sealed partial class McpProtocolHandler
                             {
                                 ["steps"] = stepResults,
                                 ["failedStep"] = index,
+                                ["dispatch"] = ComputeActDispatch(stepResults),
+                                ["haltedAtStep"] = index,
+                                ["notSentFromStep"] = index,
                                 ["errorCode"] = "blocked_by_modal_dialog",
                                 ["windowId"] = backgroundWindowId.Value,
                                 ["dialog"] = dialog
@@ -593,6 +939,7 @@ internal sealed partial class McpProtocolHandler
                         ["action"] = action,
                         ["ok"] = false,
                         ["effect"] = "refused",
+                        ["dispatch"] = "not_sent",
                         ["error"] = guard.Error
                     });
                     return Result(id, BuildCompositeResult(
@@ -600,6 +947,9 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
+                            ["haltedAtStep"] = index,
+                            ["notSentFromStep"] = index,
                             ["errorCode"] = "focus_lost"
                         },
                         null,
@@ -618,6 +968,68 @@ internal sealed partial class McpProtocolHandler
                     .ConfigureAwait(false);
                 beforeFocus = read.State;
                 verifyWarning = read.Warning;
+            }
+
+            var expectResult = await EvaluateActExpectAsync(
+                    pipeName,
+                    step,
+                    action,
+                    stepArguments,
+                    targetWindowId,
+                    stepDelivery,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!expectResult.Ok)
+            {
+                var expectEntry = new JsonObject
+                {
+                    ["index"] = index,
+                    ["action"] = action,
+                    ["ok"] = false,
+                    ["effect"] = "refused",
+                    ["dispatch"] = "not_sent",
+                    ["errorCode"] = expectResult.ErrorCode,
+                    ["error"] = expectResult.ErrorMessage
+                };
+                if (inline.ResolvedElement is not null)
+                {
+                    expectEntry["resolvedElement"] = inline.ResolvedElement.DeepClone();
+                }
+
+                return Result(id, BuildActRefusedFailure(
+                    stepResults,
+                    expectEntry,
+                    index,
+                    expectResult.ErrorCode ?? "expect_failed",
+                    expectResult.ErrorMessage ?? "动作前置断言失败。",
+                    expectResult.Details));
+            }
+
+            if (expectResult.AlreadySatisfied)
+            {
+                var satisfiedEntry = new JsonObject
+                {
+                    ["index"] = index,
+                    ["action"] = action,
+                    ["operation"] = operation,
+                    ["delivery"] = stepDelivery,
+                    ["ok"] = true,
+                    ["effect"] = "confirmed",
+                    ["dispatch"] = "not_sent",
+                    ["alreadySatisfied"] = true,
+                    ["verification"] = new JsonObject
+                    {
+                        ["status"] = "satisfied",
+                        ["checks"] = new JsonArray("toggle_state")
+                    }
+                };
+                if (inline.ResolvedElement is not null)
+                {
+                    satisfiedEntry["resolvedElement"] = inline.ResolvedElement.DeepClone();
+                }
+
+                stepResults.Add(satisfiedEntry);
+                continue;
             }
 
             var typeElementId = string.Equals(action, "type", StringComparison.Ordinal)
@@ -652,7 +1064,7 @@ internal sealed partial class McpProtocolHandler
                 && (stepEvidence == "full"
                     || (stepEvidence == "auto"
                         && !string.Equals(verifyMode, "none", StringComparison.Ordinal)
-                        && (action is "click" or "invoke")));
+                        && (action is "click" or "invoke" or "toggle")));
             if (wantsEvidence)
             {
                 var evidenceElementId = ReadInteger(step["elementId"]);
@@ -704,6 +1116,15 @@ internal sealed partial class McpProtocolHandler
                 }
             }
 
+            long? backgroundForegroundBefore = null;
+            if (string.Equals(stepDelivery, "background", StringComparison.Ordinal))
+            {
+                backgroundForegroundBefore = await TryReadForegroundWindowAsync(
+                        pipeName,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             var result = await ExecuteAgentAsync(
                     pipeName,
                     operation!,
@@ -717,8 +1138,14 @@ internal sealed partial class McpProtocolHandler
                 ["action"] = action,
                 ["operation"] = operation,
                 ["delivery"] = stepDelivery,
-                ["ok"] = result.Ok
+                ["ok"] = result.Ok,
+                ["dispatch"] = result.Ok ? "sent" : "unknown"
             };
+            if (!string.Equals(stepCoordinateSpace, "screen", StringComparison.Ordinal))
+            {
+                entry["coordinateSpace"] = stepCoordinateSpace;
+            }
+
             if (inline.ResolvedElement is not null)
             {
                 entry["resolvedElement"] = inline.ResolvedElement.DeepClone();
@@ -727,7 +1154,25 @@ internal sealed partial class McpProtocolHandler
             {
                 entry["result"] = JsonNode.Parse(result.Result.GetRawText());
                 if (entry["result"] is JsonObject stepResult
-                    && ReadNullableString(stepResult["warning"]) is { } stepWarning)
+                    && backgroundForegroundBefore is > 0)
+                {
+                    await ApplyFocusViolationAsync(
+                            pipeName,
+                            backgroundForegroundBefore.Value,
+                            stepResult,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (stepResult["focusViolation"] is not null)
+                    {
+                        entry["focusViolation"] = stepResult["focusViolation"]!.DeepClone();
+                        entry["foregroundBefore"] = stepResult["foregroundBefore"]!.DeepClone();
+                        entry["foregroundAfter"] = stepResult["foregroundAfter"]!.DeepClone();
+                        entry["focusRestored"] = stepResult["focusRestored"]!.DeepClone();
+                    }
+                }
+
+                if (entry["result"] is JsonObject stepResultForWarning
+                    && ReadNullableString(stepResultForWarning["warning"]) is { } stepWarning)
                 {
                     entry["warning"] = stepWarning;
                 }
@@ -946,6 +1391,9 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
+                            ["dispatch"] = ComputeActDispatch(stepResults),
+                            ["haltedAtStep"] = index,
+                            ["notSentFromStep"] = index + 1,
                             ["errorCode"] = suspected ? "step_suspected_noop" : "step_unverifiable"
                         },
                         null,
@@ -985,7 +1433,10 @@ internal sealed partial class McpProtocolHandler
                 new JsonObject
                 {
                     ["steps"] = stepResults,
-                    ["failedStep"] = index
+                    ["failedStep"] = index,
+                    ["dispatch"] = ComputeActDispatch(stepResults),
+                    ["haltedAtStep"] = index,
+                    ["notSentFromStep"] = index + 1
                 },
                 null,
                 null,
@@ -995,7 +1446,37 @@ internal sealed partial class McpProtocolHandler
                 errorText: null));
         }
 
+        JsonNode? afterMetadata = null;
+        if (afterConfig is not null)
+        {
+            var afterResult = await CheckActAfterAsync(
+                    pipeName,
+                    afterConfig,
+                    afterBaseline,
+                    stepResults,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (afterResult["isError"] is JsonValue afterErrorValue
+                && afterErrorValue.TryGetValue<bool>(out var afterFailed)
+                && afterFailed)
+            {
+                return Result(id, afterResult);
+            }
+
+            if (afterResult["structuredContent"] is JsonObject afterStructured
+                && afterStructured["after"] is not null)
+            {
+                afterMetadata = afterStructured["after"]!.DeepClone();
+            }
+        }
+
         var payload = new JsonObject { ["steps"] = stepResults };
+        if (afterMetadata is not null)
+        {
+            payload["after"] = afterMetadata;
+        }
+
+        AttachActDispatch(payload, stepResults);
         string? screenshotData = null;
         var screenshotWidth = 0;
         var screenshotHeight = 0;
@@ -1198,14 +1679,18 @@ internal sealed partial class McpProtocolHandler
         string errorCode,
         string message)
     {
+        var failurePayload = new JsonObject
+        {
+            ["steps"] = completedSteps,
+            ["failedStep"] = failedIndex,
+            ["haltedAtStep"] = failedIndex,
+            ["notSentFromStep"] = failedIndex,
+            ["errorCode"] = errorCode,
+            ["message"] = message
+        };
+        AttachActDispatch(failurePayload, completedSteps);
         return BuildCompositeResult(
-            new JsonObject
-            {
-                ["steps"] = completedSteps,
-                ["failedStep"] = failedIndex,
-                ["errorCode"] = errorCode,
-                ["message"] = message
-            },
+            failurePayload,
             null,
             null,
             0,
@@ -1375,6 +1860,20 @@ internal sealed partial class McpProtocolHandler
                 return ("desktop_uia_invoke", arguments, null);
             }
 
+            case "toggle":
+            {
+                if (ReadInteger(step["elementId"]) is not { } elementId)
+                {
+                    return (null, null, "toggle 需要 elementId。");
+                }
+
+                return ("desktop_uia_invoke", new JsonObject
+                {
+                    ["elementId"] = elementId,
+                    ["action"] = "toggle"
+                }, null);
+            }
+
             case "set_value":
             {
                 if (ReadInteger(step["elementId"]) is not { } elementId)
@@ -1504,7 +2003,7 @@ internal sealed partial class McpProtocolHandler
         CancellationToken cancellationToken)
     {
         var resolution = new InlineElementResolution();
-        if (action is not ("click" or "invoke" or "set_value" or "type"))
+        if (action is not ("click" or "invoke" or "toggle" or "set_value" or "type"))
         {
             return resolution;
         }
@@ -1524,9 +2023,17 @@ internal sealed partial class McpProtocolHandler
         var hasCriteria = step["name"] is not null
                           || step["automationId"] is not null
                           || step["className"] is not null
-                          || step["controlType"] is not null;
+                          || step["controlType"] is not null
+                          || step["ancestor"] is not null;
         if (!hasCriteria)
         {
+            return resolution;
+        }
+
+        if (step["ancestor"] is not null && step["ancestor"] is not JsonObject)
+        {
+            resolution.ErrorCode = "invalid_arguments";
+            resolution.ErrorMessage = "ancestor 必须是包含查找条件的对象。";
             return resolution;
         }
 
@@ -1547,7 +2054,7 @@ internal sealed partial class McpProtocolHandler
             findArguments["windowId"] = targetWindowId.Value;
         }
 
-        foreach (var key in new[] { "name", "automationId", "className", "controlType" })
+        foreach (var key in new[] { "name", "automationId", "className", "controlType", "ancestor" })
         {
             CopyIfPresent(step, findArguments, key);
         }

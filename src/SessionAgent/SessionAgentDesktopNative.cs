@@ -33,6 +33,7 @@ namespace DesktopTwinSessionAgent
         public const int SwMaximize = 3;
         public const uint GaRoot = 2;
         public const uint SwpNoSize = 0x0001;
+        public const uint SwpNoMove = 0x0002;
         public const uint SwpNoZOrder = 0x0004;
         public const uint SwpNoActivate = 0x0010;
         public const uint WmClose = 0x0010;
@@ -162,6 +163,9 @@ namespace DesktopTwinSessionAgent
         public static extern bool IsIconic(IntPtr window);
 
         [DllImport("user32.dll")]
+        public static extern bool IsZoomed(IntPtr window);
+
+        [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
 
         public delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
@@ -196,5 +200,35 @@ namespace DesktopTwinSessionAgent
             int width,
             int height,
             uint flags);
+
+        public const int DwmwaCloaked = 14;
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(
+            IntPtr window,
+            int attribute,
+            out int value,
+            int valueSize);
+    }
+
+    [ComImport]
+    [Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A")]
+    internal class VirtualDesktopManager
+    {
+    }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B")]
+    internal interface IVirtualDesktopManager
+    {
+        [PreserveSig]
+        int IsWindowOnCurrentVirtualDesktop(IntPtr topLevelWindow, out int onCurrentDesktop);
+
+        [PreserveSig]
+        int GetWindowDesktopId(IntPtr topLevelWindow, out Guid desktopId);
+
+        [PreserveSig]
+        int MoveWindowToDesktop(IntPtr topLevelWindow, ref Guid desktopId);
     }
 }

@@ -74,7 +74,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
         CancellationToken cancellationToken)
     {
         var requestId = Guid.NewGuid().ToString("N");
-        var deadlineMs = DeadlineMillisecondsFor(operation);
+        var deadlineMs = DeadlineMillisecondsFor(operation, arguments);
         var request = new JsonObject
         {
             ["id"] = requestId,
@@ -197,7 +197,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
         }
     }
 
-    private static int DeadlineMillisecondsFor(string operation)
+    internal static int DeadlineMillisecondsFor(string operation, JsonElement arguments)
     {
         switch (operation)
         {
@@ -208,16 +208,18 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             case "desktop_mouse_button":
             case "desktop_mouse_scroll":
             case "desktop_window_focus":
+            case "desktop_window_set":
             case "desktop_window_close":
             case "desktop_clipboard_read":
             case "desktop_clipboard_write":
                 return 25000;
             case "desktop_mouse_drag":
             case "desktop_mouse_move":
-            case "desktop_process_launch":
             case "desktop_process_kill":
             case "desktop_process_kill_tree":
                 return 20000;
+            case "desktop_process_launch":
+                return ProcessLaunchDeadlineMilliseconds(arguments);
             case "desktop_uia_tree":
             case "desktop_uia_focused":
             case "desktop_uia_find":
@@ -231,6 +233,28 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             default:
                 return 120000;
         }
+    }
+
+    private static int ProcessLaunchDeadlineMilliseconds(JsonElement arguments)
+    {
+        // captureOutput 会在代理端同步等待最长 waitSeconds(1-45) 秒并收集输出。
+        // 客户端截止时间必须覆盖等待时间，并为连接、认证和输出收尾留出余量。
+        if (arguments.ValueKind != JsonValueKind.Object
+            || !arguments.TryGetProperty("captureOutput", out var captureValue)
+            || captureValue.ValueKind != JsonValueKind.True)
+        {
+            return 20000;
+        }
+
+        var waitSeconds = 5;
+        if (arguments.TryGetProperty("waitSeconds", out var waitValue)
+            && waitValue.ValueKind == JsonValueKind.Number
+            && waitValue.TryGetInt32(out var parsed))
+        {
+            waitSeconds = Math.Clamp(parsed, 1, 45);
+        }
+
+        return Math.Max(20000, (waitSeconds * 1000) + 20000);
     }
 
     private static async Task<bool> TryCancelRemoteAsync(string pipeName, string requestId)

@@ -116,6 +116,11 @@ internal sealed class McpProcedureStore
             return null;
         }
 
+        return LoadFromPath(name, path);
+    }
+
+    private static McpProcedure LoadFromPath(string name, string path)
+    {
         var info = new FileInfo(path);
         if (info.Length > MaxFileBytes)
         {
@@ -180,6 +185,44 @@ internal sealed class McpProcedureStore
             "procedure_not_found",
             $"找不到流程：{name}");
 
+    private void BackupCurrentFile(string name, string currentPath)
+    {
+        var temporary = string.Empty;
+        try
+        {
+            // 只备份当前可读取的上一版；当前文件已损坏时保留已有的 .bak，
+            // 避免把最后一次可恢复的备份覆盖掉。
+            _ = LoadFromPath(name, currentPath);
+            var bytes = File.ReadAllBytes(currentPath);
+            if (bytes.Length == 0 || bytes.Length > MaxFileBytes)
+            {
+                return;
+            }
+
+            var backupPath = BackupPathFor(name);
+            temporary = backupPath + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllBytes(temporary, bytes);
+            File.Move(temporary, backupPath, overwrite: true);
+        }
+        catch (Exception)
+        {
+            // 备份是尽力而为，不阻断当前流程保存。
+        }
+        finally
+        {
+            if (temporary.Length > 0 && File.Exists(temporary))
+            {
+                try
+                {
+                    File.Delete(temporary);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+    }
+
     public void Save(McpProcedure procedure, bool overwrite = true)
     {
         ArgumentNullException.ThrowIfNull(procedure);
@@ -208,12 +251,25 @@ internal sealed class McpProcedureStore
                 $"流程序列化后超过 {MaxFileBytes} 字节限制。");
         }
 
+        if (!overwrite && File.Exists(path))
+        {
+            throw new McpProcedureException(
+                "procedure_exists",
+                $"流程已存在：{procedure.Name}。传 overwrite=true 覆盖。");
+        }
+
+        if (overwrite && File.Exists(path))
+        {
+            BackupCurrentFile(procedure.Name, path);
+        }
+
         var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
             File.WriteAllText(temporary, json);
             try
             {
+                // overwrite=false 时必须由原子移动本身阻止覆盖并发创建的同名文件。
                 File.Move(temporary, path, overwrite: overwrite);
             }
             catch (IOException) when (!overwrite && File.Exists(path))
@@ -259,6 +315,19 @@ internal sealed class McpProcedureStore
         }
 
         File.Delete(path);
+        try
+        {
+            var backupPath = BackupPathFor(name);
+            if (File.Exists(backupPath))
+            {
+                File.Delete(backupPath);
+            }
+        }
+        catch (Exception)
+        {
+            // 备份清理失败不影响主删除结果。
+        }
+
         return true;
     }
 
@@ -270,6 +339,9 @@ internal sealed class McpProcedureStore
 
     private string PathFor(string name) =>
         Path.Combine(DirectoryPath, name + ".json");
+
+    private string BackupPathFor(string name) =>
+        PathFor(name) + ".bak";
 
     private static void ValidateName(string name)
     {

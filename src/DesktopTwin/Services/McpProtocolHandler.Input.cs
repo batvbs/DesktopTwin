@@ -38,6 +38,14 @@ internal sealed partial class McpProtocolHandler
         public string? Name { get; init; }
 
         public string? Value { get; init; }
+
+        public string? AutomationId { get; init; }
+
+        public string? ClassName { get; init; }
+
+        public string? ControlType { get; init; }
+
+        public bool? Editable { get; init; }
     }
 
     private sealed class ActFocusRead
@@ -91,6 +99,16 @@ internal sealed partial class McpProtocolHandler
             element = focusedElement;
         }
 
+        var controlType = element is null
+            ? null
+            : ReadNullableString(element["controlType"]);
+        bool? editable = null;
+        if (element?["editable"] is JsonValue editableValue
+            && editableValue.TryGetValue<bool>(out var parsedEditable))
+        {
+            editable = parsedEditable;
+        }
+
         return new ActFocusRead
         {
             State = new ActFocusState
@@ -106,7 +124,15 @@ internal sealed partial class McpProtocolHandler
                     : ReadNullableString(element["name"]),
                 Value = element is null
                     ? null
-                    : ReadNullableString(element["value"])
+                    : ReadNullableString(element["value"]),
+                AutomationId = element is null
+                    ? null
+                    : ReadNullableString(element["automationId"]),
+                ClassName = element is null
+                    ? null
+                    : ReadNullableString(element["className"]),
+                ControlType = controlType,
+                Editable = editable
             }
         };
     }

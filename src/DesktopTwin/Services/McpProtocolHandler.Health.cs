@@ -30,6 +30,7 @@ internal sealed partial class McpProtocolHandler
 
         var payload = await BuildHealthPayloadAsync(cancellationToken).ConfigureAwait(false);
         payload["operations"] = BuildOperationSummaries();
+        payload["actionOperations"] = BuildActionOperationSummaries();
         return Result(id, BuildJsonResult(payload));
     }
 
@@ -119,7 +120,8 @@ internal sealed partial class McpProtocolHandler
         var payload = new JsonObject
         {
             ["textOnly"] = IsTextOnly,
-            ["allowRdpScreenshot"] = IsRdpScreenshotAllowed
+            ["allowRdpScreenshot"] = IsRdpScreenshotAllowed,
+            ["paused"] = IsPaused
         };
         var warnings = new JsonArray();
 

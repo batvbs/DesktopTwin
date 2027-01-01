@@ -237,6 +237,15 @@ internal sealed partial class McpProtocolHandler
         }
     }
 
+    private bool HasTerminalOperationId(string operationId)
+    {
+        lock (_operationLock)
+        {
+            PurgeTerminalOperationsLocked();
+            return _terminalOperations.ContainsKey(operationId);
+        }
+    }
+
     private JsonObject? TryGetOperationOrError(
         JsonNode? id,
         string operationId,
@@ -250,6 +259,12 @@ internal sealed partial class McpProtocolHandler
                 error = null;
                 return BuildOperationStatus(operation);
             }
+        }
+
+        if (TryGetActionOperationStatus(operationId) is { } actionStatus)
+        {
+            error = null;
+            return actionStatus;
         }
 
         error = Result(id, ToolError(

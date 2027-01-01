@@ -72,23 +72,75 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 44 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面坐标系。
+共 48 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。面向 Agent 的精简工作流说明见 [mcp-usage-skill.md](mcp-usage-skill.md)，MCP `initialize` 也会返回对应的 `instructions`。
 
 ### 高层闭环
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_observe` | 一次返回会话、前台窗口、焦点元素、窗口列表、UIA 树和截图，返回 `snapshotId`、`frameId`（截图时）和坐标映射 | 可选 `windowId`、`includeScreenshot`、`includeImage`、`includeUia`、`includeWindows`、`includeFocus`、`diffFromSnapshotId`、`diffOnly`、`query`、`collapse`、`collapseThreshold`、`maxDepth`、`maxNodes`，以及截图参数 |
-| `desktop_act` | 按顺序执行多个动作并验证是否生效 | `steps`；可选 `windowId`、`snapshotId`、`frameId`、`focusFirst`、`ensureForeground`、`ensureVisible`、`delivery`、`verify`、`evidence`、`detectWindows`、`settleMs`、`screenshotAfter` 和截图参数 |
+| `desktop_observe` | 一次返回会话、前台窗口、焦点元素、选区文本、窗口列表、UIA 树和截图，返回 `snapshotId`、`frameId`（截图时）和坐标映射 | 可选 `observeProfile`、`windowId`、`includeScreenshot`、`includeImage`、`includeUia`、`includeWindows`、`includeFocus`、`includeDocumentText`、`documentTextMaxLength`、`annotate`、`keyframes`、`previousFrameId`、`diffFromSnapshotId`、`diffOnly`、`query`、`collapse`、`collapseThreshold`、`maxDepth`、`maxNodes`，以及截图参数 |
+| `desktop_act` | 按顺序执行多个动作并验证是否生效 | `steps`；可选 `operationId`、`coordinateSpace`、`viewWidth`、`viewHeight`、`windowId`、`snapshotId`、`frameId`、`focusFirst`、`ensureForeground`、`ensureVisible`、`delivery`、`verify`、`evidence`、`detectWindows`、`settleMs`、`after`、`screenshotAfter` 和截图参数 |
 | `desktop_wait_until` | 等待窗口、UIA 元素或进程条件 | `window`（`titleContains`/`className`/`processId`）、`element`（`name`/`automationId`/`className`/`controlType`，可用 `windowId`）、顶层 `processId` 至少一个；可选 `timeoutMs`、`intervalMs` |
-| `desktop_status` | 汇总会话、代理可用性、桌面几何、后台操作和警告 | 可选 `operationId` |
+| `desktop_status` | 汇总会话、代理可用性、桌面几何、后台操作、暂停状态和警告 | 可选 `operationId`（终端操作或带 `operationId` 的 `act`/`procedure_run` 回执） |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录、截图/UIA 耗时和调用画像 | 无 |
+| `desktop_automation_control` | 控制自动化状态：`pause` 暂停并释放所有按住输入，`resume` 恢复，`release_inputs` 仅释放按住输入不暂停；暂停期间状态变更工具返回 `paused` | `action`：`pause` / `resume` / `release_inputs` |
+| `desktop_operation_cancel` | 取消运行中的 `desktop_act` / `desktop_procedure_run` 回执 | `operationId`；可选 `waitMs`（0–10000，默认 2000） |
+| `desktop_batch` | 一次调用顺序执行最多 20 个白名单工具 | `steps`（`{tool, arguments}` 数组）、可选 `stopOnError`（默认 `true`） |
 
 `desktop_observe` 是推荐入口：一次拿到会话尺寸、焦点、窗口、UIA 和截图。指定 `windowId` 且不给区域时，截图裁剪到窗口客户区，`coordinateSpace.window` 给出客户区、实际截图区域、`client=true` 和 `clipped`；用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。指定 `windowId` 时还会返回 `popups`，列出该窗口拥有的可见弹窗；`desktop_act` 使用 `background` 且检测到这类弹窗时返回 `blocked_by_modal_dialog`。
 
 `snapshotId` 缓存 5 分钟。`diffFromSnapshotId` 只返回新增/变化/删除的 UIA 元素（`uia.diff=true`，`uia.nodes` 省略）；基础快照过期时返回完整树并附 `warnings`，`diffOnly=false` 可同时返回完整树和增量。`query` 只保留名称、AutomationId、类名或控件类型包含该子串的元素及祖先，不能与 `diffFromSnapshotId` 同用；`collapse` 默认 `true`，同层同控件类型超过 `collapseThreshold`（默认 12）时折叠并在父节点写 `collapsed`；`includeImage=auto` 只在没有 `query`/`diff` 时附带截图。
 
+`observeProfile` 提供三档预设，显式参数始终优先，返回结果带 `profile`：
+
+| 档位 | UIA `maxDepth` / `maxNodes` | 折叠 | 图片默认 |
+| --- | --- | --- | --- |
+| `fast` | 4 / 120 | 默认 `true`，阈值 8 | 同默认 `auto` |
+| `balanced` | 6 / 300 | 默认 `true`，阈值 12 | 同默认 `auto` |
+| `thorough` | 12 / 2000 | 默认 `false` | 未显式指定时 `always` |
+
+`includeImage=never` 或纯文本模式仍会禁用截图，不受 `thorough` 影响。
+
+观察增强：
+
+- `focusedElement` 来自焦点读取；若焦点文本控件有选区，顶层返回 `selectedText`（最多 512 字符，密码框不读取）；
+- `includeDocumentText=true` 时向代理请求文档文本，UIA 树上返回 `documentText` 与 `documentTextTruncated`（`documentTextMaxLength` 1–100000，默认 4096）；代理版本过旧或找不到控件时附带 `document_text_unavailable` 警告；
+- `annotate=true` 时用当前 UIA 节点边界在截图上绘制编号框，额外返回一张只读 `annotatedImage` 图像内容块和 `annotatedImage.labels` 映射（最多 64 个标签）；主图和主图坐标不变；
+- `keyframes=true` 时与同一目标（同一 `windowId` 或同为目标屏幕）的上一帧拼接为左旧右新的 `comparison` 对比图；也可用 `previousFrameId` 显式指定上一帧。没有上一帧/帧过大/解码失败时附带 `keyframes_unavailable` 等警告，不生成对比图；
+- 图片只额外增加内容块，不写入 `structuredContent`；纯文本模式仍会移除所有图片内容块。
+
 截图成功后返回 `frameId` 和 `frameTtlMs`（5 分钟）。把 `frameId` 传给 `desktop_act` 时，窗口移动/缩放、分辨率变化或帧过期会返回 `frame_stale`/`frame_expired`；`clickable=false` 表示显式区域截图，或窗口完全在屏幕外时未裁剪（图像是整张桌面）。act 会把帧的窗口客户区几何随每个坐标动作发给代理，代理在投递前复核；多步 act 中途窗口移动也会返回 `frame_stale`，而不是点到旧坐标。每个坐标步骤前还会检查帧 TTL；帧记录了虚拟屏幕几何时一并复核。后台帧点击会把帧的屏幕坐标换算为窗口客户区坐标后再下发。
+
+#### `desktop_act` 坐标空间
+
+默认 `coordinateSpace="screen"`，`x`/`y`/拖拽坐标都是分身屏幕坐标，与原有行为一致。传入 `frameId` 时还可使用：
+
+| `coordinateSpace` | 坐标含义 | 额外参数 |
+| --- | --- | --- |
+| `screen`（默认） | 分身桌面屏幕物理像素 | — |
+| `image_pixels` | `frameId` 对应交付截图的像素坐标，`[0,width)` / `[0,height)` | 如果客户端/模型宿主又缩放了图片，可传 `viewWidth`、`viewHeight`（必须成对，1–16384），服务端按比例反算回源截图像素 |
+| `image_fraction` | 交付截图宽高的归一化小数，`[0,1)` | — |
+| `normalized_1000` | 交付截图宽高的 0–1000 闭区间归一化坐标 | — |
+
+坐标空间可写在顶层，也可在单步覆盖；非 `screen` 空间必须同时提供 `frameId`。超出范围返回 `invalid_coordinates`，非数字或缺少配对参数返回 `invalid_arguments`；换算后的屏幕坐标仍会经过帧范围与窗口几何校验。步骤结果会带实际使用的 `coordinateSpace`。
+
+#### `desktop_act` 幂等回执
+
+`desktop_act` 和 `desktop_procedure_run` 可选 `operationId`（1–128 字符）：
+
+- 相同 `operationId` + 相同请求体：不重复执行，返回在途或已完成的结果副本；
+- 相同 `operationId` + 不同请求体：返回 `operation_conflict`；
+- 回执结果带 `operationId` 与 `state`（`completed`/`failed`）；完成/失败记录保留约 10 分钟，最多 32 条已完成记录；
+- `desktop_status {"operationId":"..."}` 可查询动作回执（`kind="action"`，含 `tool`、`state`、`result`、`failedStep`、`haltedAtStep`、`notSentFromStep` 等）；`desktop_status` 无参时额外返回 `actionOperations` 摘要；
+- 取消仍保持原取消语义（请求取消会停止输入并释放已按键鼠），回执记为 `cancelled`。
+
+多步失败除了原有 `failedStep` 外，还会返回：
+
+- `haltedAtStep`：停止所在步骤索引（`focus` 前置聚焦失败时为 `"focus"`）；
+- `notSentFromStep`：第一个确定没有收到任何输入的步骤索引；被拒绝/校验失败的步骤为当前索引，已发送后才判定失败（如严格校验不通过或代理执行失败）的为下一步索引；
+- 步骤 `dispatch`：`sent`（已发送动作）、`not_sent`（前置断言失败、暂停、等待/坐标/帧校验拒绝或 `alreadySatisfied` 跳过）、`unknown`（代理执行失败无法确认是否发送）；顶层 `dispatch` 聚合为 `sent`/`not_sent`/`unknown`。
+
+#### `desktop_act` 步骤
 
 `desktop_act` 的 `steps` 动作（最多 20 步）：
 
@@ -96,17 +148,85 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | --- | --- |
 | `move` | `x`、`y`；可选 `durationMs`（0–2000，默认 0 瞬移） |
 | `click` | `x`、`y`，或 `elementId`；可选 `button`、`clicks`、`holdMs` |
-| `type` | `text`；可选 `mode`、`elementId` |
+| `type` | `text`；可选 `mode`、`intervalMs`、`elementId` |
 | `key` | `key`；可选 `keyAction`（press/down/up）、`repeat`、`holdMs` |
 | `hotkey` | `keys`；可选 `holdMs` |
 | `scroll` | `x`、`y`、`delta`；可选 `horizontal` |
 | `drag` | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`steps`、`holdMs` |
 | `mouse_button` | `actionName`：`down`/`up`；可选 `button` |
-| `invoke` | `elementId`；可选 `action` |
+| `invoke` | `elementId`；支持内联条件 |
+| `toggle` | `elementId`；调用 UIA `Toggle`，支持 `expect.toggleState` 与内联条件 |
 | `set_value` | `elementId`、`text` |
 | `focus` | `windowId`，或使用顶层 `windowId` |
-| `wait` | `milliseconds`（0–10000） |
+| `wait` | `milliseconds`（0–10000），或 `window` / `element` 条件（见下） |
 
+#### 步骤前置断言 `expect`
+
+步骤可带 `expect` 对象（字段仅允许以下三类）：
+
+- `expect.focused`：`automationId`、`name`、`nameContains`、`controlType`、`className`、`editable` 至少一项；动作发送前读取当前焦点元素并比较，不匹配返回 `focus_changed`，该步骤不发送输入；`editable` 采用代理根据 `ValuePattern.IsReadOnly` 返回的实际可编辑状态，无法确认可编辑性时不会通过可写断言；
+- `expect.receiver`：`windowId`、`processId`、`titleContains`、`className` 至少一项；前台步骤比较当前前台窗口，后台步骤比较该步目标窗口（`windowId`/`targetWindowId`），带 `elementId` 的元素动作比较该元素实际所属窗口，不匹配返回 `focus_changed`；
+- `expect.toggleState`：`on`/`off`/`indeterminate`，仅用于 `invoke`/`toggle` 且有 `elementId` 的步骤。读取元素 `desktop_uia_state`：实际状态等于预期时继续执行；实际状态是预期的相反 `on`/`off` 时认为动作已完成，返回 `alreadySatisfied=true`、`dispatch="not_sent"`、`effect="confirmed"` 且不调用 UIA 动作；读不到 `toggleState` 或状态为 `indeterminate` 时返回 `expect_failed`。
+
+断言失败步骤的步骤条目为 `ok=false`、`effect="refused"`、`dispatch="not_sent"`，并附带 `expect` 与 `actual` 详情。
+
+#### 步骤内等待与模态窗口交接
+
+`wait` 步骤不提供 `window`/`element` 时保持原有 `milliseconds` 行为。提供条件时：
+
+```json
+{"action":"wait","window":{"titleContains":"另存为","ownerWindowId":100},"timeoutMs":5000,"intervalMs":150}
+```
+
+- `window` 条件支持 `windowId`、`ownerWindowId`、`processId`、`titleContains`、`className`，以及 `absent`（等待匹配窗口消失）；
+- `element` 条件支持 `windowId`（省略时使用当前目标窗口）、`name`、`automationId`、`className`、`controlType`、`ancestor`、`valueContains`、`valueEquals`；值条件由代理在查找遍历中过滤，不受结构匹配数量上限影响（旧版代理会回退为宿主侧只检查前 10 个结构匹配）；
+- 同时提供 `window` 和 `element` 时两者必须在同一轮询中同时满足；`timeoutMs` 100–30000（默认 5000），`intervalMs` 50–1000（默认 150）；超时返回 `wait_timeout` 并停止后续步骤；
+- 匹配到的窗口若 `ownerWindowId` 等于当前目标窗口，自动把该模态窗口设为后续步骤的目标窗口（步骤结果写 `handoff.fromWindowId/toWindowId`）；设 `handoff=false` 可关闭；
+- `window.absent=true` 且 `windowId` 等于当前目标窗口（此前由交接进入）时，关闭后自动恢复父目标窗口（步骤结果写 `restoredWindowId`/`closedWindowId`）；其余步骤随后使用恢复后的目标窗口。
+
+#### 动作后检查 `after`
+
+顶层 `after` 在所有步骤成功后等待/检查窗口条件：
+
+```json
+{"after":{"window":{"titleContains":"报告"},"requireChange":true,"waitMs":5000,"intervalMs":150}}
+```
+
+- `window` 支持 `titleContains`、`className`、`processId`、`windowId`、`ownerWindowId`；
+- `waitMs` 0–30000（默认 0 表示立即检查一次），`intervalMs` 50–1000（默认 150）；
+- `requireChange=true` 时记录动作前窗口基线，只有不在基线中的新匹配窗口才算满足；
+- 成功时结果带 `after.satisfied=true`、`waitedMs` 与 `window`；超时返回 `after_failed`（保留已执行步骤）并带 `after.satisfied=false`。
+
+#### `desktop_batch` 白名单批处理
+
+- `steps` 为 1–20 个 `{tool, arguments}` 对象；`arguments` 省略时为空对象；
+- 允许调用：`desktop_observe`、`desktop_screenshot`、`desktop_wait_until`、`desktop_window_list`、`desktop_window_focus`、`desktop_window_set`、`desktop_process_list`、`desktop_uia_find`、`desktop_uia_get`、`desktop_uia_invoke`、`desktop_uia_set_value`、`desktop_clipboard_read`、`desktop_clipboard_write`、`desktop_act`、鼠标/键盘工具；
+- 不允许调用：`desktop_batch` 自身、终端、会话、浏览器、流程、提权/进程启停、暂停/恢复/取消/状态等控制工具；被拒绝的步骤返回 `batch_tool_not_allowed`；
+- 返回 `{steps, ran, of, stopOnError}`：每个步骤带 `ok`、`result`（嵌套工具的 `structuredContent`），失败步骤额外带 `errorCode`/`error`；任一步失败时外层 `isError=true`，但仍返回已执行步骤；
+- 嵌套 `observe`/`screenshot` 的图片块收集到外层 `content`；`stopOnError=false` 时继续执行后续步骤；
+- 批处理仍受当前暂停状态约束（暂停时整体返回 `paused`），嵌套工具按各自完整参数校验执行，不会绕过提权审批（提权工具不在白名单中）。
+
+#### 暂停、恢复与按住输入租约
+
+- `desktop_keyboard_key` / `desktop_mouse_button` 的 `action="down"` 创建按住租约：
+  - `leaseMs` 1000–120000，默认 10000；到期后代理的租约收割线程自动发送释放；
+  - 续期：再次发送 `action="down"` 并传 `renew=true`、新的 `leaseMs`，不会重复按下；没有租约时返回 `input_not_held`；
+  - `action="up"` 释放并清除租约；
+  - 代理请求取消/超时会尝试释放全部按住输入。
+- `desktop_automation_control`：
+  - `action="release_inputs"`：立即释放所有按住租约，不改变暂停状态，返回 `{keys, buttons, count, errors?}`；
+  - `action="pause"`：先在内存中设置暂停状态，再调用代理释放全部按住输入，返回 `{paused:true, alreadyPaused, released?}` 或 `warnings`；暂停期间除只读工具、会话管理、`desktop_automation_control`、`desktop_operation_cancel` 外的工具返回 `paused`；进行中的 `desktop_act` 会在下一步前停止并返回 `paused`；
+  - `action="resume"`：清除暂停状态，返回 `{paused:false, resumed}`；不会重放或恢复已释放的按住输入，继续前请重新 `observe`；
+  - 该工具不能放进 `desktop_batch`。
+- 暂停状态仅存在于当前 MCP 服务进程的内存中，不写入设置；`desktop_status`/`desktop_doctor` 返回 `paused`。
+
+#### 后台动作焦点违规
+
+对 `delivery="background"` 的 `desktop_mouse_click` / `desktop_keyboard_type` / `desktop_uia_invoke`、以及 `desktop_uia_set_value` 和 `desktop_act` 的后台步骤，代理执行前后会读取前台窗口：
+
+- 若前台窗口被意外改变，结果附带 `focusViolation=true`、`foregroundBefore`、`foregroundAfter`；
+- 服务端尝试把原前台窗口拉回，并把结果写入 `focusRestored`（`true`/`false`）；
+- `desktop_act` 对应的步骤条目也带这些字段；正常未抢焦点时不附加额外字段。
 
 `delivery=background` 的坐标 `click` 会自动把步骤或顶层的 `windowId` 转发给代理，此时 `x`/`y` 按该窗口的客户区坐标解释；带 `elementId` 的后台点击不受影响。
 
@@ -154,10 +274,14 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_procedure_record_stop` | 停止并保存；`discard=true` 直接放弃录制 | 可选 `discard`（默认 `false`） |
 | `desktop_procedure_list` | 列出流程 | 无 |
 | `desktop_procedure_get` | 读取流程 JSON | `name` |
-| `desktop_procedure_delete` | 删除流程；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
-| `desktop_procedure_run` | 执行流程 | `name`；可选 `parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
+| `desktop_procedure_delete` | 删除流程及其 `.json.bak` 备份；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
+| `desktop_procedure_run` | 执行流程 | `name`；可选 `operationId`、`parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
 
-录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。
+`desktop_procedure_run` 支持与 `desktop_act` 相同的 `operationId` 幂等回执；回放失败时同样返回 `haltedAtStep` 与 `notSentFromStep`（明确未发送的失败步骤保留当前流程步骤，已发送或无法确认是否派发时才从下一步开始未发送）。
+
+上一版备份：流程保存（`overwrite=true` 覆盖或录制保存覆盖）时，把当前可读取的上一版复制为同目录的 `<name>.json.bak`（即 `%AppData%\DesktopTwin\procedures\<name>.json.bak`），只保留最近一版；首次保存不生成备份，当前文件损坏时不会覆盖已有的 `.bak`。需要手动恢复时，关闭 MCP/停止录制后，把 `.json.bak` 复制覆盖回 `<name>.json` 即可。删除流程时会一并删除对应的 `.json.bak`。
+
+录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/toggle/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。同一次 `desktop_act` 调用录制的多个步骤共享分组 ID，回放时按原调用边界合并为一次 `desktop_act`：组内模态窗口交接持续有效，顶层 `after.requireChange` 基线在组首采集、组尾检查。act 步骤的 `expect` 断言会随步骤一起录制；接收窗口断言若指向当前动作目标会记录为相对目标（`windowId:"target"`），否则保存窗口锚点并在回放时重新绑定窗口/进程，不依赖录制时的数字句柄。顶层 `after` 挂在本次 `desktop_act` 的最后一个录制步骤上，回放时在对应步骤后传入；坐标动作在录制前已换算成分身屏幕坐标，回放不依赖原 `frameId`。
 
 每个 act 步骤保存窗口锚点（标题/类名）和 UIA 元素锚点（automationId/name/className/controlType）；内联定位条件执行时解析出的元素也会保存为锚点，不保存临时 `elementId`。回放重新解析，找不到或不唯一时以 `procedure_resolve_failed` 停止。记录了标题但所有同类窗口标题都未匹配时也会失败，不会回退到唯一的同类窗口。
 
@@ -232,9 +356,9 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `desktop_mouse_click` | 移动并点击 | `x`、`y`；可选 `button`、`clicks`、`holdMs`、`delivery`、`windowId`、`activate` |
 | `desktop_mouse_drag` | 按住拖拽 | `fromX`、`fromY`、`toX`、`toY`；可选 `button`、`durationMs`、`steps`、`holdMs`、`windowId`、`activate` |
 | `desktop_mouse_scroll` | 在指定位置滚动 | `x`、`y`、`delta`；可选 `horizontal`、`windowId`、`activate` |
-| `desktop_mouse_button` | 只按下/释放按钮 | `action`：`down`/`up`；可选 `button` |
+| `desktop_mouse_button` | 只按下/释放按钮；可按住租约 | `action`：`down`/`up`；可选 `button`、`leaseMs`（1000–120000，默认 10000）、`renew`（默认 `false`） |
 
-按钮为 `left`/`right`/`middle`；点击 1–3 次，拖拽时长 0–10000ms。`durationMs>0` 的 move 按约 15ms 插值，会阻塞代理并触发路径 hover；默认 0 瞬移。跨调用拖拽用 `mouse_button` 先 down、再 move、最后 up。
+按钮为 `left`/`right`/`middle`；点击 1–3 次，拖拽时长 0–10000ms。`durationMs>0` 的 move 按约 15ms 插值，会阻塞代理并触发路径 hover；默认 0 瞬移。跨调用拖拽用 `mouse_button` 先 down、再 move、最后 up。`action=down` 创建按住租约，`leaseMs` 到期后自动释放；`action=down` + `renew=true` 只续期不重复按下；`desktop_automation_control(action="release_inputs")` 可一次性释放所有按住输入。
 
 带 `windowId` 时 `x/y` 按客户区坐标解释且必须落在客户区内；最小化会先恢复，`activate=true`（默认）先切前台；返回换算后的 `screenX/Y` 和 `windowId`。不带 `windowId` 时是绝对屏幕坐标。坐标点击/拖拽/滚动在按下前会做命中测试；该像素属于其他窗口时返回 `click_obscured`/`drag_obscured`/`scroll_obscured`，不发送输入。
 
@@ -243,10 +367,10 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_keyboard_type` | 向焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`intervalMs`、`elementId`、`delivery`、`windowId`、`activate` |
-| `desktop_keyboard_key` | 按下、松开或按住一个键 | `key`；可选 `action`、`repeat`、`holdMs`、`windowId`、`activate` |
+| `desktop_keyboard_key` | 按下、松开或按住一个键；可按住租约 | `key`；可选 `action`、`repeat`、`holdMs`、`leaseMs`（1000–120000，默认 10000）、`renew`（默认 `false`）、`windowId`、`activate` |
 | `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
-`keyboard_key` 的 `action` 为 `press`（默认）/`down`/`up`，`repeat` 1–100；`press` 时 `repeat` 与 `holdMs` 的组合总时长上限 20 秒。热键最后一项是主键，不能是修饰键，例如 `["ctrl","shift","esc"]`、`["alt","f4"]`。`keyboard_type` 单次最多 100,000 字符。
+`keyboard_key` 的 `action` 为 `press`（默认）/`down`/`up`，`repeat` 1–100；`press` 时 `repeat` 与 `holdMs` 的组合总时长上限 20 秒。热键最后一项是主键，不能是修饰键，例如 `["ctrl","shift","esc"]`、`["alt","f4"]`。`keyboard_type` 单次最多 100,000 字符。`action=down` 创建按住租约（`leaseMs` 到期自动释放）；`action=down` + `renew=true` 只续期不重复按下；`action=up` 单独释放，`desktop_automation_control(action="release_inputs")` 可释放全部按住输入。
 
 `keyboard_type` 的 `mode`：
 
@@ -297,12 +421,12 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找；`index` 选同名项 | 至少一个条件；可选 `windowId`、`index`、`maxResults` |
+| `desktop_uia_find` | 按名称、AutomationId、类名或控件类型查找；`index` 选同名项；可用 `ancestor` 限定后代 | 至少一个条件或 `ancestor`；可选 `windowId`、`ancestor`（`name`/`automationId`/`className`/`controlType`）、`index`、`maxResults` |
 | `desktop_uia_get` | 读取属性、边界、支持的模式；可同时读文本 | `elementId`；可选 `includeText`、`maxLength` |
 | `desktop_uia_invoke` | 执行 Invoke/Select/Toggle/Expand/Collapse/Focus/Click | `elementId`；可选 `action`、`delivery` |
 | `desktop_uia_set_value` | 通过 ValuePattern 写入文本 | `elementId`、`text` |
 
-`windowId` 省略时用前台窗口。`uia_find` 和 `observe` 返回的 `elementId` 缓存 5 分钟；代理重启或窗口关闭后需重新读取。管理员代理可操作同用户管理员窗口；降级代理会被 UIPI 拦截并返回 `access_denied`。
+`windowId` 省略时用前台窗口。`uia_find` 和 `observe` 返回的 `elementId` 缓存 5 分钟；代理重启或窗口关闭后需重新读取。`desktop_uia_find` 返回 `ambiguous` 与 `candidateCount`，命中多个同名元素时可配合 `index`（0 起）选择；`desktop_act` 的 `click`/`invoke`/`toggle`/`set_value`/`type` 内联定位同样支持 `ancestor`。管理员代理可操作同用户管理员窗口；降级代理会被 UIPI 拦截并返回 `access_denied`。
 
 ### 终端
 
@@ -375,20 +499,38 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_window_list` | 列出顶层窗口，返回 `bounds`、`clientBounds`、`ownerWindowId`、`appKind`、`controllable`、`backgroundDelivery` | 可选 `includeHidden`、`includeUntitled` |
+| `desktop_window_list` | 列出顶层窗口，返回 `bounds`、`clientBounds`、`ownerWindowId`、`appKind`、`controllable`、`backgroundDelivery`、`plan`、`cloaked`、`otherVirtualDesktop` | 可选 `includeHidden`、`includeUntitled` |
 | `desktop_window_focus` | 聚焦窗口；最小化时还原，不把最大化窗口退回普通尺寸；`ensureVisible` 移回屏幕外窗口 | `windowId`；可选 `ensureVisible` |
+| `desktop_window_set` | 不主动聚焦地管理窗口：还原/最小化/最大化/显示/不激活显示/隐藏/置顶/取消置顶/移动缩放 | `windowId`、`state`；`state=move_resize` 时还需 `x`、`y`、`width`、`height` |
 | `desktop_window_close` | 发送 `WM_CLOSE` | `windowId` |
 | `desktop_process_list` | 列出分身会话进程 | 可选 `includePath` |
-| `desktop_process_launch` | 启动可执行程序，可等待窗口 | `target`；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
+| `desktop_process_launch` | 启动可执行程序，可等待窗口；非提权支持 profile 隔离与输出捕获 | `target`；可选 `arguments`、`workingDirectory`、`elevated`、`profileName`、`profileRedirectTemp`、`redirectUserProfile`、`allowExistingInstance`、`captureOutput`、`waitSeconds`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
 | `desktop_process_kill` | 结束分身会话进程 | `processId`；可选 `elevated` |
+
+`desktop_window_set` 的 `state` 取值：`normal`（最小化/最大化时还原）、`minimized`、`maximized`、`show`、`show_noactivate`、`hide`、`topmost`、`not_topmost`、`move_resize`。除 `move_resize` 外只改变对应状态，不调用 `SetForegroundWindow`；`show_noactivate`、置顶与移动缩放均带 `SWP_NOACTIVATE`/`SWP_NOZORDER`，不会主动抢焦点（`normal`/`minimized`/`maximized` 由系统 `ShowWindow` 处理，仍可能被系统激活）。`move_resize` 的 `x`/`y` 为屏幕坐标（-32768–32767），`width`/`height` 为 1–32767。结果返回 `windowId`、`state` 和当前 `bounds`。`desktop_window_set` 也允许放入 `desktop_batch`。
 
 `desktop_window_close` 不会强制结束保存确认。`process_launch` 的 `waitForWindow` 支持 `titleContains`/`className`/`processId`；`stabilityMs>0` 时要求同一窗口几何持续该毫秒数，默认 0 匹配即返回。等待只接受本次启动 PID 的窗口；多个候选且都不属于它时返回 `ambiguous_window_target`；启动未返回 PID 且调用方未显式提供 `processId` 时返回 `window_target_unverified`，不会误认已存在的同名窗口。结果带 `window`、`waitElapsedMs`、`windowStable`；超时 `window_not_found` 但保留启动结果。窗口/进程操作都校验当前子会话，拒绝跨会话目标和后台代理自身。
 
-`window_list` 和 `observe.windows` 还会返回三个提示字段，供客户端在动作前选路径：
+`process_launch` 的隔离与输出捕获（仅 `elevated=false` 支持；提权启动传这些参数会返回 `invalid_arguments`）：
+
+- `profileName`：1–64 个字母、数字、`.`、`_`、`-`（不能是 `.` 或 `..`），对应 `%LocalAppData%\DesktopTwin\profiles\<name>\` 下的独立目录；
+  - 重定向 `APPDATA`、`LOCALAPPDATA`；
+  - `profileRedirectTemp` 默认 `true`，同时把 `TEMP`/`TMP` 指向该 profile 的 `Temp`；
+  - `redirectUserProfile` 默认 `false`，设为 `true` 时同时重定向 `USERPROFILE`；
+  - 结果带 `profileName`、`profileDirectory`；
+- `allowExistingInstance`：未指定时，带 `profileName` 且检测到同一可执行文件已在运行会返回 `application_conflict`；显式传 `true` 可跳过冲突检查；
+- `captureOutput=true` + `waitSeconds`（1–45，默认 5）：重定向标准输出/错误并等待；结果包含 `stdout`、`stderr`、`exitCode`（超时为 `null`）、`timedOut`、`streamsComplete`、`outputTruncated`、`waitSeconds`、`processTreeJob`，每路最多保留约 200,000 字符并自动识别 UTF-8/UTF-16LE/本地代码页；超时后进程继续运行，只返回已捕获部分；
+  - 通过受限令牌捕获路径启动时，进程会先挂起放入 Job Object 再恢复；`processTreeJob=true` 表示已加入作业，命令进程及其子进程全部退出后自动关闭作业句柄；代理退出时句柄由系统关闭，作业中尚未退出的命令/子进程树会被一并结束。作业创建或分配失败时仅 `processTreeJob=false`，不阻断启动；
+- `waitForWindow` 可与 `captureOutput` 组合，但等待的是启动返回的进程 PID。
+
+`window_list` 和 `observe.windows` 返回的选路径字段：
 
 - `appKind`：`win32`、`wpf`、`chromium`、`tk`、`gtk`、`uwp`、`dialog` 或 `unknown`，按窗口类名判定；
 - `controllable`：`yes`/`no`/`unknown`，相对当前代理的完整性级别判断。`no` 表示目标完整性更高，UIA 和输入会被 UIPI 拦截；`unknown` 表示读不到目标进程令牌；
-- `backgroundDelivery`：`{ "click": "supported|unsupported|unknown", "text": "..." }`，与后台投递拒绝矩阵同源。`supported` 只表示未命中已知丢弃矩阵，不代表一定成功；`unsupported` 时直接用 `delivery=foreground` 或 UIA。
+- `backgroundDelivery`：`{ "click": "supported|unsupported|unknown", "text": "..." }`，与后台投递拒绝矩阵同源。`supported` 只表示未命中已知丢弃矩阵，不代表一定成功；`unsupported` 时直接用 `delivery=foreground` 或 UIA；
+- `plan`：`{ preferred, click, text, advice }` 的推荐路径，例如 `uia_or_background`、`uia_or_foreground`、`screenshot_then_foreground`、`elevated_required`；
+- `cloaked`：DWM cloaked 状态整数，读不到时为 `null`；
+- `otherVirtualDesktop`：窗口是否位于其他虚拟桌面，读不到时为 `null`。
 
 `elevated=false`（默认）走 `SessionAgent`，代理管理员时使用 linked limited token 结束普通进程，没有则用代理令牌；失败不回退主进程。`elevated=true` 由主进程执行：启动用临时计划任务以最高令牌运行，结束用主进程管理员令牌，默认需要授权。提权启动 10 秒内无法确认 PID 时返回 `processId=null` 和 `warning`，可用 `desktop_process_list` 查找。没有普通权限令牌时 `elevated=false` 实际仍以管理员执行，返回 `elevated=true` 和 `warning`。
 
@@ -463,10 +605,20 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `frame_stale` | 帧对应的窗口已移动/缩放或关闭；重新 `desktop_observe` 或截图后再操作 |
 | `input_busy` | 输入队列已满或前一个输入尚未完成；等待后重试 |
 | `input_timeout` / `operation_timeout` | 输入或操作超过代理截止时间；重新 observe 后再决定是否重试 |
+| `operation_conflict` | 同一个 `operationId`/`requestId` 被不同请求体复用；新请求请使用新的 id |
+| `focus_changed` | `expect.focused`/`expect.receiver` 前置断言不匹配，该步骤未发送输入；按 `actual` 修正焦点或目标窗口 |
+| `expect_failed` | 元素不支持 TogglePattern，或 `expect.toggleState` 遇到 indeterminate/不可读状态；重新 observe 或改用其他动作路径 |
+| `after_failed` | 步骤已执行但 `after.window` 未在等待时间内满足；用 `desktop_window_list`/`desktop_observe` 检查窗口状态（`requireChange=true` 时旧窗口不算） |
+| `paused` | MCP 自动化已暂停；人工接管完成后调用 `desktop_automation_control(action="resume")`，只读工具和会话管理在暂停期间仍可用 |
+| `input_not_held` | 对没有按住租约的按键/鼠标按钮传了 `renew=true`；先 `action="down"` 创建租约再续期 |
+| `application_conflict` | 带 `profileName` 启动时检测到同一可执行文件已在运行；关闭现有实例，或在接受实例合并风险后显式传 `allowExistingInstance=true` |
+| `batch_tool_not_allowed` | `desktop_batch` 不含该工具；终端/会话/浏览器/流程/控制类工具需单独调用 |
+| `operation_not_found` | `desktop_status`/`desktop_operation_cancel` 找不到对应 `operationId`，或回执已超过 10 分钟保留期 |
 | `procedure_exists` | 流程已存在；开始录制或保存前用 `overwrite=true` 显式允许覆盖，或换一个名称 |
 | `rdp_screenshot_disabled` | 未允许 RDP 截图；改用 `transport=agent`，或在「MCP 桌面控制」菜单开启 **允许RDP截图** |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |
+| `window_busy` / `window_timeout` | `desktop_window_set` 在独立任务执行但目标窗口 5 秒内未响应，或并发窗口操作已满；稍后重试或检查目标窗口是否无响应 |
 | `invalid_coordinates` | 坐标超出虚拟屏幕；用 `desktop_status`/`observe` 获取边界 |
 | 截图或输入失败 | 确认未锁屏、不是 UAC 安全桌面，目标未被更高完整性阻止 |
 | 代理截图黑屏/空白 | 用 `transport:"rdp"`；需要原始像素加 `scale:"native"` |

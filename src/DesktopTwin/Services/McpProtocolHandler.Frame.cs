@@ -13,6 +13,113 @@ internal sealed partial class McpProtocolHandler
     private readonly Dictionary<string, FrameState> _frames = new(StringComparer.Ordinal);
     private readonly Queue<string> _frameOrder = new();
     private const int MaxFrames = 32;
+    private const int MaxFrameImages = 4;
+    private const int MaxRememberedFrameImageBase64Length = 6_000_000;
+    private readonly object _frameImageLock = new();
+    private readonly Dictionary<string, RememberedFrameImage> _frameImages = new(StringComparer.Ordinal);
+    private readonly Queue<string> _frameImageOrder = new();
+
+    private sealed class RememberedFrameImage
+    {
+        public string FrameId { get; init; } = string.Empty;
+
+        public string TargetKey { get; init; } = string.Empty;
+
+        public string Data { get; init; } = string.Empty;
+
+        public string MimeType { get; init; } = "image/png";
+
+        public int Width { get; init; }
+
+        public int Height { get; init; }
+
+        public DateTimeOffset CreatedAt { get; init; }
+    }
+
+    private static string FrameImageTargetKey(long? windowId) =>
+        windowId is > 0 ? "window:" + windowId.Value : "screen";
+
+    private void RememberFrameImage(
+        string frameId,
+        long? windowId,
+        JsonObject metadata,
+        string? data)
+    {
+        if (string.IsNullOrWhiteSpace(frameId)
+            || string.IsNullOrWhiteSpace(data)
+            || data.Length > MaxRememberedFrameImageBase64Length)
+        {
+            return;
+        }
+
+        var image = new RememberedFrameImage
+        {
+            FrameId = frameId,
+            TargetKey = FrameImageTargetKey(windowId),
+            Data = data,
+            MimeType = ReadNullableString(metadata["mimeType"]) ?? "image/png",
+            Width = (int)(ReadInteger(metadata["width"]) ?? 0),
+            Height = (int)(ReadInteger(metadata["height"]) ?? 0),
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        lock (_frameImageLock)
+        {
+            _frameImages[frameId] = image;
+            _frameImageOrder.Enqueue(frameId);
+            var now = DateTimeOffset.UtcNow;
+            while (_frameImageOrder.Count > 0)
+            {
+                var oldest = _frameImageOrder.Peek();
+                if (_frameImages.TryGetValue(oldest, out var existing)
+                    && _frameImages.Count <= MaxFrameImages
+                    && now - existing.CreatedAt <= SnapshotLifetime)
+                {
+                    break;
+                }
+
+                _frameImageOrder.Dequeue();
+                if (!string.Equals(oldest, frameId, StringComparison.Ordinal))
+                {
+                    _frameImages.Remove(oldest);
+                }
+            }
+        }
+    }
+
+    private bool TryGetFrameImage(string frameId, out RememberedFrameImage? image)
+    {
+        lock (_frameImageLock)
+        {
+            if (_frameImages.TryGetValue(frameId, out image)
+                && image is not null
+                && DateTimeOffset.UtcNow - image.CreatedAt <= SnapshotLifetime)
+            {
+                return true;
+            }
+
+            _frameImages.Remove(frameId);
+            image = null;
+            return false;
+        }
+    }
+
+    private bool TryGetPreviousFrameImage(
+        string targetKey,
+        string currentFrameId,
+        out RememberedFrameImage? image)
+    {
+        lock (_frameImageLock)
+        {
+            var now = DateTimeOffset.UtcNow;
+            image = _frameImages.Values
+                .Where(item => item.TargetKey == targetKey
+                               && item.FrameId != currentFrameId
+                               && now - item.CreatedAt <= SnapshotLifetime)
+                .OrderByDescending(item => item.CreatedAt)
+                .FirstOrDefault();
+            return image is not null;
+        }
+    }
 
     private sealed class FrameState
     {
@@ -294,6 +401,7 @@ internal sealed partial class McpProtocolHandler
 
             if (TryGetFrame(frameId, out var frame) && frame is not null)
             {
+                RememberFrameImage(frameId, windowId, metadata, data);
                 metadata["coordinateSpace"] = BuildFramePayload(frame)["coordinateSpace"]!.DeepClone();
             }
         }

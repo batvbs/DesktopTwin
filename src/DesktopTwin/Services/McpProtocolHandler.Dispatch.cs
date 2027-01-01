@@ -17,12 +17,13 @@ internal sealed partial class McpProtocolHandler
     private async Task<JsonObject> InvokeToolAsync(
         JsonNode? id,
         JsonObject parameters,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActionOperationProgress? progress = null)
     {
         var toolName = ReadString(parameters["name"]) ?? "unknown";
         var started = Stopwatch.GetTimestamp();
         var actRecording = new ActRecordingContext();
-        var response = await CallToolAsync(id, parameters, cancellationToken, actRecording)
+        var response = await CallToolAsync(id, parameters, cancellationToken, actRecording, progress)
             .ConfigureAwait(false);
 
         async Task<JsonObject> FinishAsync(JsonObject? arguments, JsonObject finalResponse)
@@ -432,7 +433,8 @@ internal sealed partial class McpProtocolHandler
         JsonNode? id,
         JsonObject parameters,
         CancellationToken cancellationToken,
-        ActRecordingContext? actRecording = null)
+        ActRecordingContext? actRecording = null,
+        ActionOperationProgress? progress = null)
     {
         var toolName = ReadString(parameters["name"]);
         if (string.IsNullOrWhiteSpace(toolName))
@@ -459,6 +461,27 @@ internal sealed partial class McpProtocolHandler
             return Error(id, -32602, argumentError);
         }
 
+        if (string.Equals(toolName, "desktop_operation_cancel", StringComparison.Ordinal))
+        {
+            return await CancelActionOperationAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(toolName, "desktop_automation_control", StringComparison.Ordinal))
+        {
+            return await ControlToolAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (IsPaused && !PausedAllowedTools.Contains(toolName))
+        {
+            return Result(id, ToolError(
+                "paused",
+                "MCP 自动化已暂停；请先调用 desktop_automation_control(action=\"resume\") 恢复后再执行该工具。",
+                new JsonObject
+                {
+                    ["paused"] = true
+                }));
+        }
+
         if (IsTextOnly && string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal))
         {
             return Result(id, BuildJsonResult(new JsonObject
@@ -477,6 +500,11 @@ internal sealed partial class McpProtocolHandler
                 "MCP 桌面控制菜单未允许 RDP 截图；请改用 transport=agent，或在菜单中开启「允许RDP截图」。"));
         }
 
+        if (string.Equals(toolName, "desktop_batch", StringComparison.Ordinal))
+        {
+            return await BatchAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
         if (string.Equals(toolName, "desktop_observe", StringComparison.Ordinal))
         {
             return await ObserveAsync(id, arguments, cancellationToken).ConfigureAwait(false);
@@ -484,7 +512,18 @@ internal sealed partial class McpProtocolHandler
 
         if (string.Equals(toolName, "desktop_act", StringComparison.Ordinal))
         {
-            return await ActAsync(id, arguments, cancellationToken, actRecording).ConfigureAwait(false);
+            if (arguments["operationId"] is not null)
+            {
+                return await ExecuteActionWithReceiptAsync(
+                        id,
+                        toolName,
+                        arguments,
+                        cancellationToken,
+                        actRecording)
+                    .ConfigureAwait(false);
+            }
+
+            return await ActAsync(id, arguments, cancellationToken, actRecording, progress).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, "desktop_wait_until", StringComparison.Ordinal))
@@ -504,6 +543,17 @@ internal sealed partial class McpProtocolHandler
 
         if (toolName.StartsWith("desktop_procedure_", StringComparison.Ordinal))
         {
+            if (string.Equals(toolName, "desktop_procedure_run", StringComparison.Ordinal)
+                && arguments["operationId"] is not null)
+            {
+                return await ExecuteActionWithReceiptAsync(
+                        id,
+                        toolName,
+                        arguments,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             return await ProcedureToolAsync(id, toolName, arguments, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -603,6 +653,11 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
+        var guardFocus = ShouldGuardBackgroundFocus(toolName, arguments);
+        long? foregroundBefore = guardFocus
+            ? await TryReadForegroundWindowAsync(pipeName, cancellationToken).ConfigureAwait(false)
+            : null;
+
         McpAgentResult agentResult;
         try
         {
@@ -696,6 +751,22 @@ internal sealed partial class McpProtocolHandler
             }
 
             return Result(id, BuildScreenshotResponse(screenshotPayload, arguments, screenshotWindowSpace));
+        }
+
+        if (guardFocus
+            && foregroundBefore is > 0
+            && agentResult.Result.ValueKind == JsonValueKind.Object)
+        {
+            if (JsonNode.Parse(agentResult.Result.GetRawText()) is JsonObject payload)
+            {
+                await ApplyFocusViolationAsync(
+                        pipeName,
+                        foregroundBefore.Value,
+                        payload,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return Result(id, BuildJsonResult(payload));
+            }
         }
 
         return Result(id, BuildJsonResult(agentResult.Result));

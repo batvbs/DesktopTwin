@@ -1,8 +1,13 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace DesktopTwinSessionAgent
 {
@@ -38,6 +43,7 @@ namespace DesktopTwinSessionAgent
         private const int SecurityMandatoryHighRid = 0x3000;
         private const int LogonWithProfile = 0x00000001;
         private const uint CreateUnicodeEnvironment = 0x00000400;
+        private const uint CreateSuspended = 0x00000004;
         private const uint ProcessTerminate = 0x0001;
         private const uint ProcessQueryLimitedInformation = 0x1000;
         private const uint Synchronize = 0x00100000;
@@ -88,6 +94,23 @@ namespace DesktopTwinSessionAgent
             public int dwProcessId;
             public int dwThreadId;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SecurityAttributes
+        {
+            public int Length;
+            public IntPtr SecurityDescriptor;
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool InheritHandle;
+        }
+
+        private const uint StartfUseStdHandles = 0x00000100;
+        private const uint HandleFlagInherit = 0x00000001;
+        private const uint WaitObject0 = 0x00000000;
+        private const uint WaitTimeout = 0x00000102;
+        private const uint WaitFailed = 0xFFFFFFFF;
+        private const int MaxCapturedBytesPerStream = 400000;
+        private const int MaxCapturedCharsPerStream = 200000;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct SidAndAttributes
@@ -237,6 +260,125 @@ namespace DesktopTwinSessionAgent
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreatePipe(
+            out IntPtr readPipe,
+            out IntPtr writePipe,
+            ref SecurityAttributes securityAttributes,
+            uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetHandleInformation(
+            IntPtr handle,
+            uint mask,
+            uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateFileW(
+            string name,
+            uint access,
+            uint share,
+            ref SecurityAttributes securityAttributes,
+            uint creationDisposition,
+            uint flags,
+            IntPtr templateFile);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectBasicLimitInformation
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectExtendedLimitInformation
+        {
+            public JobObjectBasicLimitInformation BasicLimitInformation;
+            public IoCounters IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectBasicAccountingInformation
+        {
+            public long TotalUserTime;
+            public long TotalKernelTime;
+            public long ThisPeriodTotalUserTime;
+            public long ThisPeriodTotalKernelTime;
+            public uint TotalPageFaultCount;
+            public uint TotalProcesses;
+            public uint ActiveProcesses;
+            public uint TotalTerminatedProcesses;
+        }
+
+        private const int JobObjectBasicAccountingInformationClass = 1;
+        private const int JobObjectExtendedLimitInformationClass = 9;
+        private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint ResumeThread(IntPtr thread);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateJobObjectW(
+            IntPtr securityAttributes,
+            string name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryInformationJobObject(
+            IntPtr job,
+            int informationClass,
+            out JobObjectBasicAccountingInformation information,
+            uint informationLength,
+            out uint returnLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetInformationJobObject(
+            IntPtr job,
+            int informationClass,
+            ref JobObjectExtendedLimitInformation information,
+            uint informationLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AssignProcessToJobObject(
+            IntPtr job,
+            IntPtr process);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool TerminateJobObject(
+            IntPtr job,
+            uint exitCode);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -450,10 +592,33 @@ namespace DesktopTwinSessionAgent
             out int processId,
             out string error)
         {
+            return TryLaunchWithToken(
+                target,
+                arguments,
+                workingDirectory,
+                token,
+                null,
+                out processId,
+                out error);
+        }
+
+        public static bool TryLaunchWithToken(
+            string target,
+            string arguments,
+            string workingDirectory,
+            IntPtr token,
+            IDictionary<string, string> environmentOverrides,
+            out int processId,
+            out string error)
+        {
             processId = 0;
             error = null;
-            IntPtr environment = IntPtr.Zero;
-            var environmentCreated = CreateEnvironmentBlock(out environment, token, false);
+            bool environmentCustom;
+            IntPtr environment = CreateEnvironmentForToken(
+                token,
+                environmentOverrides,
+                out environmentCustom);
+            var environmentCreated = environment != IntPtr.Zero;
 
             var commandLine = new StringBuilder();
             commandLine.Append('"');
@@ -509,11 +674,7 @@ namespace DesktopTwinSessionAgent
                 var code = Marshal.GetLastWin32Error();
                 error = "CreateProcessWithTokenW 失败（Win32 " + code + "）："
                         + new Win32Exception(code).Message;
-                if (environmentCreated)
-                {
-                    DestroyEnvironmentBlock(environment);
-                }
-
+                FreeEnvironment(environment, environmentCustom);
                 return false;
             }
 
@@ -528,12 +689,590 @@ namespace DesktopTwinSessionAgent
                 CloseHandle(process.hProcess);
             }
 
-            if (environmentCreated)
+            FreeEnvironment(environment, environmentCustom);
+            return true;
+        }
+
+        private static IntPtr CreateEnvironmentForToken(
+            IntPtr token,
+            IDictionary<string, string> overrides,
+            out bool customAllocated)
+        {
+            customAllocated = false;
+            if (overrides == null || overrides.Count == 0)
+            {
+                IntPtr inherited;
+                return CreateEnvironmentBlock(out inherited, token, false)
+                    ? inherited
+                    : IntPtr.Zero;
+            }
+
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            IntPtr baseEnvironment;
+            if (CreateEnvironmentBlock(out baseEnvironment, token, false))
+            {
+                try
+                {
+                    var cursor = baseEnvironment;
+                    while (true)
+                    {
+                        var entry = Marshal.PtrToStringUni(cursor);
+                        if (String.IsNullOrEmpty(entry))
+                        {
+                            break;
+                        }
+
+                        var separator = entry.IndexOf('=', 1);
+                        if (separator > 0)
+                        {
+                            values[entry.Substring(0, separator)] = entry.Substring(separator + 1);
+                        }
+
+                        cursor = IntPtr.Add(cursor, (entry.Length + 1) * 2);
+                    }
+                }
+                finally
+                {
+                    DestroyEnvironmentBlock(baseEnvironment);
+                }
+            }
+            else
+            {
+                foreach (DictionaryEntry pair in Environment.GetEnvironmentVariables())
+                {
+                    values[pair.Key.ToString()] = pair.Value == null ? String.Empty : pair.Value.ToString();
+                }
+            }
+
+            foreach (var pair in overrides)
+            {
+                values[pair.Key] = pair.Value;
+            }
+
+            var keys = new List<string>(values.Keys);
+            keys.Sort(StringComparer.OrdinalIgnoreCase);
+            var builder = new StringBuilder();
+            foreach (var key in keys)
+            {
+                builder.Append(key).Append('=').Append(values[key]).Append('\0');
+            }
+
+            builder.Append('\0');
+            var bytes = Encoding.Unicode.GetBytes(builder.ToString());
+            var block = Marshal.AllocHGlobal(bytes.Length);
+            Marshal.Copy(bytes, 0, block, bytes.Length);
+            customAllocated = true;
+            return block;
+        }
+
+        private static void FreeEnvironment(IntPtr environment, bool customAllocated)
+        {
+            if (environment == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (customAllocated)
+            {
+                Marshal.FreeHGlobal(environment);
+            }
+            else
             {
                 DestroyEnvironmentBlock(environment);
             }
+        }
+
+        private sealed class CapturedStream
+        {
+            private readonly object _sync = new object();
+            private readonly MemoryStream _buffer = new MemoryStream();
+            private bool _truncated;
+            private volatile bool _done;
+
+            public bool Done { get { return _done; } }
+            public bool Truncated { get { lock (_sync) { return _truncated; } } }
+
+            public void ReadAll(Stream stream)
+            {
+                var completed = false;
+                try
+                {
+                    var chunk = new byte[8192];
+                    while (true)
+                    {
+                        var read = stream.Read(chunk, 0, chunk.Length);
+                        if (read <= 0)
+                        {
+                            completed = true;
+                            break;
+                        }
+
+                        lock (_sync)
+                        {
+                            var remaining = MaxCapturedBytesPerStream - (int)_buffer.Length;
+                            if (read > remaining)
+                            {
+                                _truncated = true;
+                                if (remaining > 0)
+                                {
+                                    _buffer.Write(chunk, 0, remaining);
+                                }
+                            }
+                            else
+                            {
+                                _buffer.Write(chunk, 0, read);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // 读取异常不等同于正常 EOF；保留 Done=false，让调用方
+                    // 报告 streamsComplete=false，同时保留已捕获到的前缀。
+                }
+                finally
+                {
+                    try { stream.Dispose(); } catch { }
+                    if (completed)
+                    {
+                        _done = true;
+                    }
+                }
+            }
+
+            public string Snapshot(out bool truncated)
+            {
+                byte[] data;
+                lock (_sync)
+                {
+                    data = _buffer.ToArray();
+                    truncated = _truncated;
+                }
+
+                string text = DecodeCapturedText(data);
+                if (text.Length > MaxCapturedCharsPerStream)
+                {
+                    text = text.Substring(0, MaxCapturedCharsPerStream);
+                    truncated = true;
+                }
+
+                return text;
+            }
+        }
+
+        private static string DecodeCapturedText(byte[] data)
+        {
+            if (data == null || data.Length == 0)
+            {
+                return String.Empty;
+            }
+
+            if (data.Length >= 2 && data[0] == 0xFF && data[1] == 0xFE)
+            {
+                return Encoding.Unicode.GetString(data, 2, data.Length - 2);
+            }
+
+            if (data.Length >= 2 && data[0] == 0xFE && data[1] == 0xFF)
+            {
+                return Encoding.BigEndianUnicode.GetString(data, 2, data.Length - 2);
+            }
+
+            var strictUtf8 = new UTF8Encoding(false, true);
+            try
+            {
+                return strictUtf8.GetString(data);
+            }
+            catch (DecoderFallbackException)
+            {
+                // 截断边界可能切在多字节 UTF-8 字符中间；尝试只丢弃末尾最多
+                // 3 个不完整字符字节，不要把整段有效 UTF-8 前缀回退成 ANSI 解码。
+                var maxTrim = Math.Min(3, data.Length);
+                for (var trim = 1; trim <= maxTrim; trim++)
+                {
+                    var cut = data.Length - trim;
+                    if (!IsIncompleteUtf8Tail(data, cut))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        return strictUtf8.GetString(data, 0, cut);
+                    }
+                    catch (DecoderFallbackException)
+                    {
+                        // 前缀本身不是有效 UTF-8，继续尝试并最终回退 ANSI。
+                    }
+                }
+
+                return Encoding.Default.GetString(data);
+            }
+        }
+
+        private static bool IsIncompleteUtf8Tail(byte[] data, int index)
+        {
+            var remaining = data.Length - index;
+            if (remaining <= 0 || remaining > 3)
+            {
+                return false;
+            }
+
+            var lead = data[index];
+            int expected;
+            if (lead >= 0xF0 && lead <= 0xF4)
+            {
+                expected = 4;
+            }
+            else if (lead >= 0xE0 && lead <= 0xEF)
+            {
+                expected = 3;
+            }
+            else if (lead >= 0xC2 && lead <= 0xDF)
+            {
+                expected = 2;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (remaining >= expected)
+            {
+                return false;
+            }
+
+            for (var i = index + 1; i < data.Length; i++)
+            {
+                if ((data[i] & 0xC0) != 0x80)
+                {
+                    return false;
+                }
+            }
 
             return true;
+        }
+
+        public static IntPtr CreateKillOnCloseJob()
+        {
+            var job = CreateJobObjectW(IntPtr.Zero, null);
+            if (job == IntPtr.Zero)
+            {
+                return IntPtr.Zero;
+            }
+
+            var info = new JobObjectExtendedLimitInformation();
+            info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+            if (!SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformationClass,
+                    ref info,
+                    (uint)Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation))))
+            {
+                CloseHandle(job);
+                return IntPtr.Zero;
+            }
+
+            return job;
+        }
+
+        public static bool AssignProcessToKillJob(IntPtr job, IntPtr process)
+        {
+            return job != IntPtr.Zero
+                   && process != IntPtr.Zero
+                   && AssignProcessToJobObject(job, process);
+        }
+
+        public static void TerminateKillJob(IntPtr job)
+        {
+            if (job != IntPtr.Zero)
+            {
+                TerminateJobObject(job, 1);
+            }
+        }
+
+        public static void CloseKillJob(IntPtr job)
+        {
+            if (job != IntPtr.Zero)
+            {
+                CloseHandle(job);
+            }
+        }
+
+        /// <summary>
+        /// 在后台守候作业直到其中所有进程退出后关闭句柄。句柄由本方法接管。
+        /// 代理退出时操作系统关闭全部句柄，未退出的子进程树会被一并结束。
+        /// </summary>
+        public static void MonitorKillJob(IntPtr job)
+        {
+            if (job == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var thread = new Thread(delegate()
+            {
+                try
+                {
+                    var info = new JobObjectBasicAccountingInformation();
+                    var size = (uint)Marshal.SizeOf(typeof(JobObjectBasicAccountingInformation));
+                    while (true)
+                    {
+                        uint returned;
+                        if (!QueryInformationJobObject(
+                                job,
+                                JobObjectBasicAccountingInformationClass,
+                                out info,
+                                size,
+                                out returned))
+                        {
+                            break;
+                        }
+
+                        if (info.ActiveProcesses == 0)
+                        {
+                            break;
+                        }
+
+                        Thread.Sleep(250);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    CloseHandle(job);
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        public static Dictionary<string, object> LaunchWithTokenCapture(
+            string target,
+            string arguments,
+            string workingDirectory,
+            IntPtr token,
+            IDictionary<string, string> environmentOverrides,
+            int waitSeconds,
+            out int processId,
+            out string error)
+        {
+            processId = 0;
+            error = null;
+            bool environmentCustom;
+            IntPtr environment = CreateEnvironmentForToken(
+                token,
+                environmentOverrides,
+                out environmentCustom);
+            var environmentCreated = environment != IntPtr.Zero;
+            IntPtr outRead = IntPtr.Zero, outWrite = IntPtr.Zero;
+            IntPtr errRead = IntPtr.Zero, errWrite = IntPtr.Zero;
+            IntPtr stdinNul = IntPtr.Zero;
+            IntPtr job = IntPtr.Zero;
+            var jobAssigned = false;
+            var security = new SecurityAttributes
+            {
+                Length = Marshal.SizeOf(typeof(SecurityAttributes)),
+                InheritHandle = true
+            };
+            ProcessInformation process = new ProcessInformation();
+            var launched = false;
+            try
+            {
+                if (!CreatePipe(out outRead, out outWrite, ref security, 0)
+                    || !CreatePipe(out errRead, out errWrite, ref security, 0))
+                {
+                    error = "创建输出管道失败（Win32 " + Marshal.GetLastWin32Error() + "）。";
+                    return null;
+                }
+
+                SetHandleInformation(outRead, HandleFlagInherit, 0);
+                SetHandleInformation(errRead, HandleFlagInherit, 0);
+                stdinNul = CreateFileW(
+                    "NUL",
+                    0x80000000,
+                    0x00000001 | 0x00000002,
+                    ref security,
+                    3,
+                    0,
+                    IntPtr.Zero);
+                if (stdinNul == new IntPtr(-1) || stdinNul == IntPtr.Zero)
+                {
+                    error = "打开标准输入占位句柄失败（Win32 " + Marshal.GetLastWin32Error() + "）。";
+                    return null;
+                }
+
+                var commandLine = new StringBuilder();
+                commandLine.Append('"');
+                commandLine.Append(target);
+                commandLine.Append('"');
+                if (!String.IsNullOrEmpty(arguments))
+                {
+                    commandLine.Append(' ');
+                    commandLine.Append(arguments);
+                }
+
+                var startup = new StartupInfo
+                {
+                    cb = Marshal.SizeOf(typeof(StartupInfo)),
+                    lpDesktop = "winsta0\\default",
+                    dwFlags = (int)StartfUseStdHandles,
+                    hStdInput = stdinNul,
+                    hStdOutput = outWrite,
+                    hStdError = errWrite
+                };
+                TryEnablePrivilege("SeAssignPrimaryTokenPrivilege");
+                TryEnablePrivilege("SeIncreaseQuotaPrivilege");
+                // 先挂起创建，放进 Job 后再恢复，避免启动瞬间派生的子进程
+                // 逃出作业。作业失败不影响启动本身，只是失去孤儿兜底。
+                job = CreateKillOnCloseJob();
+                var createFlags = CreateUnicodeEnvironment;
+                if (job != IntPtr.Zero)
+                {
+                    createFlags |= CreateSuspended;
+                }
+
+                if (!CreateProcessAsUserW(
+                        token,
+                        null,
+                        commandLine,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        true,
+                        createFlags,
+                        environmentCreated ? environment : IntPtr.Zero,
+                        String.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
+                        ref startup,
+                        out process))
+                {
+                    var code = Marshal.GetLastWin32Error();
+                    if (job != IntPtr.Zero)
+                    {
+                        CloseHandle(job);
+                        job = IntPtr.Zero;
+                    }
+
+                    error = "捕获输出启动失败（Win32 " + code + "）："
+                            + new Win32Exception(code).Message;
+                    return null;
+                }
+
+                launched = true;
+                processId = process.dwProcessId;
+                if (job != IntPtr.Zero)
+                {
+                    jobAssigned = AssignProcessToKillJob(job, process.hProcess);
+                    if (jobAssigned)
+                    {
+                        // 句柄所有权转交给守候线程；代理退出时作业关闭，
+                        // 其中尚未退出的命令/子进程会被结束。
+                        MonitorKillJob(job);
+                        job = IntPtr.Zero;
+                    }
+                    else
+                    {
+                        CloseHandle(job);
+                        job = IntPtr.Zero;
+                    }
+
+                    if (ResumeThread(process.hThread) == 0xFFFFFFFF)
+                    {
+                        var resumeError = Marshal.GetLastWin32Error();
+                        // 进程以 CREATE_SUSPENDED 创建；即使 Job 分配失败，
+                        // 也必须终止它，避免留下永久挂起的孤儿进程。
+                        TerminateProcess(process.hProcess, 1);
+                        error = "恢复捕获进程失败（Win32 " + resumeError + "）。";
+                        return null;
+                    }
+                }
+
+                CloseHandle(outWrite);
+                outWrite = IntPtr.Zero;
+                CloseHandle(errWrite);
+                errWrite = IntPtr.Zero;
+                CloseHandle(stdinNul);
+                stdinNul = IntPtr.Zero;
+
+                var stdoutCapture = new CapturedStream();
+                var stderrCapture = new CapturedStream();
+                var stdoutStream = new FileStream(
+                    new SafeFileHandle(outRead, ownsHandle: true),
+                    FileAccess.Read);
+                outRead = IntPtr.Zero;
+                var stderrStream = new FileStream(
+                    new SafeFileHandle(errRead, ownsHandle: true),
+                    FileAccess.Read);
+                errRead = IntPtr.Zero;
+                var stdoutThread = new Thread(delegate() { stdoutCapture.ReadAll(stdoutStream); });
+                stdoutThread.IsBackground = true;
+                stdoutThread.Start();
+                var stderrThread = new Thread(delegate() { stderrCapture.ReadAll(stderrStream); });
+                stderrThread.IsBackground = true;
+                stderrThread.Start();
+
+                var waitResult = WaitForSingleObject(process.hProcess, (uint)(waitSeconds * 1000));
+                var exited = waitResult == WaitObject0;
+                var timedOut = waitResult == WaitTimeout;
+                uint exitCode = 0;
+                if (exited)
+                {
+                    GetExitCodeProcess(process.hProcess, out exitCode);
+                    stdoutThread.Join(1000);
+                    stderrThread.Join(1000);
+                }
+
+                // 先读取完成标志再生成快照：若 Done=true，说明全部数据已写入，
+                // 快照不会漏掉最后一段；若 Done=false，则不会误报 streamsComplete=true。
+                var stdoutDone = stdoutCapture.Done;
+                var stderrDone = stderrCapture.Done;
+                bool stdoutTruncated;
+                bool stderrTruncated;
+                var stdoutText = stdoutCapture.Snapshot(out stdoutTruncated);
+                var stderrText = stderrCapture.Snapshot(out stderrTruncated);
+                var result = new Dictionary<string, object>
+                {
+                    { "started", true },
+                    { "processId", processId },
+                    { "target", target },
+                    { "elevated", false },
+                    { "requestedElevated", false },
+                    { "stdout", stdoutText },
+                    { "stderr", stderrText },
+                    { "outputTruncated", stdoutTruncated || stderrTruncated },
+                    { "streamsComplete", exited && stdoutDone && stderrDone },
+                    { "timedOut", timedOut },
+                    { "waitSeconds", waitSeconds },
+                    { "processTreeJob", jobAssigned }
+                };
+                if (exited)
+                {
+                    result["exitCode"] = unchecked((int)exitCode);
+                }
+                else
+                {
+                    result["exitCode"] = null;
+                }
+
+                return result;
+            }
+            finally
+            {
+                if (!launched && process.dwProcessId == 0 && error == null)
+                {
+                    error = "捕获输出启动失败。";
+                }
+
+                if (outRead != IntPtr.Zero) CloseHandle(outRead);
+                if (outWrite != IntPtr.Zero) CloseHandle(outWrite);
+                if (errRead != IntPtr.Zero) CloseHandle(errRead);
+                if (errWrite != IntPtr.Zero) CloseHandle(errWrite);
+                if (stdinNul != IntPtr.Zero) CloseHandle(stdinNul);
+                if (job != IntPtr.Zero) CloseHandle(job);
+                if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
+                if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
+                FreeEnvironment(environment, environmentCustom);
+            }
         }
 
         public static bool TryKillWithToken(

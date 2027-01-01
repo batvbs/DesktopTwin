@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Automation;
 
@@ -60,18 +61,152 @@ namespace DesktopTwinSessionAgent
             var root = ResolveWindow(args);
             var maxDepth = GetInt(args, "maxDepth", 1, 12, DefaultMaxDepth);
             var maxNodes = GetInt(args, "maxNodes", 1, 2000, DefaultMaxNodes);
+            var includeDocumentText = GetBool(args, "includeDocumentText", false);
+            var documentTextMaxLength = GetInt(
+                args,
+                "documentTextMaxLength",
+                1,
+                100000,
+                4096);
 
             var nodes = new List<object>();
             var truncated = false;
             var visits = 0;
             VisitTree(root, 0, maxDepth, maxNodes, nodes, ref visits, ref truncated);
 
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 { "nodes", nodes },
                 { "count", nodes.Count },
                 { "truncated", truncated }
             };
+            if (includeDocumentText)
+            {
+                string documentText;
+                bool documentTruncated;
+                if (ReadDocumentText(root, documentTextMaxLength, out documentText, out documentTruncated))
+                {
+                    result["documentText"] = documentText;
+                    result["documentTextTruncated"] = documentTruncated;
+                }
+            }
+
+            return result;
+        }
+
+        private static bool ReadDocumentText(
+            AutomationElement root,
+            int maxLength,
+            out string text,
+            out bool truncated)
+        {
+            text = string.Empty;
+            truncated = false;
+            // 优先正文 TextPattern；找不到正文时再用 ValuePattern 回退，
+            // 避免工具栏输入框的 ValuePattern 抢先成为 documentText。
+            if (TryReadDocumentTextPass(root, maxLength, true, out text, out truncated))
+            {
+                return true;
+            }
+
+            if (TryReadDocumentTextPass(root, maxLength, false, out text, out truncated))
+            {
+                return true;
+            }
+
+            text = string.Empty;
+            truncated = false;
+            return false;
+        }
+
+        private static bool TryReadDocumentTextPass(
+            AutomationElement root,
+            int maxLength,
+            bool textPattern,
+            out string text,
+            out bool truncated)
+        {
+            text = string.Empty;
+            truncated = false;
+            const int budget = 800;
+            var visited = 0;
+            var stack = new Stack<AutomationElement>();
+            stack.Push(root);
+            while (stack.Count > 0 && visited < budget)
+            {
+                var element = stack.Pop();
+                visited++;
+                if (element == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (!element.Current.IsPassword)
+                    {
+                        if (textPattern)
+                        {
+                            TextPattern pattern;
+                            if (TryGetPattern(element, TextPattern.Pattern, out pattern))
+                            {
+                                var value = pattern.DocumentRange.GetText(maxLength + 1) ?? string.Empty;
+                                truncated = value.Length > maxLength;
+                                text = truncated ? value.Substring(0, maxLength) : value;
+                                return true;
+                            }
+                        }
+                        else
+                        {
+                            ValuePattern pattern;
+                            if (TryGetPattern(element, ValuePattern.Pattern, out pattern))
+                            {
+                                var value = pattern.Current.Value ?? string.Empty;
+                                truncated = value.Length > maxLength;
+                                text = truncated ? value.Substring(0, maxLength) : value;
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    // 单个提供程序读取失败时继续检查后续节点。
+                }
+
+                try
+                {
+                    var remaining = budget - visited;
+                    if (remaining <= 0)
+                    {
+                        break;
+                    }
+
+                    var children = new List<AutomationElement>();
+                    var child = TreeWalker.RawViewWalker.GetFirstChild(element);
+                    while (child != null && children.Count < remaining)
+                    {
+                        children.Add(child);
+                        if (children.Count >= remaining)
+                        {
+                            break;
+                        }
+
+                        child = TreeWalker.RawViewWalker.GetNextSibling(child);
+                    }
+
+                    for (var index = children.Count - 1; index >= 0; index--)
+                    {
+                        stack.Push(children[index]);
+                    }
+                }
+                catch (Exception)
+                {
+                    // 无法枚举子节点时继续处理栈中剩余元素。
+                }
+            }
+
+            return false;
         }
 
         private static void VisitTree(
@@ -170,24 +305,89 @@ namespace DesktopTwinSessionAgent
             }
 
             described["windowId"] = GetTopLevelWindowHandle(focused);
+            var isPassword = false;
             try
             {
-                ValuePattern valuePattern;
-                if (TryGetPattern(focused, ValuePattern.Pattern, out valuePattern))
-                {
-                    described["value"] = valuePattern.Current.Value;
-                }
+                isPassword = focused.Current.IsPassword;
             }
             catch (Exception)
             {
-                // 部分提供程序声明了 ValuePattern 但读取值会抛异常。
+            }
+
+            if (!isPassword)
+            {
+                try
+                {
+                    ValuePattern valuePattern;
+                    if (TryGetPattern(focused, ValuePattern.Pattern, out valuePattern))
+                    {
+                        described["value"] = valuePattern.Current.Value;
+                        // 只有 ValuePattern 能直接给出真实只读状态；无法确认时
+                        // 不返回 editable，由宿主拒绝 editable 断言。
+                        described["editable"] = !valuePattern.Current.IsReadOnly;
+                    }
+                }
+                catch (Exception)
+                {
+                    // 部分提供程序声明了 ValuePattern 但读取值会抛异常。
+                }
             }
 
             return new Dictionary<string, object>
             {
                 { "found", true },
-                { "element", described }
+                { "element", described },
+                { "selectedText", TryReadSelectedText(focused, 512, isPassword) }
             };
+        }
+
+        private static string TryReadSelectedText(
+            AutomationElement element,
+            int maxLength,
+            bool isPassword)
+        {
+            if (isPassword || maxLength <= 0)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                TextPattern textPattern;
+                if (!TryGetPattern(element, TextPattern.Pattern, out textPattern))
+                {
+                    return string.Empty;
+                }
+
+                var ranges = textPattern.GetSelection();
+                if (ranges == null || ranges.Length == 0)
+                {
+                    return string.Empty;
+                }
+
+                var builder = new StringBuilder();
+                foreach (var range in ranges)
+                {
+                    if (builder.Length >= maxLength)
+                    {
+                        break;
+                    }
+
+                    var part = range.GetText(maxLength - builder.Length + 1) ?? string.Empty;
+                    builder.Append(part);
+                }
+
+                if (builder.Length > maxLength)
+                {
+                    builder.Length = maxLength;
+                }
+
+                return builder.ToString();
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
         }
 
         private static bool BackgroundTextWouldBeDropped(IntPtr hwnd)
@@ -273,10 +473,66 @@ namespace DesktopTwinSessionAgent
                 }
             }
 
+            // 可选的服务端值过滤：供元素等待等内部调用使用，遍历时直接跳过
+            // 值不匹配的候选，避免只检查前 maxResults 个结构匹配。
+            var valueContains = GetString(args, "valueContains", false);
+            var valueEquals = GetString(args, "valueEquals", false);
+            var valueMaxLength = 200000;
+            if (valueEquals != null)
+            {
+                valueMaxLength = Math.Min(1000000, Math.Max(200000, valueEquals.Length + 1));
+            }
+
+            Dictionary<string, object> ancestorArgs = null;
+            if (args.ContainsKey("ancestor") && args["ancestor"] != null)
+            {
+                ancestorArgs = args["ancestor"] as Dictionary<string, object>;
+                if (ancestorArgs == null)
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "ancestor 必须是包含查找条件的对象。");
+                }
+            }
+
+            var ancestorName = ancestorArgs == null ? null : GetString(ancestorArgs, "name", false);
+            var ancestorAutomationId = ancestorArgs == null
+                ? null
+                : GetString(ancestorArgs, "automationId", false);
+            var ancestorClassName = ancestorArgs == null
+                ? null
+                : GetString(ancestorArgs, "className", false);
+            ControlType ancestorControlType = null;
+            var ancestorControlTypeName = ancestorArgs == null
+                ? null
+                : GetString(ancestorArgs, "controlType", false);
+            if (ancestorControlTypeName != null)
+            {
+                ancestorControlType = ResolveControlType(ancestorControlTypeName);
+                if (ancestorControlType == null)
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "未知的 ancestor.controlType：" + ancestorControlTypeName);
+                }
+            }
+
+            if (ancestorArgs != null
+                && ancestorName == null
+                && ancestorAutomationId == null
+                && ancestorClassName == null
+                && ancestorControlType == null)
+            {
+                throw new AgentOperationException(
+                    "invalid_arguments",
+                    "ancestor 至少需要一个查找条件：name、automationId、className 或 controlType。");
+            }
+
             if (name == null
                 && automationId == null
                 && className == null
-                && controlType == null)
+                && controlType == null
+                && ancestorArgs == null)
             {
                 throw new AgentOperationException(
                     "invalid_arguments",
@@ -290,6 +546,10 @@ namespace DesktopTwinSessionAgent
             {
                 maxResults = Math.Min(100, index + 1);
             }
+
+            var outputLimit = maxResults;
+            // 多探测一个匹配用于判断截断后是否仍存在歧义。
+            var searchLimit = Math.Min(100, outputLimit + 1);
 
             // 不用 FindAll：它会先物化全部后代再按 maxResults 截断，
             // 大文档上会长时间占住唯一的控制线程。这里做有界深度优先遍历，
@@ -307,7 +567,14 @@ namespace DesktopTwinSessionAgent
                 child = null;
             }
 
-            while (child != null && results.Count < maxResults)
+            var ancestorMatchedAtRoot = ancestorArgs == null
+                || Matches(
+                    window,
+                    ancestorName,
+                    ancestorAutomationId,
+                    ancestorClassName,
+                    ancestorControlType);
+            while (child != null && results.Count < searchLimit)
             {
                 FindMatches(
                     child,
@@ -315,12 +582,21 @@ namespace DesktopTwinSessionAgent
                     automationId,
                     className,
                     controlType,
-                    maxResults,
+                    ancestorArgs != null,
+                    ancestorName,
+                    ancestorAutomationId,
+                    ancestorClassName,
+                    ancestorControlType,
+                    ancestorMatchedAtRoot,
+                    valueContains,
+                    valueEquals,
+                    valueMaxLength,
+                    searchLimit,
                     results,
                     0,
                     ref visits,
                     ref truncated);
-                if (results.Count >= maxResults)
+                if (results.Count >= searchLimit)
                 {
                     truncated = true;
                     break;
@@ -340,6 +616,13 @@ namespace DesktopTwinSessionAgent
                 {
                     break;
                 }
+            }
+
+            var hasMoreMatches = results.Count > outputLimit;
+            if (hasMoreMatches)
+            {
+                results.RemoveRange(outputLimit, results.Count - outputLimit);
+                truncated = true;
             }
 
             if (hasIndex)
@@ -364,7 +647,9 @@ namespace DesktopTwinSessionAgent
             {
                 { "elements", results },
                 { "count", results.Count },
-                { "truncated", truncated }
+                { "truncated", truncated },
+                { "candidateCount", hasMoreMatches ? searchLimit : results.Count },
+                { "ambiguous", results.Count > 1 || hasMoreMatches }
             };
             if (hasIndex)
             {
@@ -421,6 +706,15 @@ namespace DesktopTwinSessionAgent
             string automationId,
             string className,
             ControlType controlType,
+            bool hasAncestor,
+            string ancestorName,
+            string ancestorAutomationId,
+            string ancestorClassName,
+            ControlType ancestorControlType,
+            bool insideAncestor,
+            string valueContains,
+            string valueEquals,
+            int valueMaxLength,
             int maxResults,
             List<object> results,
             int depth,
@@ -434,7 +728,9 @@ namespace DesktopTwinSessionAgent
             }
 
             visits++;
-            if (Matches(element, name, automationId, className, controlType))
+            if (insideAncestor
+                && Matches(element, name, automationId, className, controlType)
+                && MatchesElementValue(element, valueContains, valueEquals, valueMaxLength))
             {
                 var described = Describe(element, 0, includePatterns: false);
                 if (described != null)
@@ -467,6 +763,15 @@ namespace DesktopTwinSessionAgent
                 return;
             }
 
+            var childInsideAncestor = insideAncestor
+                || (hasAncestor
+                    && Matches(
+                        element,
+                        ancestorName,
+                        ancestorAutomationId,
+                        ancestorClassName,
+                        ancestorControlType));
+
             AutomationElement child;
             try
             {
@@ -491,6 +796,15 @@ namespace DesktopTwinSessionAgent
                     automationId,
                     className,
                     controlType,
+                    hasAncestor,
+                    ancestorName,
+                    ancestorAutomationId,
+                    ancestorClassName,
+                    ancestorControlType,
+                    childInsideAncestor,
+                    valueContains,
+                    valueEquals,
+                    valueMaxLength,
                     maxResults,
                     results,
                     depth + 1,
@@ -510,6 +824,58 @@ namespace DesktopTwinSessionAgent
                 {
                     return;
                 }
+            }
+        }
+
+        private static bool MatchesElementValue(
+            AutomationElement element,
+            string valueContains,
+            string valueEquals,
+            int maxLength)
+        {
+            if (valueContains == null && valueEquals == null)
+            {
+                return true;
+            }
+
+            try
+            {
+                string text;
+                TextPattern textPattern;
+                if (TryGetPattern(element, TextPattern.Pattern, out textPattern))
+                {
+                    text = textPattern.DocumentRange.GetText(maxLength) ?? String.Empty;
+                }
+                else
+                {
+                    ValuePattern valuePattern;
+                    if (TryGetPattern(element, ValuePattern.Pattern, out valuePattern))
+                    {
+                        text = Truncate(valuePattern.Current.Value, maxLength) ?? String.Empty;
+                    }
+                    else
+                    {
+                        text = Truncate(element.Current.Name, maxLength) ?? String.Empty;
+                    }
+                }
+
+                if (valueEquals != null
+                    && !String.Equals(text, valueEquals, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (valueContains != null
+                    && text.IndexOf(valueContains, StringComparison.Ordinal) < 0)
+                {
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 
@@ -812,6 +1178,7 @@ namespace DesktopTwinSessionAgent
                 var state = new Dictionary<string, object>
                 {
                     { "elementId", GetCachedId(element) },
+                    { "windowId", GetTopLevelWindowHandle(element) },
                     { "name", information.Name ?? String.Empty },
                     { "automationId", information.AutomationId ?? String.Empty },
                     { "className", information.ClassName ?? String.Empty },

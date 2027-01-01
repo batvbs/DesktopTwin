@@ -56,6 +56,8 @@ internal sealed partial class McpProtocolHandler
     private sealed class ActRecordingContext
     {
         public Dictionary<int, JsonObject> InlineElements { get; } = new();
+
+        public bool SuppressRecording { get; set; }
     }
 
     private async Task<JsonObject> CompleteToolAsync(
@@ -65,7 +67,10 @@ internal sealed partial class McpProtocolHandler
         CancellationToken cancellationToken,
         ActRecordingContext? actRecording = null)
     {
-        if (!_replaying && arguments is not null && !IsToolError(response))
+        if (!_replaying
+            && actRecording?.SuppressRecording != true
+            && arguments is not null
+            && !IsToolError(response))
         {
             await RecordToolCallIfActiveAsync(
                     toolName,
@@ -319,7 +324,7 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
         }
 
-        var procedure = _procedureStore.LoadOrThrow(name);
+        var procedure = _procedureStore.LoadOrThrow(name!);
         if (JsonSerializer.SerializeToNode(procedure, ProcedureJson) is not JsonObject json)
         {
             return Result(id, ToolError("procedure_invalid", "流程无法序列化。"));
@@ -375,7 +380,8 @@ internal sealed partial class McpProtocolHandler
     private async Task<JsonObject> ProcedureRunAsync(
         JsonNode? id,
         JsonObject arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActionOperationProgress? progress = null)
     {
         var name = ReadString(arguments["name"]);
         if (string.IsNullOrWhiteSpace(name))
@@ -383,7 +389,7 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
         }
 
-        var procedure = _procedureStore.LoadOrThrow(name);
+        var procedure = _procedureStore.LoadOrThrow(name!);
         if (procedure.Version != 1)
         {
             return Result(id, ToolError(
@@ -425,6 +431,10 @@ internal sealed partial class McpProtocolHandler
         foreach (var step in procedure.Steps)
         {
             SubstitutePlaceholders(step.Arguments, parameters, missing);
+            if (step.After is not null)
+            {
+                SubstitutePlaceholders(step.After, parameters, missing);
+            }
         }
 
         if (missing.Count > 0)
@@ -435,13 +445,319 @@ internal sealed partial class McpProtocolHandler
         }
 
         var started = Stopwatch.StartNew();
-        var stepResults = new JsonArray();
+        var stepResults = progress?.Steps ?? new JsonArray();
         _replaying = true;
         try
         {
-            for (var index = 0; index < procedure.Steps.Count; index++)
+            var index = 0;
+            while (index < procedure.Steps.Count)
             {
                 var step = procedure.Steps[index];
+                if (progress is not null)
+                {
+                    progress.CurrentIndex = index;
+                    progress.CurrentType = step.Type;
+                    progress.CurrentAction = null;
+                    progress.CurrentDispatch = "unknown";
+                }
+
+                if (string.Equals(step.Type, "act", StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(step.Group))
+                {
+                    var groupEnd = index;
+                    while (groupEnd + 1 < procedure.Steps.Count
+                           && string.Equals(
+                               procedure.Steps[groupEnd + 1].Type,
+                               "act",
+                               StringComparison.Ordinal)
+                           && string.Equals(
+                               procedure.Steps[groupEnd + 1].Group,
+                               step.Group,
+                               StringComparison.Ordinal))
+                    {
+                        groupEnd++;
+                    }
+
+                    if (dryRun)
+                    {
+                        for (var groupIndex = index; groupIndex <= groupEnd; groupIndex++)
+                        {
+                            var dryResolution = await ResolveActProcedureStepAsync(
+                                    procedure.Steps[groupIndex],
+                                    dryRun: true,
+                                    cancellationToken)
+                                .ConfigureAwait(false);
+                            if (dryResolution.Error is not null)
+                            {
+                                stepResults.Add(new JsonObject
+                                {
+                                    ["index"] = groupIndex,
+                                    ["type"] = "act",
+                                    ["ok"] = false,
+                                    ["error"] = dryResolution.Error
+                                });
+                                return ProcedureRunFailure(
+                                    id,
+                                    procedure.Name,
+                                    stepResults,
+                                    groupIndex,
+                                    "procedure_resolve_failed",
+                                    dryResolution.Error,
+                                    started.ElapsedMilliseconds,
+                                    index);
+                            }
+
+                            var dryEntry = new JsonObject
+                            {
+                                ["index"] = groupIndex,
+                                ["type"] = "act",
+                                ["ok"] = true
+                            };
+                            if (!string.IsNullOrWhiteSpace(dryResolution.Description))
+                            {
+                                dryEntry["resolved"] = dryResolution.Description;
+                            }
+
+                            if (dryResolution.Deferred)
+                            {
+                                dryEntry["deferred"] = true;
+                            }
+
+                            stepResults.Add(dryEntry);
+                        }
+
+                        index = groupEnd + 1;
+                        continue;
+                    }
+
+                    var groupSteps = new List<JsonObject>();
+                    long? groupWindowId = null;
+                    for (var groupIndex = index; groupIndex <= groupEnd; groupIndex++)
+                    {
+                        if (progress is not null)
+                        {
+                            progress.CurrentIndex = groupIndex;
+                            progress.CurrentAction =
+                                ReadString(procedure.Steps[groupIndex].Arguments["action"]);
+                        }
+
+                        var actResolution = await ResolveActProcedureStepAsync(
+                                procedure.Steps[groupIndex],
+                                dryRun: false,
+                                cancellationToken,
+                                preferInlineElement: true)
+                            .ConfigureAwait(false);
+                        if (actResolution.Error is not null)
+                        {
+                            stepResults.Add(new JsonObject
+                            {
+                                ["index"] = groupIndex,
+                                ["type"] = "act",
+                                ["ok"] = false,
+                                ["error"] = actResolution.Error
+                            });
+                            return ProcedureRunFailure(
+                                id,
+                                procedure.Name,
+                                stepResults,
+                                groupIndex,
+                                "procedure_resolve_failed",
+                                actResolution.Error,
+                                started.ElapsedMilliseconds,
+                                index);
+                        }
+
+                        if (actResolution.ActStep is null)
+                        {
+                            return ProcedureRunFailure(
+                                id,
+                                procedure.Name,
+                                stepResults,
+                                groupIndex,
+                                "procedure_step_invalid",
+                                "act 步骤缺少动作参数。",
+                                started.ElapsedMilliseconds,
+                                index);
+                        }
+
+                        groupSteps.Add(actResolution.ActStep);
+                        groupWindowId ??= actResolution.WindowId;
+                    }
+
+                    var groupArguments = new JsonObject
+                    {
+                        ["steps"] = new JsonArray(groupSteps
+                            .Select(item => (JsonNode?)item.DeepClone())
+                            .ToArray()),
+                        // stopOnUnverified 必须在组内逐步生效，不能等整组返回后再判断。
+                        ["verify"] = stopOnUnverified ? "strict" : "auto",
+                        ["ensureVisible"] = ensureVisible
+                    };
+                    if (groupWindowId is { } resolvedGroupWindow)
+                    {
+                        groupArguments["windowId"] = resolvedGroupWindow;
+                    }
+
+                    var groupAfter = procedure.Steps[groupEnd].After;
+                    if (groupAfter is not null)
+                    {
+                        groupArguments["after"] = groupAfter.DeepClone();
+                    }
+
+                    var groupEntry = new JsonObject
+                    {
+                        ["index"] = index,
+                        ["type"] = "act",
+                        ["ok"] = true
+                    };
+                    if (groupEnd > index)
+                    {
+                        groupEntry["stepCount"] = groupEnd - index + 1;
+                    }
+
+                    var groupProgress = progress is not null ? new ActionOperationProgress() : null;
+                    JsonObject groupEnvelope;
+                    try
+                    {
+                        groupEnvelope = await InvokeToolAsync(
+                                null,
+                                new JsonObject
+                                {
+                                    ["name"] = "desktop_act",
+                                    ["arguments"] = groupArguments
+                                },
+                                cancellationToken,
+                                groupProgress)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (progress is not null && groupProgress is not null)
+                        {
+                            // 把组内已完成步骤和当前步骤进度映射回流程索引。
+                            foreach (var node in groupProgress.BuildCancelledSteps())
+                            {
+                                if (node is not JsonObject innerEntry)
+                                {
+                                    continue;
+                                }
+
+                                innerEntry["index"] =
+                                    index + (int)(ReadInteger(innerEntry["index"]) ?? 0);
+                                progress.Steps.Add(innerEntry);
+                            }
+
+                            progress.CurrentIndex =
+                                index + (groupProgress.CurrentIndex ?? 0);
+                            progress.CurrentAction = groupProgress.CurrentAction;
+                            progress.CurrentDispatch = groupProgress.CurrentDispatch;
+                        }
+
+                        throw;
+                    }
+
+                    var groupPayload = TryReadToolPayload(groupEnvelope);
+                    var groupRpcError = ReadRpcError(groupEnvelope);
+                    var groupIsError = IsToolError(groupEnvelope) || groupRpcError is not null;
+                    groupEntry["ok"] = !groupIsError;
+                    if (groupPayload is not null)
+                    {
+                        groupEntry["result"] = groupPayload.DeepClone();
+                    }
+
+                    var groupEffect = GetProcedureEffect(groupPayload);
+                    if (groupEffect is not null)
+                    {
+                        groupEntry["effect"] = groupEffect;
+                    }
+
+                    stepResults.Add(groupEntry);
+                    if (groupIsError)
+                    {
+                        var mapped = MapProcedureActFailure(groupPayload, index, groupEnd);
+                        var innerCode = ReadNullableString(groupPayload?["errorCode"]);
+                        if (stopOnUnverified
+                            && innerCode is "step_unverifiable" or "step_suspected_noop")
+                        {
+                            var strictSuspected = string.Equals(
+                                innerCode,
+                                "step_suspected_noop",
+                                StringComparison.Ordinal);
+                            return ProcedureRunFailure(
+                                id,
+                                procedure.Name,
+                                stepResults,
+                                mapped.FailedIndex,
+                                strictSuspected
+                                    ? "procedure_step_suspected_noop"
+                                    : "procedure_step_unverifiable",
+                                strictSuspected
+                                    ? "步骤已发送，但目标状态没有变化。"
+                                    : "步骤未能验证为生效。",
+                                started.ElapsedMilliseconds,
+                                mapped.NotSentFromStep);
+                        }
+
+                        return ProcedureRunFailure(
+                            id,
+                            procedure.Name,
+                            stepResults,
+                            mapped.FailedIndex,
+                            "procedure_step_failed",
+                            ReadProcedureError(groupPayload) ?? groupRpcError ?? "步骤执行失败。",
+                            started.ElapsedMilliseconds,
+                            mapped.NotSentFromStep);
+                    }
+
+                    if (stopOnUnverified && groupPayload?["steps"] is JsonArray innerStepResults)
+                    {
+                        foreach (var innerNode in innerStepResults)
+                        {
+                            if (innerNode is not JsonObject innerStep)
+                            {
+                                continue;
+                            }
+
+                            var innerEffect = ReadString(innerStep["effect"]);
+                            if (innerEffect is not ("unverifiable" or "suspected_noop"))
+                            {
+                                continue;
+                            }
+
+                            var innerIndex = (int)(ReadInteger(innerStep["index"]) ?? 0);
+                            var procedureIndex = Math.Min(groupEnd, index + innerIndex);
+                            var innerSuspected = string.Equals(
+                                innerEffect,
+                                "suspected_noop",
+                                StringComparison.Ordinal);
+                            return ProcedureRunFailure(
+                                id,
+                                procedure.Name,
+                                stepResults,
+                                procedureIndex,
+                                innerSuspected
+                                    ? "procedure_step_suspected_noop"
+                                    : "procedure_step_unverifiable",
+                                innerSuspected
+                                    ? "步骤已发送，但目标状态没有变化。"
+                                    : "步骤未能验证为生效。",
+                                started.ElapsedMilliseconds,
+                                Math.Min(procedure.Steps.Count, procedureIndex + 1));
+                        }
+                    }
+
+                    index = groupEnd + 1;
+                    if (index < procedure.Steps.Count)
+                    {
+                        await Task.Delay(
+                                Math.Max(20, (int)(150 / speed)),
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
                 var resolution = await ResolveProcedureStepAsync(
                         step,
                         ensureVisible,
@@ -464,7 +780,8 @@ internal sealed partial class McpProtocolHandler
                         index,
                         "procedure_resolve_failed",
                         resolution.Error,
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        index);
                 }
 
                 var stepEntry = new JsonObject
@@ -486,6 +803,7 @@ internal sealed partial class McpProtocolHandler
                     }
 
                     stepResults.Add(stepEntry);
+                    index++;
                     continue;
                 }
 
@@ -506,7 +824,8 @@ internal sealed partial class McpProtocolHandler
                         index,
                         "procedure_step_invalid",
                         $"不支持的步骤类型：{step.Type}",
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        index);
                 }
 
                 var toolArguments = resolution.Arguments ?? new JsonObject();
@@ -537,14 +856,16 @@ internal sealed partial class McpProtocolHandler
                 stepResults.Add(stepEntry);
                 if (isError)
                 {
+                    var mapped = MapProcedureActFailure(payload, index, index);
                     return ProcedureRunFailure(
                         id,
                         procedure.Name,
                         stepResults,
-                        index,
+                        mapped.FailedIndex,
                         "procedure_step_failed",
                         ReadProcedureError(payload) ?? rpcError ?? "步骤执行失败。",
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        mapped.NotSentFromStep);
                 }
 
                 if (stopOnUnverified
@@ -558,10 +879,12 @@ internal sealed partial class McpProtocolHandler
                         index,
                         suspected ? "procedure_step_suspected_noop" : "procedure_step_unverifiable",
                         suspected ? "步骤已发送，但目标状态没有变化。" : "步骤未能验证为生效。",
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        index + 1);
                 }
 
-                if (index + 1 < procedure.Steps.Count)
+                index++;
+                if (index < procedure.Steps.Count)
                 {
                     await Task.Delay(
                             Math.Max(20, (int)(150 / speed)),
@@ -585,6 +908,70 @@ internal sealed partial class McpProtocolHandler
         }));
     }
 
+    private static (int FailedIndex, int NotSentFromStep) MapProcedureActFailure(
+        JsonObject? payload,
+        int startIndex,
+        int endIndex)
+    {
+        var failedStepNode = payload?["failedStep"];
+        if (failedStepNode is not null)
+        {
+            if (ReadInteger(failedStepNode) is { } innerFailed)
+            {
+                var clamped = Math.Max(0, Math.Min((int)innerFailed, endIndex - startIndex));
+                var failedProcedureIndex = startIndex + clamped;
+                var failedStepSent = true;
+                if (payload?["steps"] is JsonArray innerSteps)
+                {
+                    var entry = innerSteps
+                        .OfType<JsonObject>()
+                        .FirstOrDefault(item => ReadInteger(item["index"]) == innerFailed);
+                    if (entry is null)
+                    {
+                        // 失败步骤尚未写入 stepResults：动作在校验/等待/断言阶段就失败，未派发。
+                        failedStepSent = false;
+                    }
+                    else
+                    {
+                        var dispatch = ReadNullableString(entry["dispatch"]);
+                        failedStepSent = dispatch is "sent" or "unknown";
+                    }
+                }
+                else
+                {
+                    var topDispatch = ReadNullableString(payload?["dispatch"]);
+                    failedStepSent = topDispatch is "sent" or "unknown";
+                }
+
+                return (
+                    failedProcedureIndex,
+                    failedStepSent ? failedProcedureIndex + 1 : failedProcedureIndex);
+            }
+
+            // focus 等非数字 failedStep：未确认已发送时保守地从当前步骤重试。
+            var focusDispatch = ReadNullableString(payload?["dispatch"]);
+            return focusDispatch is "sent" or "unknown"
+                ? (startIndex, startIndex + 1)
+                : (startIndex, startIndex);
+        }
+
+        // 没有 failedStep：只有明确是 after 检查失败或已有步骤发送时才推断整组已发送；
+        // 工具级拒绝（例如 paused、invalid_arguments）没有任何动作派发，不能跳过整组。
+        if (payload?["after"] is not null)
+        {
+            return (endIndex, endIndex + 1);
+        }
+
+        if (payload?["steps"] is JsonArray existingSteps
+            && existingSteps.OfType<JsonObject>().Any(
+                item => ReadNullableString(item["dispatch"]) is "sent" or "unknown"))
+        {
+            return (endIndex, endIndex + 1);
+        }
+
+        return (startIndex, startIndex);
+    }
+
     private static JsonObject ProcedureRunFailure(
         JsonNode? id,
         string name,
@@ -592,7 +979,8 @@ internal sealed partial class McpProtocolHandler
         int failedStep,
         string code,
         string message,
-        long elapsedMs)
+        long elapsedMs,
+        int notSentFromStep)
     {
         return Result(id, BuildCompositeResult(
             new JsonObject
@@ -600,6 +988,8 @@ internal sealed partial class McpProtocolHandler
                 ["name"] = name,
                 ["ok"] = false,
                 ["failedStep"] = failedStep,
+                ["haltedAtStep"] = failedStep,
+                ["notSentFromStep"] = notSentFromStep,
                 ["errorCode"] = code,
                 ["steps"] = steps,
                 ["elapsedMs"] = elapsedMs
@@ -687,12 +1077,230 @@ internal sealed partial class McpProtocolHandler
         public bool Deferred { get; init; }
     }
 
+    private sealed class ProcedureActStepResolution
+    {
+        public JsonObject? ActStep { get; init; }
+
+        public long? WindowId { get; init; }
+
+        public string? Description { get; init; }
+
+        public string? Error { get; init; }
+
+        public bool Deferred { get; init; }
+    }
+
+    private async Task<ProcedureActStepResolution> ResolveActProcedureStepAsync(
+        McpProcedureStep step,
+        bool dryRun,
+        CancellationToken cancellationToken,
+        bool preferInlineElement = false)
+    {
+        long? windowId = null;
+        int? windowProcessId = null;
+        if (step.Window is not null)
+        {
+            var window = await ResolveWindowAnchorInfoAsync(step.Window, cancellationToken)
+                .ConfigureAwait(false);
+            if (window.Id is null)
+            {
+                if (dryRun)
+                {
+                    return new ProcedureActStepResolution
+                    {
+                        Deferred = true,
+                        Description = "窗口尚不存在，将在前面的 launch 步骤后解析。"
+                    };
+                }
+
+                return new ProcedureActStepResolution { Error = window.Error };
+            }
+
+            windowId = window.Id;
+            windowProcessId = window.ProcessId;
+        }
+
+        long? elementId = null;
+        if (step.Element is not null && !preferInlineElement)
+        {
+            if (windowId is null)
+            {
+                if (dryRun)
+                {
+                    return new ProcedureActStepResolution
+                    {
+                        Deferred = true,
+                        Description = "元素所属窗口尚不存在，将在 launch 后解析。"
+                    };
+                }
+
+                return new ProcedureActStepResolution
+                {
+                    Error = "元素锚点缺少窗口锚点，无法重新定位。"
+                };
+            }
+
+            var element = await ResolveElementAnchorAsync(
+                    step.Element,
+                    windowId.Value,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (element.Id is null)
+            {
+                return new ProcedureActStepResolution { Error = element.Error };
+            }
+
+            elementId = element.Id;
+        }
+
+        var actStep = (JsonObject)step.Arguments.DeepClone();
+        if (elementId is { } resolvedElement)
+        {
+            actStep["elementId"] = resolvedElement;
+        }
+
+        if (preferInlineElement && step.Element is { } inlineElement)
+        {
+            // 同一次 desktop_act 回放时，元素由动作在运行时解析：后续控件可能
+            // 需要由组内前面的动作创建，不能在发送前一次性预解析。
+            actStep.Remove("elementId");
+            if (!string.IsNullOrWhiteSpace(inlineElement.AutomationId))
+            {
+                actStep["automationId"] = inlineElement.AutomationId;
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlineElement.Name))
+            {
+                actStep["name"] = inlineElement.Name;
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlineElement.ClassName))
+            {
+                actStep["className"] = inlineElement.ClassName;
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlineElement.ControlType))
+            {
+                actStep["controlType"] = inlineElement.ControlType;
+            }
+        }
+
+        if (string.Equals(
+                ReadString(actStep["action"]),
+                "focus",
+                StringComparison.OrdinalIgnoreCase)
+            && windowId is { } focusWindow)
+        {
+            actStep["windowId"] = focusWindow;
+        }
+
+        if (step.ExpectReceiverWindow is not null)
+        {
+            var receiver = await ResolveWindowAnchorInfoAsync(
+                    step.ExpectReceiverWindow,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (receiver.Id is null)
+            {
+                if (dryRun)
+                {
+                    return new ProcedureActStepResolution
+                    {
+                        Deferred = true,
+                        Description = "expect.receiver 窗口尚未出现，将在前面的步骤后解析。"
+                    };
+                }
+
+                return new ProcedureActStepResolution
+                {
+                    Error = "expect.receiver 窗口无法重新定位：" + receiver.Error
+                };
+            }
+
+            if (actStep["expect"] is JsonObject expect
+                && expect["receiver"] is JsonObject receiverExpect)
+            {
+                receiverExpect["windowId"] = receiver.Id.Value;
+                if (step.ExpectReceiverBindProcessId
+                    && receiver.ProcessId is { } receiverProcessId)
+                {
+                    receiverExpect["processId"] = receiverProcessId;
+                }
+            }
+        }
+
+        if (step.ExpectReceiverBindProcessId
+            && windowProcessId is { } targetProcessId
+            && actStep["expect"] is JsonObject targetExpect
+            && targetExpect["receiver"] is JsonObject targetReceiver
+            && string.Equals(
+                ReadString(targetReceiver["windowId"]),
+                "target",
+                StringComparison.OrdinalIgnoreCase)
+            && targetReceiver["processId"] is null)
+        {
+            targetReceiver["processId"] = targetProcessId;
+        }
+
+        return new ProcedureActStepResolution
+        {
+            ActStep = actStep,
+            WindowId = windowId,
+            Description = DescribeResolution(windowId, elementId)
+        };
+    }
+
     private async Task<ProcedureResolution> ResolveProcedureStepAsync(
         McpProcedureStep step,
         bool ensureVisible,
         bool dryRun,
         CancellationToken cancellationToken)
     {
+        if (string.Equals(step.Type, "act", StringComparison.Ordinal)
+            && string.IsNullOrWhiteSpace(step.Group))
+        {
+            var actResolution = await ResolveActProcedureStepAsync(
+                    step,
+                    dryRun,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (actResolution.Error is not null)
+            {
+                return new ProcedureResolution { Error = actResolution.Error };
+            }
+
+            if (actResolution.Deferred)
+            {
+                return new ProcedureResolution
+                {
+                    Deferred = true,
+                    Description = actResolution.Description
+                };
+            }
+
+            var actArguments = new JsonObject
+            {
+                ["steps"] = new JsonArray { actResolution.ActStep!.DeepClone() },
+                ["verify"] = "auto",
+                ["ensureVisible"] = ensureVisible
+            };
+            if (actResolution.WindowId is { } resolvedWindow)
+            {
+                actArguments["windowId"] = resolvedWindow;
+            }
+
+            if (step.After is not null)
+            {
+                actArguments["after"] = step.After.DeepClone();
+            }
+
+            return new ProcedureResolution
+            {
+                Arguments = actArguments,
+                Description = actResolution.Description
+            };
+        }
+
         long? windowId = null;
         if (step.Window is not null)
         {
@@ -799,6 +1407,11 @@ internal sealed partial class McpProtocolHandler
                     actArguments["windowId"] = resolvedWindow;
                 }
 
+                if (step.After is not null)
+                {
+                    actArguments["after"] = step.After.DeepClone();
+                }
+
                 return new ProcedureResolution
                 {
                     Arguments = actArguments,
@@ -832,10 +1445,19 @@ internal sealed partial class McpProtocolHandler
         McpWindowAnchor anchor,
         CancellationToken cancellationToken)
     {
+        var info = await ResolveWindowAnchorInfoAsync(anchor, cancellationToken)
+            .ConfigureAwait(false);
+        return (info.Id, info.Error);
+    }
+
+    private async Task<(long? Id, int? ProcessId, string? Error)> ResolveWindowAnchorInfoAsync(
+        McpWindowAnchor anchor,
+        CancellationToken cancellationToken)
+    {
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
-            return (null, "agent_unavailable: 分身控制通道尚未启动。");
+            return (null, null, "agent_unavailable: 分身控制通道尚未启动。");
         }
 
         var result = await ExecuteAgentAsync(
@@ -846,7 +1468,7 @@ internal sealed partial class McpProtocolHandler
             .ConfigureAwait(false);
         if (!result.Ok)
         {
-            return (null, DescribeAgentError("desktop_window_list", result));
+            return (null, null, DescribeAgentError("desktop_window_list", result));
         }
 
         var root = JsonNode.Parse(result.Result.GetRawText());
@@ -855,7 +1477,7 @@ internal sealed partial class McpProtocolHandler
             : root as JsonArray;
         if (windows is null)
         {
-            return (null, "窗口列表格式无效。");
+            return (null, null, "窗口列表格式无效。");
         }
 
         var matches = new List<JsonObject>();
@@ -880,7 +1502,7 @@ internal sealed partial class McpProtocolHandler
 
         if (matches.Count == 0)
         {
-            return (null,
+            return (null, null,
                 $"找不到匹配窗口（className={anchor.ClassName}, title={anchor.Title}）。");
         }
 
@@ -897,25 +1519,26 @@ internal sealed partial class McpProtocolHandler
             }
             else if (titleMatches.Count > 1)
             {
-                return (null, $"窗口锚点匹配到 {titleMatches.Count} 个窗口，拒绝猜测。");
+                return (null, null, $"窗口锚点匹配到 {titleMatches.Count} 个窗口，拒绝猜测。");
             }
             else
             {
                 // 已记录标题但没有命中时不能退回“唯一的同类窗口”：同一应用的
                 // 另一份文档也可能类名相同、标题不同，继续执行会把输入发给错误目标。
-                return (null, $"窗口锚点标题未匹配（title={anchor.Title}），拒绝猜测。");
+                return (null, null, $"窗口锚点标题未匹配（title={anchor.Title}），拒绝猜测。");
             }
         }
 
         if (matches.Count > 1)
         {
-            return (null, $"窗口锚点匹配到 {matches.Count} 个窗口，拒绝猜测。");
+            return (null, null, $"窗口锚点匹配到 {matches.Count} 个窗口，拒绝猜测。");
         }
 
         var windowId = ReadInteger(matches[0]["windowId"]);
+        var processId = ReadInteger(matches[0]["processId"]);
         return windowId is > 0
-            ? (windowId, null)
-            : (null, "匹配窗口缺少 windowId。");
+            ? (windowId, processId is > 0 ? (int)processId.Value : (int?)null, null)
+            : (null, null, "匹配窗口缺少 windowId。");
     }
 
     private async Task<(long? Id, string? Error)> ResolveElementAnchorAsync(
@@ -1137,6 +1760,7 @@ internal sealed partial class McpProtocolHandler
             return steps;
         }
 
+        var group = Guid.NewGuid().ToString("N");
         long? windowId = ReadInteger(arguments["windowId"]);
         McpWindowAnchor? windowAnchor = null;
         if (windowId is > 0)
@@ -1174,7 +1798,8 @@ internal sealed partial class McpProtocolHandler
             var step = new McpProcedureStep
             {
                 Type = "act",
-                Window = windowAnchor
+                Window = windowAnchor,
+                Group = group
             };
             var copied = new JsonObject
             {
@@ -1265,6 +1890,8 @@ internal sealed partial class McpProtocolHandler
                 case "invoke":
                     CopyIfPresent(actStep, copied, "action");
                     break;
+                case "toggle":
+                    break;
                 case "set_value":
                     var valueText = ReadNullableString(actStep["text"]) ?? string.Empty;
                     copied["text"] = RedactText(valueText, procedure.Options, elementAnchor);
@@ -1282,7 +1909,15 @@ internal sealed partial class McpProtocolHandler
                     CopyIfPresent(actStep, copied, "ensureVisible");
                     break;
                 case "wait":
-                    CopyIfPresent(actStep, copied, "milliseconds");
+                    foreach (var key in new[]
+                             {
+                                 "milliseconds", "window", "element", "timeoutMs",
+                                 "intervalMs", "handoff"
+                             })
+                    {
+                        CopyIfPresent(actStep, copied, key);
+                    }
+
                     break;
                 default:
                     procedure.Warnings.Add($"不支持的录制动作：{action}，已跳过。");
@@ -1294,9 +1929,57 @@ internal sealed partial class McpProtocolHandler
                                     ?? ReadString(arguments["delivery"])
                                     ?? "foreground";
             copied["delivery"] = effectiveDelivery;
+            if (actStep["expect"] is JsonObject expectObject)
+            {
+                var copiedExpect = (JsonObject)expectObject.DeepClone();
+                if (copiedExpect["receiver"] is JsonObject receiver)
+                {
+                    var hasProcessId = ReadInteger(receiver["processId"]) is > 0;
+                    var receiverWindowId = ReadInteger(receiver["windowId"]);
+                    if (receiverWindowId is > 0
+                        && windowId is > 0
+                        && receiverWindowId.Value == windowId.Value)
+                    {
+                        // 相对当前动作目标窗口：回放时即使窗口句柄变化，
+                        // 仍绑定到解析出的目标窗口（含模态交接后的目标）。
+                        receiver["windowId"] = "target";
+                        if (hasProcessId)
+                        {
+                            receiver.Remove("processId");
+                            step.ExpectReceiverBindProcessId = true;
+                        }
+                    }
+                    else if (receiverWindowId is > 0)
+                    {
+                        var receiverAnchor = await TryGetWindowAnchorAsync(
+                                receiverWindowId.Value,
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                        if (receiverAnchor is not null)
+                        {
+                            step.ExpectReceiverWindow = receiverAnchor;
+                            receiver.Remove("windowId");
+                            if (hasProcessId)
+                            {
+                                receiver.Remove("processId");
+                                step.ExpectReceiverBindProcessId = true;
+                            }
+                        }
+                    }
+
+                    copiedExpect["receiver"] = receiver;
+                }
+
+                copied["expect"] = copiedExpect;
+            }
 
             step.Arguments = copied;
             steps.Add(step);
+        }
+
+        if (arguments["after"] is JsonObject after && steps.Count > 0)
+        {
+            steps[steps.Count - 1].After = (JsonObject)after.DeepClone();
         }
 
         return steps;
