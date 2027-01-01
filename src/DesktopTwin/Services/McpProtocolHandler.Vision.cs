@@ -22,7 +22,9 @@ internal sealed partial class McpProtocolHandler
         {
             var bytes = Convert.FromBase64String(data);
             using var stream = new MemoryStream(bytes);
-            bitmap = new Bitmap(stream);
+            using var decoded = new Bitmap(stream);
+            // Bitmap(Stream) 依赖输入流生命周期；复制为独立位图再释放流。
+            bitmap = new Bitmap(decoded);
             return true;
         }
         catch (Exception)
@@ -86,7 +88,7 @@ internal sealed partial class McpProtocolHandler
             using var font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel);
             using var boxPen = new Pen(Color.FromArgb(255, 230, 57, 70), Math.Max(1f, fontSize / 9f));
             using var labelBrush = new SolidBrush(Color.FromArgb(230, 230, 57, 70));
-            using var textBrush = Brushes.White;
+            using var textBrush = new SolidBrush(Color.White);
             var label = 0;
             foreach (var node in nodes)
             {

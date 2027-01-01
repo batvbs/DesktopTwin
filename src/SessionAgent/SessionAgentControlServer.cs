@@ -68,6 +68,7 @@ namespace DesktopTwinSessionAgent
         private int _ordinaryHandlers;
         private int _cancelConnectionHandlers;
         private long _inputTaskStartedTicks;
+        private int _leaseReaperPending;
         private volatile bool _listenerReady;
         private readonly string _cancelPipeName;
         private Thread _thread;
@@ -1219,6 +1220,14 @@ namespace DesktopTwinSessionAgent
                 }
                 finally
                 {
+                    if (String.Equals(
+                            item.Operation,
+                            "desktop_release_expired_inputs",
+                            StringComparison.Ordinal))
+                    {
+                        Interlocked.Exchange(ref _leaseReaperPending, 0);
+                    }
+
                     item.Done.Set();
                 }
             }
@@ -1236,6 +1245,11 @@ namespace DesktopTwinSessionAgent
                         continue;
                     }
 
+                    if (Interlocked.CompareExchange(ref _leaseReaperPending, 1, 0) != 0)
+                    {
+                        continue;
+                    }
+
                     var item = new InputWorkItem
                     {
                         Operation = "desktop_release_expired_inputs",
@@ -1246,10 +1260,12 @@ namespace DesktopTwinSessionAgent
                     if (!_inputQueue.TryAdd(item))
                     {
                         // 输入队列满时交给下一轮重试；不会阻塞控制通道。
+                        Interlocked.Exchange(ref _leaseReaperPending, 0);
                     }
                 }
                 catch
                 {
+                    Interlocked.Exchange(ref _leaseReaperPending, 0);
                     // 收割线程不应因暂时错误退出。
                 }
             }
@@ -1576,19 +1592,12 @@ namespace DesktopTwinSessionAgent
             var targets = new List<HeldInputLease>();
             lock (HeldInputSync)
             {
-                var remove = new List<string>();
                 foreach (var pair in HeldInputs)
                 {
                     if (!expiredOnly || pair.Value.ExpiresAtUtcTicks <= now)
                     {
                         targets.Add(pair.Value);
-                        remove.Add(pair.Key);
                     }
-                }
-
-                for (var i = 0; i < remove.Count; i++)
-                {
-                    HeldInputs.Remove(remove[i]);
                 }
             }
 
@@ -1606,6 +1615,13 @@ namespace DesktopTwinSessionAgent
                     {
                         SendMouse(lease.MouseUp);
                         releasedButtons.Add(lease.Label);
+                    }
+
+                    // 只有释放事件真正发送成功后才删除租约；失败时保留，
+                    // 供下一次自动回收或 release_inputs 重试。
+                    lock (HeldInputSync)
+                    {
+                        HeldInputs.Remove(lease.Id);
                     }
                 }
                 catch (Exception exception)
@@ -3778,7 +3794,7 @@ namespace DesktopTwinSessionAgent
                     throw new AgentOperationException(
                         "application_conflict",
                         "检测到同一程序已在运行：" + String.Join("、", conflicts.ToArray())
-                        + "。可能被单实例机制合并窗口；可传 allowExistingInstance=true 仍启动，或使用独立 profileName。");
+                        + "。可能被单实例机制合并窗口；请先关闭现有实例，或在接受实例合并风险后显式传 allowExistingInstance=true。");
                 }
             }
             catch (AgentOperationException)

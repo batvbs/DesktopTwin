@@ -51,6 +51,22 @@ internal sealed class McpProcedureStep
     /// 录制 desktop_act 时的顶层 after 检查；回放 act 步骤时作为 after 传入。
     /// </summary>
     public JsonObject? After { get; set; }
+
+    /// <summary>
+    /// 同一次 desktop_act 调用录制出的连续 act 步骤共享的分组 ID；
+    /// 回放时按原调用边界合并为一次 desktop_act，保留模态交接和 after 基线语义。
+    /// </summary>
+    public string? Group { get; set; }
+
+    /// <summary>
+    /// 录制 expect.receiver 时为接收窗口保存的锚点；回放时重新解析窗口。
+    /// </summary>
+    public McpWindowAnchor? ExpectReceiverWindow { get; set; }
+
+    /// <summary>
+    /// expect.receiver 记录了 processId 时，回放按重新解析的窗口进程绑定。
+    /// </summary>
+    public bool ExpectReceiverBindProcessId { get; set; }
 }
 
 internal sealed class McpWindowAnchor

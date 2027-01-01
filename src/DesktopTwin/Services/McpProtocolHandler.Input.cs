@@ -45,7 +45,7 @@ internal sealed partial class McpProtocolHandler
 
         public string? ControlType { get; init; }
 
-        public bool Editable { get; init; }
+        public bool? Editable { get; init; }
     }
 
     private sealed class ActFocusRead
@@ -102,19 +102,12 @@ internal sealed partial class McpProtocolHandler
         var controlType = element is null
             ? null
             : ReadNullableString(element["controlType"]);
-        var patterns = element?["patterns"] is JsonArray patternArray
-            ? patternArray
-                .Select(item => ReadNullableString(item))
-                .Where(item => !string.IsNullOrEmpty(item))
-                .Select(item => item!)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var editable = !string.IsNullOrEmpty(controlType)
-                       && (string.Equals(controlType, "Edit", StringComparison.OrdinalIgnoreCase)
-                           || string.Equals(controlType, "Document", StringComparison.OrdinalIgnoreCase)
-                           || string.Equals(controlType, "ComboBox", StringComparison.OrdinalIgnoreCase)
-                           || patterns.Contains("ValuePattern")
-                           || patterns.Contains("TextPattern"));
+        bool? editable = null;
+        if (element?["editable"] is JsonValue editableValue
+            && editableValue.TryGetValue<bool>(out var parsedEditable))
+        {
+            editable = parsedEditable;
+        }
 
         return new ActFocusRead
         {

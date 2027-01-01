@@ -794,6 +794,7 @@ namespace DesktopTwinSessionAgent
 
             public void ReadAll(Stream stream)
             {
+                var completed = false;
                 try
                 {
                     var chunk = new byte[8192];
@@ -802,6 +803,7 @@ namespace DesktopTwinSessionAgent
                         var read = stream.Read(chunk, 0, chunk.Length);
                         if (read <= 0)
                         {
+                            completed = true;
                             break;
                         }
 
@@ -825,12 +827,16 @@ namespace DesktopTwinSessionAgent
                 }
                 catch
                 {
-                    // 读取失败按流结束处理，由调用方标记 streamsComplete=false。
+                    // 读取异常不等同于正常 EOF；保留 Done=false，让调用方
+                    // 报告 streamsComplete=false，同时保留已捕获到的前缀。
                 }
                 finally
                 {
                     try { stream.Dispose(); } catch { }
-                    _done = true;
+                    if (completed)
+                    {
+                        _done = true;
+                    }
                 }
             }
 
@@ -871,15 +877,79 @@ namespace DesktopTwinSessionAgent
                 return Encoding.BigEndianUnicode.GetString(data, 2, data.Length - 2);
             }
 
+            var strictUtf8 = new UTF8Encoding(false, true);
             try
             {
-                var strictUtf8 = new UTF8Encoding(false, true);
                 return strictUtf8.GetString(data);
             }
             catch (DecoderFallbackException)
             {
+                // 截断边界可能切在多字节 UTF-8 字符中间；尝试只丢弃末尾最多
+                // 3 个不完整字符字节，不要把整段有效 UTF-8 前缀回退成 ANSI 解码。
+                var maxTrim = Math.Min(3, data.Length);
+                for (var trim = 1; trim <= maxTrim; trim++)
+                {
+                    var cut = data.Length - trim;
+                    if (!IsIncompleteUtf8Tail(data, cut))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        return strictUtf8.GetString(data, 0, cut);
+                    }
+                    catch (DecoderFallbackException)
+                    {
+                        // 前缀本身不是有效 UTF-8，继续尝试并最终回退 ANSI。
+                    }
+                }
+
                 return Encoding.Default.GetString(data);
             }
+        }
+
+        private static bool IsIncompleteUtf8Tail(byte[] data, int index)
+        {
+            var remaining = data.Length - index;
+            if (remaining <= 0 || remaining > 3)
+            {
+                return false;
+            }
+
+            var lead = data[index];
+            int expected;
+            if (lead >= 0xF0 && lead <= 0xF4)
+            {
+                expected = 4;
+            }
+            else if (lead >= 0xE0 && lead <= 0xEF)
+            {
+                expected = 3;
+            }
+            else if (lead >= 0xC2 && lead <= 0xDF)
+            {
+                expected = 2;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (remaining >= expected)
+            {
+                return false;
+            }
+
+            for (var i = index + 1; i < data.Length; i++)
+            {
+                if ((data[i] & 0xC0) != 0x80)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         public static IntPtr CreateKillOnCloseJob()

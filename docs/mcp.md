@@ -164,7 +164,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 步骤可带 `expect` 对象（字段仅允许以下三类）：
 
-- `expect.focused`：`automationId`、`name`、`nameContains`、`controlType`、`className`、`editable` 至少一项；动作发送前读取当前焦点元素并比较，不匹配返回 `focus_changed`，该步骤不发送输入；
+- `expect.focused`：`automationId`、`name`、`nameContains`、`controlType`、`className`、`editable` 至少一项；动作发送前读取当前焦点元素并比较，不匹配返回 `focus_changed`，该步骤不发送输入；`editable` 采用代理根据 `ValuePattern.IsReadOnly` 返回的实际可编辑状态，无法确认可编辑性时不会通过可写断言；
 - `expect.receiver`：`windowId`、`processId`、`titleContains`、`className` 至少一项；前台步骤比较当前前台窗口，后台步骤比较该步目标窗口（`windowId`/`targetWindowId`），不匹配返回 `focus_changed`；
 - `expect.toggleState`：`on`/`off`/`indeterminate`，仅用于 `invoke`/`toggle` 且有 `elementId` 的步骤。读取元素 `desktop_uia_state`：实际状态等于预期时继续执行；实际状态是预期的相反 `on`/`off` 时认为动作已完成，返回 `alreadySatisfied=true`、`dispatch="not_sent"`、`effect="confirmed"` 且不调用 UIA 动作；读不到 `toggleState` 或状态为 `indeterminate` 时返回 `expect_failed`。
 
@@ -277,11 +277,11 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_procedure_delete` | 删除流程及其 `.json.bak` 备份；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
 | `desktop_procedure_run` | 执行流程 | `name`；可选 `operationId`、`parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
 
-`desktop_procedure_run` 支持与 `desktop_act` 相同的 `operationId` 幂等回执；回放失败时同样返回 `haltedAtStep` 与 `notSentFromStep`（已发送后才判定失败的步骤从下一步开始未发送）。
+`desktop_procedure_run` 支持与 `desktop_act` 相同的 `operationId` 幂等回执；回放失败时同样返回 `haltedAtStep` 与 `notSentFromStep`（明确未发送的失败步骤保留当前流程步骤，已发送或无法确认是否派发时才从下一步开始未发送）。
 
 上一版备份：流程保存（`overwrite=true` 覆盖或录制保存覆盖）时，把当前可读取的上一版复制为同目录的 `<name>.json.bak`（即 `%AppData%\DesktopTwin\procedures\<name>.json.bak`），只保留最近一版；首次保存不生成备份，当前文件损坏时不会覆盖已有的 `.bak`。需要手动恢复时，关闭 MCP/停止录制后，把 `.json.bak` 复制覆盖回 `<name>.json` 即可。删除流程时会一并删除对应的 `.json.bak`。
 
-录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/toggle/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。act 步骤的 `expect` 断言会随步骤一起录制；顶层 `after` 挂在本次 `desktop_act` 的最后一个录制步骤上，回放时在对应步骤后传入；坐标动作在录制前已换算成分身屏幕坐标，回放不依赖原 `frameId`。
+录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/toggle/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。同一次 `desktop_act` 调用录制的多个步骤共享分组 ID，回放时按原调用边界合并为一次 `desktop_act`：组内模态窗口交接持续有效，顶层 `after.requireChange` 基线在组首采集、组尾检查。act 步骤的 `expect` 断言会随步骤一起录制；接收窗口断言若指向当前动作目标会记录为相对目标（`windowId:"target"`），否则保存窗口锚点并在回放时重新绑定窗口/进程，不依赖录制时的数字句柄。顶层 `after` 挂在本次 `desktop_act` 的最后一个录制步骤上，回放时在对应步骤后传入；坐标动作在录制前已换算成分身屏幕坐标，回放不依赖原 `frameId`。
 
 每个 act 步骤保存窗口锚点（标题/类名）和 UIA 元素锚点（automationId/name/className/controlType）；内联定位条件执行时解析出的元素也会保存为锚点，不保存临时 `elementId`。回放重新解析，找不到或不唯一时以 `procedure_resolve_failed` 停止。记录了标题但所有同类窗口标题都未匹配时也会失败，不会回退到唯一的同类窗口。
 
@@ -611,7 +611,7 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `after_failed` | 步骤已执行但 `after.window` 未在等待时间内满足；用 `desktop_window_list`/`desktop_observe` 检查窗口状态（`requireChange=true` 时旧窗口不算） |
 | `paused` | MCP 自动化已暂停；人工接管完成后调用 `desktop_automation_control(action="resume")`，只读工具和会话管理在暂停期间仍可用 |
 | `input_not_held` | 对没有按住租约的按键/鼠标按钮传了 `renew=true`；先 `action="down"` 创建租约再续期 |
-| `application_conflict` | 带 `profileName` 启动时检测到同一可执行文件已在运行；使用独立 profile 或显式 `allowExistingInstance=true` |
+| `application_conflict` | 带 `profileName` 启动时检测到同一可执行文件已在运行；关闭现有实例，或在接受实例合并风险后显式传 `allowExistingInstance=true` |
 | `batch_tool_not_allowed` | `desktop_batch` 不含该工具；终端/会话/浏览器/流程/控制类工具需单独调用 |
 | `operation_not_found` | `desktop_status`/`desktop_operation_cancel` 找不到对应 `operationId`，或回执已超过 10 分钟保留期 |
 | `procedure_exists` | 流程已存在；开始录制或保存前用 `overwrite=true` 显式允许覆盖，或换一个名称 |

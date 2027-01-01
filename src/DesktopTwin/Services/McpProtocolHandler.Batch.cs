@@ -115,10 +115,43 @@ internal sealed partial class McpProtocolHandler
                 }
             };
             JsonObject? nestedResponse;
+            var nestedRecording = new ActRecordingContext();
             try
             {
-                nestedResponse = await CallToolAsync(null, nestedRequest["params"]!.AsObject(), cancellationToken)
+                nestedResponse = await CallToolAsync(
+                        null,
+                        nestedRequest["params"]!.AsObject(),
+                        cancellationToken,
+                        nestedRecording)
                     .ConfigureAwait(false);
+                await CompleteToolAsync(
+                        tool!,
+                        toolArguments,
+                        nestedResponse,
+                        cancellationToken,
+                        nestedRecording)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // 仅嵌套动作自身被取消（例如带 operationId 的动作被其他请求取消）时，
+                // 记为失败步骤并保留已收集结果；外层取消才向上传播。
+                var cancelledEntry = new JsonObject
+                {
+                    ["step"] = index,
+                    ["tool"] = tool,
+                    ["ok"] = false,
+                    ["errorCode"] = "batch_step_cancelled",
+                    ["error"] = "批量步骤已取消。"
+                };
+                results.Add(cancelledEntry);
+                anyFailure = true;
+                if (stopOnError)
+                {
+                    break;
+                }
+
+                continue;
             }
             catch (OperationCanceledException)
             {
@@ -197,8 +230,13 @@ internal sealed partial class McpProtocolHandler
             if (nestedError)
             {
                 anyFailure = true;
-                entry["errorCode"] = payload["code"]?.DeepClone();
-                entry["error"] = payload["message"]?.DeepClone() ?? "批量步骤失败。";
+                entry["errorCode"] =
+                    payload["code"]?.DeepClone()
+                    ?? payload["errorCode"]?.DeepClone();
+                entry["error"] =
+                    payload["message"]?.DeepClone()
+                    ?? payload["error"]?.DeepClone()
+                    ?? "批量步骤失败。";
             }
 
             results.Add(entry);

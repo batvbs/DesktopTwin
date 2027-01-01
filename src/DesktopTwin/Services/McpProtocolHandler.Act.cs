@@ -18,7 +18,8 @@ internal sealed partial class McpProtocolHandler
         JsonNode? id,
         JsonObject arguments,
         CancellationToken cancellationToken,
-        ActRecordingContext? actRecording = null)
+        ActRecordingContext? actRecording = null,
+        ActionOperationProgress? progress = null)
     {
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
@@ -202,7 +203,7 @@ internal sealed partial class McpProtocolHandler
             afterBaseline = baseline.Baseline;
         }
 
-        var stepResults = new JsonArray();
+        var stepResults = progress?.Steps ?? new JsonArray();
         var handoffParents = new List<long>();
 
         var detectWindows = arguments["detectWindows"] is null
@@ -295,6 +296,13 @@ internal sealed partial class McpProtocolHandler
                 return Result(id, ToolError("invalid_arguments", $"第 {index} 个动作缺少 action。"));
             }
 
+            if (progress is not null)
+            {
+                progress.CurrentIndex = index;
+                progress.CurrentAction = action;
+                progress.CurrentDispatch = "unknown";
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
             if (IsPaused)
@@ -340,6 +348,11 @@ internal sealed partial class McpProtocolHandler
 
                 if (waitWindow is null && waitElement is null)
                 {
+                    if (progress is not null)
+                    {
+                        progress.CurrentDispatch = "not_sent";
+                    }
+
                     var milliseconds = (int)(ReadInteger(step["milliseconds"]) ?? 0);
                     if (milliseconds is < 0 or > 10000)
                     {
@@ -405,6 +418,11 @@ internal sealed partial class McpProtocolHandler
                         index,
                         "invalid_arguments",
                         $"第 {index} 个动作：{elementConditionError}"));
+                }
+
+                if (progress is not null)
+                {
+                    progress.CurrentDispatch = "not_sent";
                 }
 
                 var waitResult = await WaitForActConditionAsync(

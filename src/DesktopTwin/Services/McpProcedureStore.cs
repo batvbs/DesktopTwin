@@ -267,14 +267,17 @@ internal sealed class McpProcedureStore
         try
         {
             File.WriteAllText(temporary, json);
-            if (!overwrite && File.Exists(path))
+            try
+            {
+                // overwrite=false 时必须由原子移动本身阻止覆盖并发创建的同名文件。
+                File.Move(temporary, path, overwrite: overwrite);
+            }
+            catch (IOException) when (!overwrite && File.Exists(path))
             {
                 throw new McpProcedureException(
                     "procedure_exists",
                     $"流程已存在：{procedure.Name}。传 overwrite=true 覆盖。");
             }
-
-            File.Move(temporary, path, overwrite: true);
         }
         finally
         {

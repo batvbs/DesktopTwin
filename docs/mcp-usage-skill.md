@@ -33,7 +33,7 @@
 
 ## 进程与命令
 
-- 普通启动用 `desktop_process_launch`（`elevated=false`）：可传 `profileName` 隔离 `APPDATA/LOCALAPPDATA/TEMP`，`captureOutput=true` + `waitSeconds` 收集短命令输出；捕获路径返回 `processTreeJob` 表示已用 Job Object 兜底子进程树（代理退出时结束）。
+- 普通启动用 `desktop_process_launch`（`elevated=false`）：可传 `profileName` 隔离 `APPDATA/LOCALAPPDATA/TEMP`，`captureOutput=true` + `waitSeconds` 收集短命令输出；仅当返回结果中 `processTreeJob=true` 时，才表示该受限令牌捕获路径已用 Job Object 兜底子进程树（代理退出时结束），`false` 时没有该保障。
 - 提权工具（`elevated=true`）默认需要授权，且不支持 profile/capture 选项。
 - 不需要聚焦的窗口管理（最小化、最大化、不激活显示、置顶、移动缩放）用 `desktop_window_set`，不要用 `desktop_window_focus` 抢焦点。
 - 流程录制支持 act 的 `expect` 与顶层 `after`；覆盖保存会自动把上一版保留为同目录 `<name>.json.bak`（只保留最近一版），需要时手动把 `.bak` 复制覆盖回 `.json` 恢复。

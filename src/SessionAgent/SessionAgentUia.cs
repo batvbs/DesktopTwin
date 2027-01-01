@@ -275,6 +275,9 @@ namespace DesktopTwinSessionAgent
                     if (TryGetPattern(focused, ValuePattern.Pattern, out valuePattern))
                     {
                         described["value"] = valuePattern.Current.Value;
+                        // 只有 ValuePattern 能直接给出真实只读状态；无法确认时
+                        // 不返回 editable，由宿主拒绝 editable 断言。
+                        described["editable"] = !valuePattern.Current.IsReadOnly;
                     }
                 }
                 catch (Exception)

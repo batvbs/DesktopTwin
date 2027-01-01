@@ -1233,7 +1233,7 @@ internal sealed partial class McpProtocolHandler
                 "该输入当前没有按住租约；先发送 action=down 再续期。",
                 (JsonObject?)null),
             "application_conflict" => (
-                "使用独立 profileName 隔离，或显式传入 allowExistingInstance=true。",
+                "关闭同路径的现有实例，或在接受实例合并风险后显式传入 allowExistingInstance=true。",
                 (JsonObject?)null),
             "batch_tool_not_allowed" => (
                 "desktop_batch 只允许白名单中的读/输入工具；该工具请单独调用。",

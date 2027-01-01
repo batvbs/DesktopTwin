@@ -19,6 +19,50 @@ internal sealed partial class McpProtocolHandler
     private readonly Dictionary<string, ActionOperationReceipt> _actionOperations =
         new(StringComparer.Ordinal);
 
+    private sealed class ActionOperationProgress
+    {
+        public JsonArray Steps { get; } = new();
+
+        public int? CurrentIndex { get; set; }
+
+        public string? CurrentAction { get; set; }
+
+        public string? CurrentType { get; set; }
+
+        public string CurrentDispatch { get; set; } = "unknown";
+
+        public JsonArray BuildCancelledSteps()
+        {
+            var clone = (JsonArray)Steps.DeepClone();
+            if (CurrentIndex is { } currentIndex
+                && !clone.OfType<JsonObject>()
+                    .Any(step => ReadInteger(step["index"]) == currentIndex))
+            {
+                var entry = new JsonObject
+                {
+                    ["index"] = currentIndex,
+                    ["ok"] = false,
+                    ["effect"] = "cancelled",
+                    ["dispatch"] = CurrentDispatch,
+                    ["error"] = "操作已取消。"
+                };
+                if (CurrentAction is not null)
+                {
+                    entry["action"] = CurrentAction;
+                }
+
+                if (CurrentType is not null)
+                {
+                    entry["type"] = CurrentType;
+                }
+
+                clone.Add(entry);
+            }
+
+            return clone;
+        }
+    }
+
     private sealed class ActionOperationReceipt
     {
         public string Id { get; init; } = string.Empty;
@@ -87,12 +131,19 @@ internal sealed partial class McpProtocolHandler
 
         if (!owner)
         {
+            if (actRecording is not null)
+            {
+                // 缓存/在途重放不是一次新的执行，不应再次写入流程录制。
+                actRecording.SuppressRecording = true;
+            }
+
             var shared = await receipt.Completion.Task
                 .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
             return Result(id?.DeepClone(), (JsonObject)shared.DeepClone());
         }
 
+        var progress = new ActionOperationProgress();
         try
         {
             using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
@@ -100,8 +151,10 @@ internal sealed partial class McpProtocolHandler
                 receipt.Cancellation.Token);
             var operationToken = linkedCancellation.Token;
             var response = toolName == "desktop_act"
-                ? await ActAsync(id, arguments, operationToken, actRecording).ConfigureAwait(false)
-                : await ProcedureRunAsync(id, arguments, operationToken).ConfigureAwait(false);
+                ? await ActAsync(id, arguments, operationToken, actRecording, progress)
+                    .ConfigureAwait(false)
+                : await ProcedureRunAsync(id, arguments, operationToken, progress)
+                    .ConfigureAwait(false);
             var resultObject = response["result"] as JsonObject;
             if (resultObject is null)
             {
@@ -125,15 +178,58 @@ internal sealed partial class McpProtocolHandler
         catch (OperationCanceledException)
         {
             // 保持取消语义：调用方连接断开/取消时仍向上传递取消，
-            // 但回执记录为 cancelled，重复 operationId 能查到中止事实。
+            // 但回执记录为 cancelled，并保留已完成步骤与当前步骤的
+            // 保守派发状态（unknown），供状态查询判断能否安全重试。
+            var cancelledSteps = progress.BuildCancelledSteps();
+            var details = new JsonObject
+            {
+                ["operationId"] = operationId,
+                ["state"] = "cancelled",
+                ["steps"] = cancelledSteps
+            };
+            if (toolName == "desktop_act")
+            {
+                details["dispatch"] = ComputeActDispatch(cancelledSteps);
+            }
+            else
+            {
+                var anyActivity = false;
+                foreach (var node in cancelledSteps)
+                {
+                    if (node is not JsonObject step)
+                    {
+                        continue;
+                    }
+
+                    var direct = ReadString(step["dispatch"]);
+                    if (direct is "sent" or "unknown")
+                    {
+                        anyActivity = true;
+                    }
+
+                    if (step["result"] is JsonObject stepResult
+                        && ReadString(stepResult["dispatch"]) is "sent" or "unknown")
+                    {
+                        anyActivity = true;
+                    }
+                }
+
+                details["dispatch"] = anyActivity ? "unknown" : "not_sent";
+            }
+
+            if (progress.CurrentIndex is { } currentIndex)
+            {
+                details["haltedAtStep"] = currentIndex;
+                details["failedStep"] = currentIndex;
+                details["notSentFromStep"] = progress.CurrentDispatch == "not_sent"
+                    ? currentIndex
+                    : currentIndex + 1;
+            }
+
             var cancelled = BuildToolErrorResult(
                 "cancelled",
                 "操作已取消；已完成或已发送的步骤请以回执为准。",
-                new JsonObject
-                {
-                    ["operationId"] = operationId,
-                    ["state"] = "cancelled"
-                });
+                details);
             CompleteActionReceipt(receipt, cancelled, "cancelled");
             throw;
         }

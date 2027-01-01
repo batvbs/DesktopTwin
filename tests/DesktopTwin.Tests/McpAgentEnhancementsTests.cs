@@ -243,6 +243,15 @@ public sealed class McpAgentEnhancementsTests
         Assert.Equal(2, images.Length);
         Assert.Equal(png, images[0]!["data"]!.GetValue<string>());
         Assert.NotEqual(png, images[1]!["data"]!.GetValue<string>());
+
+        // 第二次标注不能受已释放静态画刷影响。
+        var second = await CallToolAsync(handler, "desktop_observe", new JsonObject
+        {
+            ["includeWindows"] = false,
+            ["annotate"] = true
+        });
+        Assert.False(IsError(second), second.ToJsonString());
+        Assert.Single(Payload(second)["annotatedImage"]!["labels"]!.AsArray());
     }
 
     [Fact]
@@ -922,6 +931,11 @@ public sealed class McpAgentEnhancementsTests
         var payload = Payload(cancel);
         Assert.True(payload["cancelRequested"]!.GetValue<bool>());
         Assert.Equal("cancelled", payload["state"]!.GetValue<string>());
+        var cancelledResult = payload["result"]!.AsObject();
+        var cancelledStep = Assert.Single(cancelledResult["steps"]!.AsArray());
+        Assert.Equal("unknown", cancelledStep!["dispatch"]!.GetValue<string>());
+        Assert.Equal(0, cancelledResult["haltedAtStep"]!.GetValue<int>());
+        Assert.Equal("unknown", cancelledResult["dispatch"]!.GetValue<string>());
         Assert.True(await owner);
 
         var status = await CallToolAsync(handler, "desktop_status", new JsonObject
@@ -1251,10 +1265,11 @@ public sealed class McpAgentEnhancementsTests
 
             var procedure = store.LoadOrThrow("demo");
             var step = Assert.Single(procedure.Steps);
+            Assert.NotNull(step.Group);
             Assert.NotNull(step.Arguments["expect"]);
             Assert.Equal(
-                10,
-                step.Arguments["expect"]!["receiver"]!["windowId"]!.GetValue<int>());
+                "target",
+                step.Arguments["expect"]!["receiver"]!["windowId"]!.GetValue<string>());
             Assert.NotNull(step.After);
             Assert.Equal(
                 "Notepad",
@@ -1363,6 +1378,469 @@ public sealed class McpAgentEnhancementsTests
         });
         Assert.False(IsError(batched), batched.ToJsonString());
         Assert.True(Payload(batched)["steps"]![0]!["ok"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void process_launch截止时间覆盖captureOutput等待()
+    {
+        using var plain = JsonDocument.Parse("""{"target":"a.exe"}""");
+        Assert.Equal(
+            20000,
+            SessionAgentControlClient.DeadlineMillisecondsFor(
+                "desktop_process_launch",
+                plain.RootElement));
+
+        using var capture = JsonDocument.Parse("""{"captureOutput":true,"waitSeconds":30}""");
+        Assert.Equal(
+            50000,
+            SessionAgentControlClient.DeadlineMillisecondsFor(
+                "desktop_process_launch",
+                capture.RootElement));
+
+        using var max = JsonDocument.Parse("""{"captureOutput":true,"waitSeconds":45}""");
+        Assert.Equal(
+            65000,
+            SessionAgentControlClient.DeadlineMillisecondsFor(
+                "desktop_process_launch",
+                max.RootElement));
+
+        using var other = JsonDocument.Parse("{}");
+        Assert.Equal(
+            15000,
+            SessionAgentControlClient.DeadlineMillisecondsFor(
+                "desktop_uia_tree",
+                other.RootElement));
+    }
+
+    [Fact]
+    public async Task after_requireChange跳过排在前面的基线窗口()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.ResultQueues["desktop_window_list"] = new Queue<JsonElement>(new[]
+        {
+            WindowList(new { windowId = 100, title = "Window", className = "App", processId = 1 }),
+            JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new { windowId = 100, title = "Window", className = "App", processId = 1 },
+                    new { windowId = 200, title = "Window New", className = "App", processId = 1 }
+                },
+                count = 2
+            })
+        });
+
+        var response = await CallToolAsync(handler, "desktop_act", new JsonObject
+        {
+            ["focusFirst"] = false,
+            ["verify"] = "none",
+            ["evidence"] = "none",
+            ["after"] = new JsonObject
+            {
+                ["window"] = new JsonObject { ["titleContains"] = "Window" },
+                ["requireChange"] = true,
+                ["waitMs"] = 0,
+                ["intervalMs"] = 50
+            },
+            ["steps"] = new JsonArray
+            {
+                new JsonObject { ["action"] = "move", ["x"] = 1, ["y"] = 2 }
+            }
+        });
+
+        Assert.False(IsError(response), response.ToJsonString());
+        var after = Payload(response)["after"]!;
+        Assert.True(after["satisfied"]!.GetValue<bool>());
+        Assert.Equal(200, after["window"]!["windowId"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task procedure按原act分组回放并保留交接目标与after基线()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-group-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new TestBridge();
+            bridge.Results["desktop_get_focus_state"] = FocusState(100, "Edit1", "Edit");
+            var windowList = new JsonQueueBuilder();
+            windowList.Add(WindowList(new
+            {
+                windowId = 100,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            }));
+            windowList.Add(WindowList(new
+            {
+                windowId = 100,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            }));
+            windowList.Add(WindowList(new
+            {
+                windowId = 100,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            }));
+            windowList.Add(WindowList(new
+            {
+                windowId = 100,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            }));
+            windowList.Add(JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new { windowId = 100, title = "Untitled - Notepad", className = "Notepad", processId = 42 },
+                    new { windowId = 200, title = "Saved - Notepad", className = "Notepad", processId = 42 }
+                },
+                count = 2
+            }));
+            bridge.ResultQueues["desktop_window_list"] = windowList.Build();
+
+            var anchor = new McpWindowAnchor
+            {
+                Title = "Untitled - Notepad",
+                ClassName = "Notepad"
+            };
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "grouped",
+                Steps = new List<McpProcedureStep>
+                {
+                    new()
+                    {
+                        Type = "act",
+                        Group = "call-1",
+                        Window = anchor,
+                        Arguments = new JsonObject
+                        {
+                            ["action"] = "move",
+                            ["x"] = 1,
+                            ["y"] = 2
+                        }
+                    },
+                    new()
+                    {
+                        Type = "act",
+                        Group = "call-1",
+                        Window = anchor,
+                        Arguments = new JsonObject
+                        {
+                            ["action"] = "move",
+                            ["x"] = 3,
+                            ["y"] = 4,
+                            ["expect"] = new JsonObject
+                            {
+                                ["receiver"] = new JsonObject { ["windowId"] = "target" }
+                            }
+                        },
+                        After = new JsonObject
+                        {
+                            ["window"] = new JsonObject { ["titleContains"] = "Notepad" },
+                            ["requireChange"] = true,
+                            ["waitMs"] = 0,
+                            ["intervalMs"] = 50
+                        }
+                    }
+                }
+            });
+            var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
+
+            var response = await CallToolAsync(handler, "desktop_procedure_run", new JsonObject
+            {
+                ["name"] = "grouped",
+                ["stopOnUnverified"] = false
+            });
+
+            Assert.False(IsError(response), response.ToJsonString());
+            Assert.Equal(2, bridge.Operations.FindAll(item => item == "desktop_mouse_move").Count);
+            Assert.Single(bridge.Operations.FindAll(item => item == "desktop_window_focus"));
+            var steps = Payload(response)["steps"]!.AsArray();
+            var groupStep = Assert.Single(steps);
+            Assert.Equal(2, groupStep!["stepCount"]!.GetValue<int>());
+            var after = groupStep["result"]!["after"]!;
+            Assert.True(after["satisfied"]!.GetValue<bool>());
+            Assert.Equal(200, after["window"]!["windowId"]!.GetValue<int>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure回放将录制时目标窗口接受断言绑定到新窗口句柄()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-receiver-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new TestBridge();
+            bridge.Results["desktop_window_list"] = WindowList(new
+            {
+                windowId = 20,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            });
+            bridge.ResultQueues["desktop_window_list"] = new Queue<JsonElement>(new[]
+            {
+                WindowList(new
+                {
+                    windowId = 20,
+                    title = "Untitled - Notepad",
+                    className = "Notepad",
+                    processId = 42
+                }),
+                WindowList(new
+                {
+                    windowId = 20,
+                    title = "Untitled - Notepad",
+                    className = "Notepad",
+                    processId = 42
+                })
+            });
+            bridge.Results["desktop_get_focus_state"] = FocusState(20, "Edit1", "Edit");
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "receiver",
+                Steps = new List<McpProcedureStep>
+                {
+                    new()
+                    {
+                        Type = "act",
+                        Group = "call-1",
+                        Window = new McpWindowAnchor
+                        {
+                            Title = "Untitled - Notepad",
+                            ClassName = "Notepad"
+                        },
+                        Arguments = new JsonObject
+                        {
+                            ["action"] = "move",
+                            ["x"] = 5,
+                            ["y"] = 6,
+                            ["expect"] = new JsonObject
+                            {
+                                ["receiver"] = new JsonObject { ["windowId"] = "target" }
+                            }
+                        }
+                    }
+                }
+            });
+            var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
+
+            var response = await CallToolAsync(handler, "desktop_procedure_run", new JsonObject
+            {
+                ["name"] = "receiver",
+                ["stopOnUnverified"] = false
+            });
+
+            Assert.False(IsError(response), response.ToJsonString());
+            Assert.Single(bridge.Operations.FindAll(item => item == "desktop_mouse_move"));
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task operationId缓存重放不会在录制流程中重复记录()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-replay-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new TestBridge();
+            bridge.Results["desktop_window_list"] = WindowList(new
+            {
+                windowId = 10,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            });
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
+            var start = await CallToolAsync(handler, "desktop_procedure_record_start", new JsonObject
+            {
+                ["name"] = "demo"
+            });
+            Assert.False(IsError(start));
+
+            var arguments = new JsonObject
+            {
+                ["operationId"] = "rec-1",
+                ["windowId"] = 10,
+                ["focusFirst"] = false,
+                ["verify"] = "none",
+                ["evidence"] = "none",
+                ["steps"] = new JsonArray
+                {
+                    new JsonObject { ["action"] = "move", ["x"] = 1, ["y"] = 2 }
+                }
+            };
+            var first = await CallToolAsync(handler, "desktop_act", (JsonObject)arguments.DeepClone());
+            var second = await CallToolAsync(handler, "desktop_act", (JsonObject)arguments.DeepClone());
+            Assert.False(IsError(first), first.ToJsonString());
+            Assert.False(IsError(second), second.ToJsonString());
+
+            var stop = await CallToolAsync(handler, "desktop_procedure_record_stop", new JsonObject());
+            Assert.False(IsError(stop), stop.ToJsonString());
+            Assert.Single(store.LoadOrThrow("demo").Steps);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task desktop_batch中的可录制动作会写入流程录制()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-batch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new TestBridge();
+            bridge.Results["desktop_window_list"] = WindowList(new
+            {
+                windowId = 10,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            });
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
+            var start = await CallToolAsync(handler, "desktop_procedure_record_start", new JsonObject
+            {
+                ["name"] = "demo"
+            });
+            Assert.False(IsError(start));
+
+            var batch = await CallToolAsync(handler, "desktop_batch", new JsonObject
+            {
+                ["steps"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["tool"] = "desktop_window_focus",
+                        ["arguments"] = new JsonObject { ["windowId"] = 10 }
+                    }
+                }
+            });
+            Assert.False(IsError(batch), batch.ToJsonString());
+
+            var stop = await CallToolAsync(handler, "desktop_procedure_record_stop", new JsonObject());
+            Assert.False(IsError(stop), stop.ToJsonString());
+            var step = Assert.Single(store.LoadOrThrow("demo").Steps);
+            Assert.Equal("focus", step.Type);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task expect_focused_editable使用代理返回的真实可编辑状态()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+
+        static JsonElement FocusWithEditable(bool? editable, string controlType) =>
+            JsonSerializer.SerializeToElement(new
+            {
+                info = new
+                {
+                    foregroundWindowId = 10,
+                    virtualScreen = new { left = 0, top = 0, width = 1920, height = 1080 }
+                },
+                focus = new
+                {
+                    found = true,
+                    element = new
+                    {
+                        elementId = 5,
+                        name = "Doc",
+                        automationId = "Edit1",
+                        className = "Edit",
+                        controlType,
+                        editable
+                    }
+                }
+            });
+
+        JsonObject MakeAct() => new()
+        {
+            ["focusFirst"] = false,
+            ["verify"] = "none",
+            ["evidence"] = "none",
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["action"] = "key",
+                    ["key"] = "enter",
+                    ["expect"] = new JsonObject
+                    {
+                        ["focused"] = new JsonObject { ["editable"] = true }
+                    }
+                }
+            }
+        };
+
+        bridge.Results["desktop_get_focus_state"] = FocusWithEditable(false, "Edit");
+        var readOnly = await CallToolAsync(handler, "desktop_act", MakeAct());
+        Assert.True(IsError(readOnly));
+        Assert.Equal("focus_changed", Payload(readOnly)["errorCode"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_keyboard_key", bridge.Operations);
+
+        bridge.Results["desktop_get_focus_state"] = FocusWithEditable(true, "Custom");
+        var writableCustom = await CallToolAsync(handler, "desktop_act", MakeAct());
+        Assert.False(IsError(writableCustom), writableCustom.ToJsonString());
+        Assert.Contains("desktop_keyboard_key", bridge.Operations);
+
+        bridge.Operations.Clear();
+        bridge.Results["desktop_get_focus_state"] = FocusWithEditable(null, "Edit");
+        var unknown = await CallToolAsync(handler, "desktop_act", MakeAct());
+        Assert.True(IsError(unknown));
+        Assert.Equal("focus_changed", Payload(unknown)["errorCode"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_keyboard_key", bridge.Operations);
+    }
+
+    private sealed class JsonQueueBuilder
+    {
+        private readonly List<JsonElement> _items = new();
+
+        public void Add(JsonElement item) => _items.Add(item);
+
+        public Queue<JsonElement> Build() => new(_items);
     }
 
     private static JsonElement ForegroundInfo(long windowId) =>

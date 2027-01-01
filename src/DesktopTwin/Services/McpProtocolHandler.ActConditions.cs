@@ -263,7 +263,11 @@ internal sealed partial class McpProtocolHandler
 
             if (receiverWindowId <= 0
                 || (receiverKeys.Count > 1 && receiverWindow is null)
-                || !ReceiverMatchesExpectation(receiverWindowId, receiverWindow, receiverExpect))
+                || !ReceiverMatchesExpectation(
+                    receiverWindowId,
+                    receiverWindow,
+                    receiverExpect,
+                    targetWindowId))
             {
                 return new ActExpectEvaluation
                 {
@@ -456,10 +460,14 @@ internal sealed partial class McpProtocolHandler
             return false;
         }
 
-        if (expect["editable"] is not null
-            && ReadBoolean(expect["editable"]) != state.Editable)
+        if (expect["editable"] is not null)
         {
-            return false;
+            // 代理无法确认可编辑性（未返回 editable）时不能通过可写断言。
+            if (state.Editable is not { } actualEditable
+                || ReadBoolean(expect["editable"]) != actualEditable)
+            {
+                return false;
+            }
         }
 
         return true;
@@ -485,7 +493,9 @@ internal sealed partial class McpProtocolHandler
             ["automationId"] = state.AutomationId,
             ["className"] = state.ClassName,
             ["controlType"] = state.ControlType,
-            ["editable"] = state.Editable
+            ["editable"] = state.Editable.HasValue
+                ? (JsonNode?)JsonValue.Create(state.Editable.Value)
+                : null
         };
     }
 
@@ -526,12 +536,24 @@ internal sealed partial class McpProtocolHandler
     private static bool ReceiverMatchesExpectation(
         long receiverWindowId,
         JsonObject? receiverWindow,
-        JsonObject expect)
+        JsonObject expect,
+        long? targetWindowId)
     {
-        if (expect["windowId"] is not null
-            && ReadInteger(expect["windowId"]) != receiverWindowId)
+        if (expect["windowId"] is not null)
         {
-            return false;
+            if (expect["windowId"] is JsonValue tokenValue
+                && tokenValue.TryGetValue<string>(out var token)
+                && string.Equals(token, "target", StringComparison.OrdinalIgnoreCase))
+            {
+                if (targetWindowId is not > 0 || receiverWindowId != targetWindowId.Value)
+                {
+                    return false;
+                }
+            }
+            else if (ReadInteger(expect["windowId"]) != receiverWindowId)
+            {
+                return false;
+            }
         }
 
         if (expect["processId"] is not null)
@@ -665,7 +687,8 @@ internal sealed partial class McpProtocolHandler
     private async Task<ActWindowConditionResult> FindWindowConditionAsync(
         string pipeName,
         JsonObject condition,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        HashSet<long>? excludeWindowIds = null)
     {
         var absent = ReadBoolean(condition["absent"]);
         var result = await ExecuteAgentAsync(
@@ -690,6 +713,14 @@ internal sealed partial class McpProtocolHandler
                 if (node is JsonObject window
                     && MatchesWindowCondition(window, condition))
                 {
+                    var windowId = ReadInteger(window["windowId"]);
+                    if (excludeWindowIds is not null
+                        && windowId is { } excludedId
+                        && excludeWindowIds.Contains(excludedId))
+                    {
+                        continue;
+                    }
+
                     match = (JsonObject)window.DeepClone();
                     break;
                 }
@@ -1059,7 +1090,11 @@ internal sealed partial class McpProtocolHandler
                 JsonObject? candidate = null;
                 try
                 {
-                    var found = await FindWindowConditionAsync(pipeName, after.Window, waitToken)
+                    var found = await FindWindowConditionAsync(
+                            pipeName,
+                            after.Window,
+                            waitToken,
+                            after.RequireChange ? baseline : null)
                         .ConfigureAwait(false);
                     if (found.Window is not null)
                     {
@@ -1121,6 +1156,7 @@ internal sealed partial class McpProtocolHandler
             new JsonObject
             {
                 ["steps"] = stepResults.DeepClone(),
+                ["dispatch"] = ComputeActDispatch(stepResults),
                 ["errorCode"] = "after_failed",
                 ["message"] = message,
                 ["after"] = new JsonObject
