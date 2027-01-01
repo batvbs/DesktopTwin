@@ -1000,7 +1000,8 @@ internal sealed partial class McpProtocolHandler
         };
         foreach (var key in new[]
                  {
-                     "windowId", "name", "automationId", "className", "controlType", "ancestor"
+                     "windowId", "name", "automationId", "className", "controlType", "ancestor",
+                     "valueContains", "valueEquals"
                  })
         {
             CopyIfPresent(condition, findArguments, key);

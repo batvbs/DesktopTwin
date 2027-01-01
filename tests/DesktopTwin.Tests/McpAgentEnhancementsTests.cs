@@ -749,6 +749,54 @@ public sealed class McpAgentEnhancementsTests
     }
 
     [Fact]
+    public async Task wait元素值条件转发给代理服务端过滤()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+        {
+            elements = new[]
+            {
+                new { elementId = 9, name = "第 15 行", controlType = "ListItem" }
+            },
+            count = 1,
+            truncated = false
+        });
+        bridge.Results["desktop_uia_get_text"] = JsonSerializer.SerializeToElement(new
+        {
+            text = "目标",
+            source = "valuePattern"
+        });
+
+        var response = await CallToolAsync(handler, "desktop_act", new JsonObject
+        {
+            ["focusFirst"] = false,
+            ["verify"] = "none",
+            ["evidence"] = "none",
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["action"] = "wait",
+                    ["element"] = new JsonObject
+                    {
+                        ["windowId"] = 10,
+                        ["controlType"] = "ListItem",
+                        ["valueEquals"] = "目标"
+                    },
+                    ["timeoutMs"] = 200
+                }
+            }
+        });
+
+        Assert.False(IsError(response), response.ToJsonString());
+        var findArgs = bridge.ArgumentsByOperation["desktop_uia_find"];
+        Assert.Equal("ListItem", findArgs.GetProperty("controlType").GetString());
+        Assert.Equal("目标", findArgs.GetProperty("valueEquals").GetString());
+        Assert.Equal(10, findArgs.GetProperty("maxResults").GetInt32());
+    }
+
+    [Fact]
     public async Task after_waitMs为0时仍立即检查一次()
     {
         var bridge = new TestBridge();

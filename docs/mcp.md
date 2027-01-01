@@ -179,7 +179,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 ```
 
 - `window` 条件支持 `windowId`、`ownerWindowId`、`processId`、`titleContains`、`className`，以及 `absent`（等待匹配窗口消失）；
-- `element` 条件支持 `windowId`（省略时使用当前目标窗口）、`name`、`automationId`、`className`、`controlType`、`ancestor`、`valueContains`、`valueEquals`；
+- `element` 条件支持 `windowId`（省略时使用当前目标窗口）、`name`、`automationId`、`className`、`controlType`、`ancestor`、`valueContains`、`valueEquals`；值条件由代理在查找遍历中过滤，不受结构匹配数量上限影响（旧版代理会回退为宿主侧只检查前 10 个结构匹配）；
 - 同时提供 `window` 和 `element` 时两者必须在同一轮询中同时满足；`timeoutMs` 100–30000（默认 5000），`intervalMs` 50–1000（默认 150）；超时返回 `wait_timeout` 并停止后续步骤；
 - 匹配到的窗口若 `ownerWindowId` 等于当前目标窗口，自动把该模态窗口设为后续步骤的目标窗口（步骤结果写 `handoff.fromWindowId/toWindowId`）；设 `handoff=false` 可关闭；
 - `window.absent=true` 且 `windowId` 等于当前目标窗口（此前由交接进入）时，关闭后自动恢复父目标窗口（步骤结果写 `restoredWindowId`/`closedWindowId`）；其余步骤随后使用恢复后的目标窗口。

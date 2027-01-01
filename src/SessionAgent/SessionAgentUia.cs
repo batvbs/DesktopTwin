@@ -473,6 +473,16 @@ namespace DesktopTwinSessionAgent
                 }
             }
 
+            // 可选的服务端值过滤：供元素等待等内部调用使用，遍历时直接跳过
+            // 值不匹配的候选，避免只检查前 maxResults 个结构匹配。
+            var valueContains = GetString(args, "valueContains", false);
+            var valueEquals = GetString(args, "valueEquals", false);
+            var valueMaxLength = 200000;
+            if (valueEquals != null)
+            {
+                valueMaxLength = Math.Min(1000000, Math.Max(200000, valueEquals.Length + 1));
+            }
+
             Dictionary<string, object> ancestorArgs = null;
             if (args.ContainsKey("ancestor") && args["ancestor"] != null)
             {
@@ -578,6 +588,9 @@ namespace DesktopTwinSessionAgent
                     ancestorClassName,
                     ancestorControlType,
                     ancestorMatchedAtRoot,
+                    valueContains,
+                    valueEquals,
+                    valueMaxLength,
                     searchLimit,
                     results,
                     0,
@@ -699,6 +712,9 @@ namespace DesktopTwinSessionAgent
             string ancestorClassName,
             ControlType ancestorControlType,
             bool insideAncestor,
+            string valueContains,
+            string valueEquals,
+            int valueMaxLength,
             int maxResults,
             List<object> results,
             int depth,
@@ -713,7 +729,8 @@ namespace DesktopTwinSessionAgent
 
             visits++;
             if (insideAncestor
-                && Matches(element, name, automationId, className, controlType))
+                && Matches(element, name, automationId, className, controlType)
+                && MatchesElementValue(element, valueContains, valueEquals, valueMaxLength))
             {
                 var described = Describe(element, 0, includePatterns: false);
                 if (described != null)
@@ -785,6 +802,9 @@ namespace DesktopTwinSessionAgent
                     ancestorClassName,
                     ancestorControlType,
                     childInsideAncestor,
+                    valueContains,
+                    valueEquals,
+                    valueMaxLength,
                     maxResults,
                     results,
                     depth + 1,
@@ -804,6 +824,58 @@ namespace DesktopTwinSessionAgent
                 {
                     return;
                 }
+            }
+        }
+
+        private static bool MatchesElementValue(
+            AutomationElement element,
+            string valueContains,
+            string valueEquals,
+            int maxLength)
+        {
+            if (valueContains == null && valueEquals == null)
+            {
+                return true;
+            }
+
+            try
+            {
+                string text;
+                TextPattern textPattern;
+                if (TryGetPattern(element, TextPattern.Pattern, out textPattern))
+                {
+                    text = textPattern.DocumentRange.GetText(maxLength) ?? String.Empty;
+                }
+                else
+                {
+                    ValuePattern valuePattern;
+                    if (TryGetPattern(element, ValuePattern.Pattern, out valuePattern))
+                    {
+                        text = Truncate(valuePattern.Current.Value, maxLength) ?? String.Empty;
+                    }
+                    else
+                    {
+                        text = Truncate(element.Current.Name, maxLength) ?? String.Empty;
+                    }
+                }
+
+                if (valueEquals != null
+                    && !String.Equals(text, valueEquals, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (valueContains != null
+                    && text.IndexOf(valueContains, StringComparison.Ordinal) < 0)
+                {
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 
