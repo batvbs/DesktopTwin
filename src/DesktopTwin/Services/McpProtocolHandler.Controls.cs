@@ -93,7 +93,16 @@ internal sealed partial class McpProtocolHandler
                 .ConfigureAwait(false);
             if (release.Ok)
             {
-                payload["released"] = JsonNode.Parse(release.Result.GetRawText());
+                var released = JsonNode.Parse(release.Result.GetRawText());
+                payload["released"] = released;
+                if (released?["errors"] is JsonArray releaseErrors
+                    && releaseErrors.Count > 0)
+                {
+                    payload["warnings"] = new JsonArray
+                    {
+                        "input_release_incomplete: 部分按住的输入未能释放，请稍后重试 desktop_automation_control(action=\"release_inputs\")。"
+                    };
+                }
             }
             else
             {
@@ -125,6 +134,17 @@ internal sealed partial class McpProtocolHandler
                 DescribeAgentError("desktop_release_inputs", result)));
         }
 
-        return Result(id, BuildJsonResult(result.Result));
+        var releasedResult = JsonNode.Parse(result.Result.GetRawText()) as JsonObject
+                             ?? new JsonObject();
+        if (releasedResult["errors"] is JsonArray errors && errors.Count > 0)
+        {
+            releasedResult["partial"] = true;
+            releasedResult["warnings"] = new JsonArray
+            {
+                "input_release_incomplete: 部分按住的输入未能释放，请稍后重试 desktop_automation_control(action=\"release_inputs\")。"
+            };
+        }
+
+        return Result(id, BuildJsonResult(releasedResult));
     }
 }

@@ -383,13 +383,26 @@ internal sealed partial class McpProtocolHandler
                     payload["uiaDiff"] = BuildUiaDiff(baseSnapshot.Uia, currentUia);
                     if (diffOnly)
                     {
-                        payload["uia"] = new JsonObject
+                        var diffUia = new JsonObject
                         {
                             ["count"] = currentUia["count"]?.DeepClone() ?? 0,
                             ["truncated"] = currentUia["truncated"]?.DeepClone() ?? false,
                             ["diff"] = true,
                             ["baseSnapshotId"] = diffFromSnapshotId
                         };
+                        // 增量模式省略节点树，但要保留本次明确请求的文档文本。
+                        if (currentUia["documentText"] is not null)
+                        {
+                            diffUia["documentText"] = currentUia["documentText"]!.DeepClone();
+                        }
+
+                        if (currentUia["documentTextTruncated"] is not null)
+                        {
+                            diffUia["documentTextTruncated"] =
+                                currentUia["documentTextTruncated"]!.DeepClone();
+                        }
+
+                        payload["uia"] = diffUia;
                     }
                 }
             }

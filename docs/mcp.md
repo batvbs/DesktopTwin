@@ -165,7 +165,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 步骤可带 `expect` 对象（字段仅允许以下三类）：
 
 - `expect.focused`：`automationId`、`name`、`nameContains`、`controlType`、`className`、`editable` 至少一项；动作发送前读取当前焦点元素并比较，不匹配返回 `focus_changed`，该步骤不发送输入；`editable` 采用代理根据 `ValuePattern.IsReadOnly` 返回的实际可编辑状态，无法确认可编辑性时不会通过可写断言；
-- `expect.receiver`：`windowId`、`processId`、`titleContains`、`className` 至少一项；前台步骤比较当前前台窗口，后台步骤比较该步目标窗口（`windowId`/`targetWindowId`），不匹配返回 `focus_changed`；
+- `expect.receiver`：`windowId`、`processId`、`titleContains`、`className` 至少一项；前台步骤比较当前前台窗口，后台步骤比较该步目标窗口（`windowId`/`targetWindowId`），带 `elementId` 的元素动作比较该元素实际所属窗口，不匹配返回 `focus_changed`；
 - `expect.toggleState`：`on`/`off`/`indeterminate`，仅用于 `invoke`/`toggle` 且有 `elementId` 的步骤。读取元素 `desktop_uia_state`：实际状态等于预期时继续执行；实际状态是预期的相反 `on`/`off` 时认为动作已完成，返回 `alreadySatisfied=true`、`dispatch="not_sent"`、`effect="confirmed"` 且不调用 UIA 动作；读不到 `toggleState` 或状态为 `indeterminate` 时返回 `expect_failed`。
 
 断言失败步骤的步骤条目为 `ok=false`、`effect="refused"`、`dispatch="not_sent"`，并附带 `expect` 与 `actual` 详情。
@@ -618,6 +618,7 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `rdp_screenshot_disabled` | 未允许 RDP 截图；改用 `transport=agent`，或在「MCP 桌面控制」菜单开启 **允许RDP截图** |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |
+| `window_busy` / `window_timeout` | `desktop_window_set` 在独立任务执行但目标窗口 5 秒内未响应，或并发窗口操作已满；稍后重试或检查目标窗口是否无响应 |
 | `invalid_coordinates` | 坐标超出虚拟屏幕；用 `desktop_status`/`observe` 获取边界 |
 | 截图或输入失败 | 确认未锁屏、不是 UAC 安全桌面，目标未被更高完整性阻止 |
 | 代理截图黑屏/空白 | 用 `transport:"rdp"`；需要原始像素加 `scale:"native"` |

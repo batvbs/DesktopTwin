@@ -504,7 +504,7 @@ internal sealed partial class McpProtocolHandler
                                     "procedure_resolve_failed",
                                     dryResolution.Error,
                                     started.ElapsedMilliseconds,
-                                    groupIndex);
+                                    index);
                             }
 
                             var dryEntry = new JsonObject
@@ -544,7 +544,8 @@ internal sealed partial class McpProtocolHandler
                         var actResolution = await ResolveActProcedureStepAsync(
                                 procedure.Steps[groupIndex],
                                 dryRun: false,
-                                cancellationToken)
+                                cancellationToken,
+                                preferInlineElement: true)
                             .ConfigureAwait(false);
                         if (actResolution.Error is not null)
                         {
@@ -563,7 +564,7 @@ internal sealed partial class McpProtocolHandler
                                 "procedure_resolve_failed",
                                 actResolution.Error,
                                 started.ElapsedMilliseconds,
-                                groupIndex);
+                                index);
                         }
 
                         if (actResolution.ActStep is null)
@@ -576,7 +577,7 @@ internal sealed partial class McpProtocolHandler
                                 "procedure_step_invalid",
                                 "act 步骤缺少动作参数。",
                                 started.ElapsedMilliseconds,
-                                groupIndex);
+                                index);
                         }
 
                         groupSteps.Add(actResolution.ActStep);
@@ -588,7 +589,8 @@ internal sealed partial class McpProtocolHandler
                         ["steps"] = new JsonArray(groupSteps
                             .Select(item => (JsonNode?)item.DeepClone())
                             .ToArray()),
-                        ["verify"] = "auto",
+                        // stopOnUnverified 必须在组内逐步生效，不能等整组返回后再判断。
+                        ["verify"] = stopOnUnverified ? "strict" : "auto",
                         ["ensureVisible"] = ensureVisible
                     };
                     if (groupWindowId is { } resolvedGroupWindow)
@@ -613,15 +615,47 @@ internal sealed partial class McpProtocolHandler
                         groupEntry["stepCount"] = groupEnd - index + 1;
                     }
 
-                    var groupEnvelope = await InvokeToolAsync(
-                            null,
-                            new JsonObject
+                    var groupProgress = progress is not null ? new ActionOperationProgress() : null;
+                    JsonObject groupEnvelope;
+                    try
+                    {
+                        groupEnvelope = await InvokeToolAsync(
+                                null,
+                                new JsonObject
+                                {
+                                    ["name"] = "desktop_act",
+                                    ["arguments"] = groupArguments
+                                },
+                                cancellationToken,
+                                groupProgress)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (progress is not null && groupProgress is not null)
+                        {
+                            // 把组内已完成步骤和当前步骤进度映射回流程索引。
+                            foreach (var node in groupProgress.BuildCancelledSteps())
                             {
-                                ["name"] = "desktop_act",
-                                ["arguments"] = groupArguments
-                            },
-                            cancellationToken)
-                        .ConfigureAwait(false);
+                                if (node is not JsonObject innerEntry)
+                                {
+                                    continue;
+                                }
+
+                                innerEntry["index"] =
+                                    index + (int)(ReadInteger(innerEntry["index"]) ?? 0);
+                                progress.Steps.Add(innerEntry);
+                            }
+
+                            progress.CurrentIndex =
+                                index + (groupProgress.CurrentIndex ?? 0);
+                            progress.CurrentAction = groupProgress.CurrentAction;
+                            progress.CurrentDispatch = groupProgress.CurrentDispatch;
+                        }
+
+                        throw;
+                    }
+
                     var groupPayload = TryReadToolPayload(groupEnvelope);
                     var groupRpcError = ReadRpcError(groupEnvelope);
                     var groupIsError = IsToolError(groupEnvelope) || groupRpcError is not null;
@@ -641,6 +675,29 @@ internal sealed partial class McpProtocolHandler
                     if (groupIsError)
                     {
                         var mapped = MapProcedureActFailure(groupPayload, index, groupEnd);
+                        var innerCode = ReadNullableString(groupPayload?["errorCode"]);
+                        if (stopOnUnverified
+                            && innerCode is "step_unverifiable" or "step_suspected_noop")
+                        {
+                            var strictSuspected = string.Equals(
+                                innerCode,
+                                "step_suspected_noop",
+                                StringComparison.Ordinal);
+                            return ProcedureRunFailure(
+                                id,
+                                procedure.Name,
+                                stepResults,
+                                mapped.FailedIndex,
+                                strictSuspected
+                                    ? "procedure_step_suspected_noop"
+                                    : "procedure_step_unverifiable",
+                                strictSuspected
+                                    ? "步骤已发送，但目标状态没有变化。"
+                                    : "步骤未能验证为生效。",
+                                started.ElapsedMilliseconds,
+                                mapped.NotSentFromStep);
+                        }
+
                         return ProcedureRunFailure(
                             id,
                             procedure.Name,
@@ -898,8 +955,21 @@ internal sealed partial class McpProtocolHandler
                 : (startIndex, startIndex);
         }
 
-        // 没有 failedStep（例如 after_failed）：动作步骤已发送，从下一步骤开始未发送。
-        return (endIndex, endIndex + 1);
+        // 没有 failedStep：只有明确是 after 检查失败或已有步骤发送时才推断整组已发送；
+        // 工具级拒绝（例如 paused、invalid_arguments）没有任何动作派发，不能跳过整组。
+        if (payload?["after"] is not null)
+        {
+            return (endIndex, endIndex + 1);
+        }
+
+        if (payload?["steps"] is JsonArray existingSteps
+            && existingSteps.OfType<JsonObject>().Any(
+                item => ReadNullableString(item["dispatch"]) is "sent" or "unknown"))
+        {
+            return (endIndex, endIndex + 1);
+        }
+
+        return (startIndex, startIndex);
     }
 
     private static JsonObject ProcedureRunFailure(
@@ -1023,7 +1093,8 @@ internal sealed partial class McpProtocolHandler
     private async Task<ProcedureActStepResolution> ResolveActProcedureStepAsync(
         McpProcedureStep step,
         bool dryRun,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool preferInlineElement = false)
     {
         long? windowId = null;
         int? windowProcessId = null;
@@ -1050,7 +1121,7 @@ internal sealed partial class McpProtocolHandler
         }
 
         long? elementId = null;
-        if (step.Element is not null)
+        if (step.Element is not null && !preferInlineElement)
         {
             if (windowId is null)
             {
@@ -1086,6 +1157,32 @@ internal sealed partial class McpProtocolHandler
         if (elementId is { } resolvedElement)
         {
             actStep["elementId"] = resolvedElement;
+        }
+
+        if (preferInlineElement && step.Element is { } inlineElement)
+        {
+            // 同一次 desktop_act 回放时，元素由动作在运行时解析：后续控件可能
+            // 需要由组内前面的动作创建，不能在发送前一次性预解析。
+            actStep.Remove("elementId");
+            if (!string.IsNullOrWhiteSpace(inlineElement.AutomationId))
+            {
+                actStep["automationId"] = inlineElement.AutomationId;
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlineElement.Name))
+            {
+                actStep["name"] = inlineElement.Name;
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlineElement.ClassName))
+            {
+                actStep["className"] = inlineElement.ClassName;
+            }
+
+            if (!string.IsNullOrWhiteSpace(inlineElement.ControlType))
+            {
+                actStep["controlType"] = inlineElement.ControlType;
+            }
         }
 
         if (string.Equals(

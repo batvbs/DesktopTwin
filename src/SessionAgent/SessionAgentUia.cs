@@ -84,15 +84,17 @@ namespace DesktopTwinSessionAgent
             {
                 string documentText;
                 bool documentTruncated;
-                ReadDocumentText(root, documentTextMaxLength, out documentText, out documentTruncated);
-                result["documentText"] = documentText;
-                result["documentTextTruncated"] = documentTruncated;
+                if (ReadDocumentText(root, documentTextMaxLength, out documentText, out documentTruncated))
+                {
+                    result["documentText"] = documentText;
+                    result["documentTextTruncated"] = documentTruncated;
+                }
             }
 
             return result;
         }
 
-        private static void ReadDocumentText(
+        private static bool ReadDocumentText(
             AutomationElement root,
             int maxLength,
             out string text,
@@ -104,16 +106,17 @@ namespace DesktopTwinSessionAgent
             // 避免工具栏输入框的 ValuePattern 抢先成为 documentText。
             if (TryReadDocumentTextPass(root, maxLength, true, out text, out truncated))
             {
-                return;
+                return true;
             }
 
             if (TryReadDocumentTextPass(root, maxLength, false, out text, out truncated))
             {
-                return;
+                return true;
             }
 
             text = string.Empty;
             truncated = false;
+            return false;
         }
 
         private static bool TryReadDocumentTextPass(
@@ -534,6 +537,10 @@ namespace DesktopTwinSessionAgent
                 maxResults = Math.Min(100, index + 1);
             }
 
+            var outputLimit = maxResults;
+            // 多探测一个匹配用于判断截断后是否仍存在歧义。
+            var searchLimit = Math.Min(100, outputLimit + 1);
+
             // 不用 FindAll：它会先物化全部后代再按 maxResults 截断，
             // 大文档上会长时间占住唯一的控制线程。这里做有界深度优先遍历，
             // 兄弟节点按需逐个读取，找到足够结果就停止。
@@ -557,7 +564,7 @@ namespace DesktopTwinSessionAgent
                     ancestorAutomationId,
                     ancestorClassName,
                     ancestorControlType);
-            while (child != null && results.Count < maxResults)
+            while (child != null && results.Count < searchLimit)
             {
                 FindMatches(
                     child,
@@ -571,12 +578,12 @@ namespace DesktopTwinSessionAgent
                     ancestorClassName,
                     ancestorControlType,
                     ancestorMatchedAtRoot,
-                    maxResults,
+                    searchLimit,
                     results,
                     0,
                     ref visits,
                     ref truncated);
-                if (results.Count >= maxResults)
+                if (results.Count >= searchLimit)
                 {
                     truncated = true;
                     break;
@@ -596,6 +603,13 @@ namespace DesktopTwinSessionAgent
                 {
                     break;
                 }
+            }
+
+            var hasMoreMatches = results.Count > outputLimit;
+            if (hasMoreMatches)
+            {
+                results.RemoveRange(outputLimit, results.Count - outputLimit);
+                truncated = true;
             }
 
             if (hasIndex)
@@ -621,8 +635,8 @@ namespace DesktopTwinSessionAgent
                 { "elements", results },
                 { "count", results.Count },
                 { "truncated", truncated },
-                { "candidateCount", results.Count },
-                { "ambiguous", results.Count > 1 }
+                { "candidateCount", hasMoreMatches ? searchLimit : results.Count },
+                { "ambiguous", results.Count > 1 || hasMoreMatches }
             };
             if (hasIndex)
             {
@@ -1092,6 +1106,7 @@ namespace DesktopTwinSessionAgent
                 var state = new Dictionary<string, object>
                 {
                     { "elementId", GetCachedId(element) },
+                    { "windowId", GetTopLevelWindowHandle(element) },
                     { "name", information.Name ?? String.Empty },
                     { "automationId", information.AutomationId ?? String.Empty },
                     { "className", information.ClassName ?? String.Empty },

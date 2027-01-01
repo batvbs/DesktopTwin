@@ -1179,11 +1179,9 @@ namespace DesktopTwinSessionAgent
                     if (ResumeThread(process.hThread) == 0xFFFFFFFF)
                     {
                         var resumeError = Marshal.GetLastWin32Error();
-                        if (jobAssigned)
-                        {
-                            TerminateProcess(process.hProcess, 1);
-                        }
-
+                        // 进程以 CREATE_SUSPENDED 创建；即使 Job 分配失败，
+                        // 也必须终止它，避免留下永久挂起的孤儿进程。
+                        TerminateProcess(process.hProcess, 1);
                         error = "恢复捕获进程失败（Win32 " + resumeError + "）。";
                         return null;
                     }
@@ -1224,8 +1222,14 @@ namespace DesktopTwinSessionAgent
                     stderrThread.Join(1000);
                 }
 
+                // 先读取完成标志再生成快照：若 Done=true，说明全部数据已写入，
+                // 快照不会漏掉最后一段；若 Done=false，则不会误报 streamsComplete=true。
+                var stdoutDone = stdoutCapture.Done;
+                var stderrDone = stderrCapture.Done;
                 bool stdoutTruncated;
                 bool stderrTruncated;
+                var stdoutText = stdoutCapture.Snapshot(out stdoutTruncated);
+                var stderrText = stderrCapture.Snapshot(out stderrTruncated);
                 var result = new Dictionary<string, object>
                 {
                     { "started", true },
@@ -1233,10 +1237,10 @@ namespace DesktopTwinSessionAgent
                     { "target", target },
                     { "elevated", false },
                     { "requestedElevated", false },
-                    { "stdout", stdoutCapture.Snapshot(out stdoutTruncated) },
-                    { "stderr", stderrCapture.Snapshot(out stderrTruncated) },
+                    { "stdout", stdoutText },
+                    { "stderr", stderrText },
                     { "outputTruncated", stdoutTruncated || stderrTruncated },
-                    { "streamsComplete", exited && stdoutCapture.Done && stderrCapture.Done },
+                    { "streamsComplete", exited && stdoutDone && stderrDone },
                     { "timedOut", timedOut },
                     { "waitSeconds", waitSeconds },
                     { "processTreeJob", jobAssigned }

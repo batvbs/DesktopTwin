@@ -1882,6 +1882,161 @@ public sealed class McpAgentEnhancementsTests
         Assert.Equal("invalid_arguments", Payload(wait)["errorCode"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task procedure分组预解析失败时保留组首为最早未发送位置()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-pre-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new TestBridge();
+            bridge.Results["desktop_window_list"] = WindowList(new
+            {
+                windowId = 10,
+                title = "Untitled - Notepad",
+                className = "Notepad",
+                processId = 42
+            });
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "pre-fail",
+                Steps = new List<McpProcedureStep>
+                {
+                    new()
+                    {
+                        Type = "act",
+                        Group = "g",
+                        Window = new McpWindowAnchor
+                        {
+                            Title = "Untitled - Notepad",
+                            ClassName = "Notepad"
+                        },
+                        Arguments = new JsonObject { ["action"] = "move", ["x"] = 1, ["y"] = 2 }
+                    },
+                    new()
+                    {
+                        Type = "act",
+                        Group = "g",
+                        Window = new McpWindowAnchor
+                        {
+                            Title = "Missing",
+                            ClassName = "MissingClass"
+                        },
+                        Arguments = new JsonObject { ["action"] = "move", ["x"] = 3, ["y"] = 4 }
+                    }
+                }
+            });
+            var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
+
+            var response = await CallToolAsync(handler, "desktop_procedure_run", new JsonObject
+            {
+                ["name"] = "pre-fail"
+            });
+
+            Assert.True(IsError(response));
+            Assert.Equal(1, Payload(response)["failedStep"]!.GetValue<int>());
+            Assert.Equal(0, Payload(response)["notSentFromStep"]!.GetValue<int>());
+            Assert.DoesNotContain("desktop_mouse_move", bridge.Operations);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task automation_control报告部分释放失败()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_release_inputs"] = JsonSerializer.SerializeToElement(new
+        {
+            keys = new[] { "A" },
+            buttons = Array.Empty<string>(),
+            count = 1,
+            errors = new[] { "left: 注入失败" }
+        });
+
+        var release = await CallToolAsync(handler, "desktop_automation_control", new JsonObject
+        {
+            ["action"] = "release_inputs"
+        });
+        Assert.False(IsError(release));
+        Assert.True(Payload(release)["partial"]!.GetValue<bool>());
+        Assert.NotEmpty(Payload(release)["warnings"]!.AsArray());
+
+        var pause = await CallToolAsync(handler, "desktop_automation_control", new JsonObject
+        {
+            ["action"] = "pause"
+        });
+        Assert.False(IsError(pause));
+        Assert.NotEmpty(Payload(pause)["warnings"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task 空白operationId被拒绝()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        var response = await CallToolAsync(handler, "desktop_act", new JsonObject
+        {
+            ["operationId"] = " ",
+            ["focusFirst"] = false,
+            ["verify"] = "none",
+            ["evidence"] = "none",
+            ["steps"] = new JsonArray
+            {
+                new JsonObject { ["action"] = "move", ["x"] = 1, ["y"] = 2 }
+            }
+        });
+        Assert.True(IsError(response));
+        Assert.Equal("invalid_arguments", Payload(response)["code"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_mouse_move", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task expect_receiver用元素所属窗口校验元素动作()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+        bridge.Results["desktop_uia_state"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 7,
+            windowId = 200,
+            value = "old"
+        });
+
+        var response = await CallToolAsync(handler, "desktop_act", new JsonObject
+        {
+            ["windowId"] = 100,
+            ["focusFirst"] = false,
+            ["verify"] = "none",
+            ["evidence"] = "none",
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["action"] = "set_value",
+                    ["elementId"] = 7,
+                    ["text"] = "new",
+                    ["expect"] = new JsonObject
+                    {
+                        ["receiver"] = new JsonObject { ["windowId"] = 100 }
+                    }
+                }
+            }
+        });
+
+        Assert.True(IsError(response));
+        Assert.Equal("focus_changed", Payload(response)["errorCode"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_uia_set_value", bridge.Operations);
+    }
+
     private sealed class JsonQueueBuilder
     {
         private readonly List<JsonElement> _items = new();

@@ -93,7 +93,7 @@ internal sealed partial class McpProtocolHandler
         ActRecordingContext? actRecording = null)
     {
         var operationId = ReadString(arguments["operationId"]);
-        if (string.IsNullOrEmpty(operationId))
+        if (string.IsNullOrWhiteSpace(operationId))
         {
             return Result(id, ToolError("invalid_arguments", "operationId 不能为空。"));
         }
@@ -442,7 +442,14 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
-        var payload = BuildActionOperationStatus(receipt);
+        JsonObject payload;
+        lock (_actionOperationLock)
+        {
+            // 在同一锁内读取 state/completedAt/result，避免取消响应出现
+            // state="running" 与 cancelled=true 并存的竞态。
+            payload = BuildActionOperationStatus(receipt);
+        }
+
         payload["cancelRequested"] = wasRunning;
         payload["alreadyCompleted"] = !wasRunning;
         return Result(id, BuildJsonResult(payload));

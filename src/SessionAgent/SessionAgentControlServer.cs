@@ -51,6 +51,7 @@ namespace DesktopTwinSessionAgent
         private const int DefaultControlDeadlineMilliseconds = 200000;
         private static int _pendingUiaTasks;
         private static long _uiaUnhealthyUntil;
+        private static int _pendingWindowTasks;
         private readonly string _pipeName;
         private readonly string _controlHeartbeatPath;
         private readonly int _hostSessionId;
@@ -1008,6 +1009,10 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.Screenshot(args);
                 case "desktop_window_list":
                     return DesktopOperations.ListWindows(args);
+                case "desktop_window_set":
+                    // ShowWindow/SetWindowPos 会同步等待目标窗口线程；隔离到独立
+                    // 任务执行，避免目标窗口无响应时阻塞共享输入线程或请求线程。
+                    return RunWindowOperationWithTimeout(() => DesktopOperations.SetWindow(args));
                 case "desktop_process_list":
                     return DesktopOperations.ListProcesses(args);
                 case "desktop_process_launch":
@@ -1098,7 +1103,6 @@ namespace DesktopTwinSessionAgent
                 case "desktop_keyboard_key":
                 case "desktop_keyboard_hotkey":
                 case "desktop_window_focus":
-                case "desktop_window_set":
                 case "desktop_window_close":
                 case "desktop_clipboard_read":
                 case "desktop_clipboard_write":
@@ -1295,8 +1299,6 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.KeyboardHotkey(args);
                 case "desktop_window_focus":
                     return DesktopOperations.FocusWindow(args);
-                case "desktop_window_set":
-                    return DesktopOperations.SetWindow(args);
                 case "desktop_window_close":
                     return DesktopOperations.CloseWindow(args);
                 case "desktop_clipboard_read":
@@ -1381,6 +1383,57 @@ namespace DesktopTwinSessionAgent
                 throw new AgentOperationException(
                     "uia_timeout",
                     "UIA 操作在 10 秒内未返回；已停止等待，请勿自动重试可能已生效的操作。");
+            }
+
+            return task.GetAwaiter().GetResult();
+        }
+
+        private static object RunWindowOperationWithTimeout(Func<object> action)
+        {
+            const int maxPendingWindowTasks = 4;
+            if (Interlocked.Increment(ref _pendingWindowTasks) > maxPendingWindowTasks)
+            {
+                Interlocked.Decrement(ref _pendingWindowTasks);
+                throw new AgentOperationException(
+                    "window_busy",
+                    "窗口操作工作已满，请等待之前的目标窗口响应或稍后重试。");
+            }
+
+            Task<object> task;
+            try
+            {
+                task = Task.Factory.StartNew(
+                    action,
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default);
+            }
+            catch
+            {
+                Interlocked.Decrement(ref _pendingWindowTasks);
+                throw;
+            }
+
+            task.ContinueWith(
+                finished => Interlocked.Decrement(ref _pendingWindowTasks),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            bool completed;
+            try
+            {
+                completed = task.Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (AggregateException)
+            {
+                completed = true;
+            }
+
+            if (!completed)
+            {
+                throw new AgentOperationException(
+                    "window_timeout",
+                    "窗口操作在 5 秒内未返回；目标窗口可能无响应。");
             }
 
             return task.GetAwaiter().GetResult();
@@ -2887,6 +2940,7 @@ namespace DesktopTwinSessionAgent
                 try
                 {
                     SendVirtualKey(0x11, false, false);
+                    ReleaseKeyLease(0x11, false);
                 }
                 catch (Exception exception)
                 {
@@ -3832,6 +3886,7 @@ namespace DesktopTwinSessionAgent
 
             public void ReadAll(StreamReader reader)
             {
+                var completed = false;
                 try
                 {
                     var buffer = new char[4096];
@@ -3840,6 +3895,7 @@ namespace DesktopTwinSessionAgent
                         var read = reader.Read(buffer, 0, buffer.Length);
                         if (read <= 0)
                         {
+                            completed = true;
                             break;
                         }
 
@@ -3863,11 +3919,15 @@ namespace DesktopTwinSessionAgent
                 }
                 catch
                 {
+                    // 读取异常不等同于正常 EOF；保持 Done=false。
                 }
                 finally
                 {
                     try { reader.Dispose(); } catch { }
-                    _done = true;
+                    if (completed)
+                    {
+                        _done = true;
+                    }
                 }
             }
 

@@ -308,8 +308,55 @@ internal sealed partial class McpProtocolHandler
             }
 
             hasAny = true;
+            var usesElementTarget = ReadInteger(step["elementId"]) is > 0
+                                    && (action is "click" or "invoke" or "toggle" or "set_value"
+                                        || (action == "type"
+                                            && (string.Equals(stepDelivery, "background", StringComparison.Ordinal)
+                                                || string.Equals(
+                                                    ReadString(step["mode"]),
+                                                    "uia",
+                                                    StringComparison.OrdinalIgnoreCase))));
+            long? elementWindowId = null;
+            if (usesElementTarget)
+            {
+                var elementState = await ReadElementStateAsync(
+                        pipeName,
+                        ReadInteger(step["elementId"])!.Value,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                elementWindowId = elementState is null
+                    ? null
+                    : ReadInteger(elementState["windowId"]);
+                if (elementWindowId is null)
+                {
+                    return new ActExpectEvaluation
+                    {
+                        Ok = false,
+                        ErrorCode = "focus_changed",
+                        ErrorMessage = "无法确认 elementId 所属窗口，未发送后续输入。",
+                        Details = new JsonObject
+                        {
+                            ["expect"] = new JsonObject
+                            {
+                                ["receiver"] = receiverExpect.DeepClone()
+                            },
+                            ["actual"] = new JsonObject
+                            {
+                                ["windowId"] = null,
+                                ["elementId"] = ReadInteger(step["elementId"])
+                            }
+                        }
+                    };
+                }
+            }
+
             long receiverWindowId;
-            if (string.Equals(stepDelivery, "background", StringComparison.Ordinal))
+            if (elementWindowId is { } elementTargetWindowId)
+            {
+                // 元素动作的真实接收窗口是元素所属窗口，而不是请求顶层 windowId。
+                receiverWindowId = elementTargetWindowId;
+            }
+            else if (string.Equals(stepDelivery, "background", StringComparison.Ordinal))
             {
                 receiverWindowId = ReadInteger(stepArguments?["windowId"])
                                    ?? ReadInteger(step["windowId"])
@@ -984,6 +1031,14 @@ internal sealed partial class McpProtocolHandler
         var valueContains = ReadString(condition["valueContains"]);
         var valueEquals = ReadString(condition["valueEquals"]);
         var needValue = valueContains is not null || valueEquals is not null;
+        var readLength = 200000;
+        if (valueEquals is not null)
+        {
+            // 多读一个字符，区分“恰好等于”与“前缀相同但更长”，
+            // 避免被 200000 字符截断边界误判。
+            readLength = Math.Min(1_000_000, Math.Max(200000, valueEquals.Length + 1));
+        }
+
         foreach (var node in elements)
         {
             if (node is not JsonObject element)
@@ -1005,7 +1060,7 @@ internal sealed partial class McpProtocolHandler
             var text = await TryReadElementTextAsync(
                     pipeName,
                     elementId.Value,
-                    200000,
+                    readLength,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (text is not null
