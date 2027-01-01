@@ -2439,6 +2439,9 @@ namespace DesktopTwinSessionAgent
                 }
             }
 
+            // 前台点击已发送 down/up，物理按钮不再处于按住状态，清除同按钮租约。
+            ReleaseMouseLease(button);
+
             var result = new Dictionary<string, object>
             {
                 { "x", x },
@@ -2552,6 +2555,9 @@ namespace DesktopTwinSessionAgent
             {
                 SendMouse(flags.Up);
             }
+
+            // 拖拽结束已发送鼠标 up，清除同按钮租约。
+            ReleaseMouseLease(button);
 
             var result = new Dictionary<string, object>
             {
@@ -2992,6 +2998,10 @@ namespace DesktopTwinSessionAgent
                         WaitCancellable(40);
                     }
                 }
+
+                // press 已发送 key-up，物理按键不再处于按住状态；清除同键租约，
+                // 避免后续 renew 误报 held=true。
+                ReleaseKeyLease(virtualKey, extended);
             }
             else
             {
@@ -3067,6 +3077,7 @@ namespace DesktopTwinSessionAgent
                 }
 
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), false);
+                ReleaseKeyLease(primary, ExtendedKeys.Contains(primary));
                 primaryPressed = false;
             }
             catch (Exception exception)
@@ -3080,6 +3091,7 @@ namespace DesktopTwinSessionAgent
                 try
                 {
                     SendVirtualKey(primary, ExtendedKeys.Contains(primary), false);
+                    ReleaseKeyLease(primary, ExtendedKeys.Contains(primary));
                 }
                 catch (Exception exception)
                 {
@@ -3091,7 +3103,9 @@ namespace DesktopTwinSessionAgent
             {
                 try
                 {
-                    SendVirtualKey(pressed[i], ExtendedKeys.Contains(pressed[i]), false);
+                    var extendedModifier = ExtendedKeys.Contains(pressed[i]);
+                    SendVirtualKey(pressed[i], extendedModifier, false);
+                    ReleaseKeyLease(pressed[i], extendedModifier);
                 }
                 catch (Exception exception)
                 {

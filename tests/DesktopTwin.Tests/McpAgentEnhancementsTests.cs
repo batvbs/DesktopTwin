@@ -1834,6 +1834,54 @@ public sealed class McpAgentEnhancementsTests
         Assert.DoesNotContain("desktop_keyboard_key", bridge.Operations);
     }
 
+    [Fact]
+    public async Task act条件字段类型错误返回invalid_arguments()
+    {
+        var bridge = new TestBridge();
+        var handler = new McpProtocolHandler(bridge, () => "pipe");
+
+        var expect = await CallToolAsync(handler, "desktop_act", new JsonObject
+        {
+            ["focusFirst"] = false,
+            ["verify"] = "none",
+            ["evidence"] = "none",
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["action"] = "move",
+                    ["x"] = 1,
+                    ["y"] = 2,
+                    ["expect"] = new JsonObject
+                    {
+                        ["focused"] = new JsonObject { ["nameContains"] = 123 }
+                    }
+                }
+            }
+        });
+        Assert.True(IsError(expect));
+        Assert.Equal("invalid_arguments", Payload(expect)["errorCode"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_mouse_move", bridge.Operations);
+
+        var wait = await CallToolAsync(handler, "desktop_act", new JsonObject
+        {
+            ["focusFirst"] = false,
+            ["verify"] = "none",
+            ["evidence"] = "none",
+            ["steps"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["action"] = "wait",
+                    ["window"] = new JsonObject { ["titleContains"] = 123 },
+                    ["timeoutMs"] = 1000
+                }
+            }
+        });
+        Assert.True(IsError(wait));
+        Assert.Equal("invalid_arguments", Payload(wait)["errorCode"]!.GetValue<string>());
+    }
+
     private sealed class JsonQueueBuilder
     {
         private readonly List<JsonElement> _items = new();

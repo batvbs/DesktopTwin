@@ -98,6 +98,13 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("invalid_arguments", "operationId 不能为空。"));
         }
 
+        if (HasTerminalOperationId(operationId!))
+        {
+            return Result(id, ToolError(
+                "operation_conflict",
+                $"operationId={operationId} 已被后台终端操作使用；请为动作回执使用不同的 operationId。"));
+        }
+
         var fingerprint = BuildActionFingerprint(toolName, arguments);
         ActionOperationReceipt receipt;
         var owner = false;

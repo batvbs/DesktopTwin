@@ -174,6 +174,35 @@ internal sealed partial class McpProtocolHandler
                 };
             }
 
+            foreach (var textKey in new[]
+                     {
+                         "automationId", "name", "nameContains", "controlType", "className"
+                     })
+            {
+                if (focusedExpect[textKey] is not null
+                    && ReadString(focusedExpect[textKey]) is null)
+                {
+                    return new ActExpectEvaluation
+                    {
+                        Ok = false,
+                        ErrorCode = "invalid_arguments",
+                        ErrorMessage = $"expect.focused.{textKey} 必须是字符串。"
+                    };
+                }
+            }
+
+            if (focusedExpect["editable"] is not null
+                && !(focusedExpect["editable"] is JsonValue editableValue
+                     && editableValue.TryGetValue<bool>(out _)))
+            {
+                return new ActExpectEvaluation
+                {
+                    Ok = false,
+                    ErrorCode = "invalid_arguments",
+                    ErrorMessage = "expect.focused.editable 必须是布尔值。"
+                };
+            }
+
             hasAny = true;
             var read = await TryReadActFocusAsync(pipeName, cancellationToken).ConfigureAwait(false);
             if (!FocusedMatchesExpectation(read.State, focusedExpect))
@@ -234,6 +263,48 @@ internal sealed partial class McpProtocolHandler
                     ErrorCode = "invalid_arguments",
                     ErrorMessage = "expect.receiver 至少需要一个条件。"
                 };
+            }
+
+            if (receiverExpect["windowId"] is not null)
+            {
+                var windowIdNode = receiverExpect["windowId"];
+                var isTargetToken = windowIdNode is JsonValue tokenValue
+                                    && tokenValue.TryGetValue<string>(out var token)
+                                    && string.Equals(token, "target", StringComparison.OrdinalIgnoreCase);
+                if (!isTargetToken && ReadInteger(windowIdNode) is null)
+                {
+                    return new ActExpectEvaluation
+                    {
+                        Ok = false,
+                        ErrorCode = "invalid_arguments",
+                        ErrorMessage = "expect.receiver.windowId 必须是整数或 \"target\"。"
+                    };
+                }
+            }
+
+            if (receiverExpect["processId"] is not null
+                && ReadInteger(receiverExpect["processId"]) is null)
+            {
+                return new ActExpectEvaluation
+                {
+                    Ok = false,
+                    ErrorCode = "invalid_arguments",
+                    ErrorMessage = "expect.receiver.processId 必须是整数。"
+                };
+            }
+
+            foreach (var textKey in new[] { "titleContains", "className" })
+            {
+                if (receiverExpect[textKey] is not null
+                    && ReadString(receiverExpect[textKey]) is null)
+                {
+                    return new ActExpectEvaluation
+                    {
+                        Ok = false,
+                        ErrorCode = "invalid_arguments",
+                        ErrorMessage = $"expect.receiver.{textKey} 必须是字符串。"
+                    };
+                }
             }
 
             hasAny = true;
@@ -629,6 +700,22 @@ internal sealed partial class McpProtocolHandler
             return "此处不支持 window.absent。";
         }
 
+        if (condition["absent"] is not null
+            && !(condition["absent"] is JsonValue absentValue
+                 && absentValue.TryGetValue<bool>(out _)))
+        {
+            return "window.absent 必须是布尔值。";
+        }
+
+        foreach (var textKey in new[] { "titleContains", "className" })
+        {
+            if (condition[textKey] is not null
+                && ReadString(condition[textKey]) is null)
+            {
+                return $"window.{textKey} 必须是字符串。";
+            }
+        }
+
         if (condition["processId"] is not null && ReadInteger(condition["processId"]) is null)
         {
             return "window.processId 必须是整数。";
@@ -948,6 +1035,40 @@ internal sealed partial class McpProtocolHandler
         if (condition["ancestor"] is not null && condition["ancestor"] is not JsonObject)
         {
             return "element.ancestor 必须是对象。";
+        }
+
+        foreach (var textKey in new[]
+                 {
+                     "name", "automationId", "className", "controlType",
+                     "valueContains", "valueEquals"
+                 })
+        {
+            if (condition[textKey] is not null
+                && ReadString(condition[textKey]) is null)
+            {
+                return $"element.{textKey} 必须是字符串。";
+            }
+        }
+
+        if (condition["windowId"] is not null && ReadInteger(condition["windowId"]) is null)
+        {
+            return "element.windowId 必须是整数。";
+        }
+
+        if (condition["ancestor"] is JsonObject ancestor)
+        {
+            foreach (var key in ancestor.Select(pair => pair.Key))
+            {
+                if (key is not ("name" or "automationId" or "className" or "controlType"))
+                {
+                    return $"element.ancestor 不支持字段 {key}。";
+                }
+
+                if (ancestor[key] is not null && ReadString(ancestor[key]) is null)
+                {
+                    return $"element.ancestor.{key} 必须是字符串。";
+                }
+            }
         }
 
         var hasCriteria = condition["name"] is not null

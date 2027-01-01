@@ -100,10 +100,36 @@ namespace DesktopTwinSessionAgent
         {
             text = string.Empty;
             truncated = false;
+            // 优先正文 TextPattern；找不到正文时再用 ValuePattern 回退，
+            // 避免工具栏输入框的 ValuePattern 抢先成为 documentText。
+            if (TryReadDocumentTextPass(root, maxLength, true, out text, out truncated))
+            {
+                return;
+            }
+
+            if (TryReadDocumentTextPass(root, maxLength, false, out text, out truncated))
+            {
+                return;
+            }
+
+            text = string.Empty;
+            truncated = false;
+        }
+
+        private static bool TryReadDocumentTextPass(
+            AutomationElement root,
+            int maxLength,
+            bool textPattern,
+            out string text,
+            out bool truncated)
+        {
+            text = string.Empty;
+            truncated = false;
+            const int budget = 800;
             var visited = 0;
             var stack = new Stack<AutomationElement>();
             stack.Push(root);
-            while (stack.Count > 0 && visited < 800)
+            while (stack.Count > 0 && visited < budget)
             {
                 var element = stack.Pop();
                 visited++;
@@ -116,22 +142,27 @@ namespace DesktopTwinSessionAgent
                 {
                     if (!element.Current.IsPassword)
                     {
-                        TextPattern textPattern;
-                        if (TryGetPattern(element, TextPattern.Pattern, out textPattern))
+                        if (textPattern)
                         {
-                            var value = textPattern.DocumentRange.GetText(maxLength + 1) ?? string.Empty;
-                            truncated = value.Length > maxLength;
-                            text = truncated ? value.Substring(0, maxLength) : value;
-                            return;
+                            TextPattern pattern;
+                            if (TryGetPattern(element, TextPattern.Pattern, out pattern))
+                            {
+                                var value = pattern.DocumentRange.GetText(maxLength + 1) ?? string.Empty;
+                                truncated = value.Length > maxLength;
+                                text = truncated ? value.Substring(0, maxLength) : value;
+                                return true;
+                            }
                         }
-
-                        ValuePattern valuePattern;
-                        if (TryGetPattern(element, ValuePattern.Pattern, out valuePattern))
+                        else
                         {
-                            var value = valuePattern.Current.Value ?? string.Empty;
-                            truncated = value.Length > maxLength;
-                            text = truncated ? value.Substring(0, maxLength) : value;
-                            return;
+                            ValuePattern pattern;
+                            if (TryGetPattern(element, ValuePattern.Pattern, out pattern))
+                            {
+                                var value = pattern.Current.Value ?? string.Empty;
+                                truncated = value.Length > maxLength;
+                                text = truncated ? value.Substring(0, maxLength) : value;
+                                return true;
+                            }
                         }
                     }
                 }
@@ -142,11 +173,22 @@ namespace DesktopTwinSessionAgent
 
                 try
                 {
+                    var remaining = budget - visited;
+                    if (remaining <= 0)
+                    {
+                        break;
+                    }
+
                     var children = new List<AutomationElement>();
                     var child = TreeWalker.RawViewWalker.GetFirstChild(element);
-                    while (child != null)
+                    while (child != null && children.Count < remaining)
                     {
                         children.Add(child);
+                        if (children.Count >= remaining)
+                        {
+                            break;
+                        }
+
                         child = TreeWalker.RawViewWalker.GetNextSibling(child);
                     }
 
@@ -160,6 +202,8 @@ namespace DesktopTwinSessionAgent
                     // 无法枚举子节点时继续处理栈中剩余元素。
                 }
             }
+
+            return false;
         }
 
         private static void VisitTree(
