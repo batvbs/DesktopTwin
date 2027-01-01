@@ -38,6 +38,14 @@ internal sealed partial class McpProtocolHandler
         public string? Name { get; init; }
 
         public string? Value { get; init; }
+
+        public string? AutomationId { get; init; }
+
+        public string? ClassName { get; init; }
+
+        public string? ControlType { get; init; }
+
+        public bool Editable { get; init; }
     }
 
     private sealed class ActFocusRead
@@ -91,6 +99,23 @@ internal sealed partial class McpProtocolHandler
             element = focusedElement;
         }
 
+        var controlType = element is null
+            ? null
+            : ReadNullableString(element["controlType"]);
+        var patterns = element?["patterns"] is JsonArray patternArray
+            ? patternArray
+                .Select(item => ReadNullableString(item))
+                .Where(item => !string.IsNullOrEmpty(item))
+                .Select(item => item!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var editable = !string.IsNullOrEmpty(controlType)
+                       && (string.Equals(controlType, "Edit", StringComparison.OrdinalIgnoreCase)
+                           || string.Equals(controlType, "Document", StringComparison.OrdinalIgnoreCase)
+                           || string.Equals(controlType, "ComboBox", StringComparison.OrdinalIgnoreCase)
+                           || patterns.Contains("ValuePattern")
+                           || patterns.Contains("TextPattern"));
+
         return new ActFocusRead
         {
             State = new ActFocusState
@@ -106,7 +131,15 @@ internal sealed partial class McpProtocolHandler
                     : ReadNullableString(element["name"]),
                 Value = element is null
                     ? null
-                    : ReadNullableString(element["value"])
+                    : ReadNullableString(element["value"]),
+                AutomationId = element is null
+                    ? null
+                    : ReadNullableString(element["automationId"]),
+                ClassName = element is null
+                    ? null
+                    : ReadNullableString(element["className"]),
+                ControlType = controlType,
+                Editable = editable
             }
         };
     }

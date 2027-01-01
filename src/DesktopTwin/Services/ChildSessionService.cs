@@ -163,6 +163,7 @@ public sealed class ChildSessionService : IDisposable
     private int _inFlightFixedSizeGeneration;
     private int _fixedDesktopSizeGeneration;
     private bool _watchModeVerified;
+    private bool _taskViewerLock;
     private bool _statusTickInProgress;
     private bool _disposed;
     private bool _preserveSessionOnExit;
@@ -368,9 +369,12 @@ public sealed class ChildSessionService : IDisposable
     public bool AudioMuted => _settings.Current.Session.AudioMuted;
 
     /// <summary>
-    /// 是否处于观看模式。
+    /// 是否处于观看模式；MCP 任务期间的内存态锁定也算观看模式，但不写入设置。
     /// </summary>
-    public bool WatchModeEnabled => _settings.Current.Session.WatchMode;
+    public bool WatchModeEnabled => _settings.Current.Session.WatchMode || _taskViewerLock;
+
+    /// <summary>当前是否有 MCP 任务临时锁定仅查看模式。</summary>
+    public bool TaskViewerLocked => _taskViewerLock;
 
     /// <summary>游戏鼠标/相对输入是否启用。</summary>
     public bool RelativeMouseModeEnabled => _settings.Current.Session.RelativeMouseMode;
@@ -2003,6 +2007,12 @@ public sealed class ChildSessionService : IDisposable
     public void SetWatchModeEnabled(bool enabled)
     {
         ThrowIfDisposed();
+        if (_taskViewerLock && !enabled)
+        {
+            // MCP 任务期间的仅查看锁定优先于界面切换；不修改持久设置。
+            RefreshState(Locale.Get("Svc.Status.WatchModeOn"));
+            return;
+        }
 
         var window = _desktopWindow;
         var connection = window is null
@@ -2014,6 +2024,68 @@ public sealed class ChildSessionService : IDisposable
             _settings.Current.Session,
             _settings.SaveSoon,
             RefreshState);
+    }
+
+    /// <summary>
+    /// MCP 任务开始时在内存中强制观看模式。返回当前连接是否确认已阻断输入；
+    /// 不修改 setting 中的 WatchMode，任务结束由 EndTaskViewerLock 恢复原状态。
+    /// </summary>
+    public bool BeginTaskViewerLock()
+    {
+        ThrowIfDisposed();
+        _taskViewerLock = true;
+        var window = _desktopWindow;
+        var connection = window is null
+            ? null
+            : new RdpHostWatchModeConnection(window.RdpHost);
+        var connected = connection?.IsConnected == true;
+        var result = connection is null
+            ? RdpInputWindowApplyResult.WindowMissing
+            : connection.SetInputBlocked(true);
+        _watchModeVerified = connected && result == RdpInputWindowApplyResult.Applied;
+        if (result == RdpInputWindowApplyResult.Failed
+            || (connected && result != RdpInputWindowApplyResult.Applied))
+        {
+            AppLog.Warn(
+                $"MCP 任务观看模式锁定未能确认（result={result}），仅保留内存锁定并继续。");
+        }
+
+        RefreshState(Locale.Get("Svc.Status.WatchModeOn"));
+        return _watchModeVerified;
+    }
+
+    /// <summary>
+    /// 结束 MCP 任务的观看模式锁定，恢复任务开始前的模式；若持久设置本来就是观看模式，
+    /// 保持观看模式而不是切回控制模式。
+    /// </summary>
+    public void EndTaskViewerLock()
+    {
+        ThrowIfDisposed();
+        if (!_taskViewerLock)
+        {
+            return;
+        }
+
+        _taskViewerLock = false;
+        if (!_settings.Current.Session.WatchMode)
+        {
+            var window = _desktopWindow;
+            if (window is not null && window.RdpHost.ConnectedState == 1)
+            {
+                var result = new RdpHostWatchModeConnection(window.RdpHost).SetInputBlocked(false);
+                if (result == RdpInputWindowApplyResult.Failed)
+                {
+                    AppLog.Warn("MCP 任务结束恢复控制模式失败，交由下次切换或重连重试。");
+                }
+            }
+
+            _watchModeVerified = false;
+        }
+
+        RefreshState(Locale.Get(
+            WatchModeEnabled
+                ? "Svc.Status.WatchModeOn"
+                : "Svc.Status.WatchModeOff"));
     }
 
     /// <summary>

@@ -30,6 +30,7 @@ internal sealed partial class McpProtocolHandler
 
         var payload = await BuildHealthPayloadAsync(cancellationToken).ConfigureAwait(false);
         payload["operations"] = BuildOperationSummaries();
+        payload["actionOperations"] = BuildActionOperationSummaries();
         return Result(id, BuildJsonResult(payload));
     }
 
@@ -121,6 +122,15 @@ internal sealed partial class McpProtocolHandler
             ["textOnly"] = IsTextOnly,
             ["allowRdpScreenshot"] = IsRdpScreenshotAllowed
         };
+        if (BuildActiveTaskStatus() is { } activeTask)
+        {
+            payload["task"] = activeTask;
+            if (activeTask["inputMethodGuard"] is not null)
+            {
+                payload["inputMethodGuard"] = activeTask["inputMethodGuard"]!.DeepClone();
+            }
+        }
+
         var warnings = new JsonArray();
 
         if (_hostController is not null

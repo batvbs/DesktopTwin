@@ -320,7 +320,17 @@ internal sealed partial class McpProtocolHandler
             return null;
         }
 
-        return jsonValue.TryGetValue<double>(out var value) ? value : null;
+        var raw = jsonValue.TryGetValue<JsonElement>(out var element)
+                  && element.ValueKind == JsonValueKind.Number
+            ? element.GetRawText()
+            : jsonValue.ToJsonString();
+        return double.TryParse(
+            raw,
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out var value)
+            ? value
+            : null;
     }
 
     private static bool HasAnyRegion(JsonObject arguments) =>
@@ -549,7 +559,8 @@ internal sealed partial class McpProtocolHandler
         int imageWidth,
         int imageHeight,
         bool isError = false,
-        string? errorText = null)
+        string? errorText = null,
+        JsonArray? extraImages = null)
     {
         var content = new JsonArray();
         if (!string.IsNullOrWhiteSpace(imageData))
@@ -562,6 +573,17 @@ internal sealed partial class McpProtocolHandler
                     ? "image/png"
                     : imageMimeType
             });
+        }
+
+        if (extraImages is not null)
+        {
+            foreach (var extra in extraImages)
+            {
+                if (extra is not null)
+                {
+                    content.Add(extra.DeepClone());
+                }
+            }
         }
 
         content.Add(new JsonObject

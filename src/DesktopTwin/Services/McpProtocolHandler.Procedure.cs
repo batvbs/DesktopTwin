@@ -464,7 +464,8 @@ internal sealed partial class McpProtocolHandler
                         index,
                         "procedure_resolve_failed",
                         resolution.Error,
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        index);
                 }
 
                 var stepEntry = new JsonObject
@@ -506,7 +507,8 @@ internal sealed partial class McpProtocolHandler
                         index,
                         "procedure_step_invalid",
                         $"不支持的步骤类型：{step.Type}",
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        index);
                 }
 
                 var toolArguments = resolution.Arguments ?? new JsonObject();
@@ -544,7 +546,8 @@ internal sealed partial class McpProtocolHandler
                         index,
                         "procedure_step_failed",
                         ReadProcedureError(payload) ?? rpcError ?? "步骤执行失败。",
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        index + 1);
                 }
 
                 if (stopOnUnverified
@@ -558,7 +561,8 @@ internal sealed partial class McpProtocolHandler
                         index,
                         suspected ? "procedure_step_suspected_noop" : "procedure_step_unverifiable",
                         suspected ? "步骤已发送，但目标状态没有变化。" : "步骤未能验证为生效。",
-                        started.ElapsedMilliseconds);
+                        started.ElapsedMilliseconds,
+                        index + 1);
                 }
 
                 if (index + 1 < procedure.Steps.Count)
@@ -592,7 +596,8 @@ internal sealed partial class McpProtocolHandler
         int failedStep,
         string code,
         string message,
-        long elapsedMs)
+        long elapsedMs,
+        int notSentFromStep)
     {
         return Result(id, BuildCompositeResult(
             new JsonObject
@@ -600,6 +605,8 @@ internal sealed partial class McpProtocolHandler
                 ["name"] = name,
                 ["ok"] = false,
                 ["failedStep"] = failedStep,
+                ["haltedAtStep"] = failedStep,
+                ["notSentFromStep"] = notSentFromStep,
                 ["errorCode"] = code,
                 ["steps"] = steps,
                 ["elapsedMs"] = elapsedMs
@@ -1265,6 +1272,8 @@ internal sealed partial class McpProtocolHandler
                 case "invoke":
                     CopyIfPresent(actStep, copied, "action");
                     break;
+                case "toggle":
+                    break;
                 case "set_value":
                     var valueText = ReadNullableString(actStep["text"]) ?? string.Empty;
                     copied["text"] = RedactText(valueText, procedure.Options, elementAnchor);
@@ -1282,7 +1291,15 @@ internal sealed partial class McpProtocolHandler
                     CopyIfPresent(actStep, copied, "ensureVisible");
                     break;
                 case "wait":
-                    CopyIfPresent(actStep, copied, "milliseconds");
+                    foreach (var key in new[]
+                             {
+                                 "milliseconds", "window", "element", "timeoutMs",
+                                 "intervalMs", "handoff"
+                             })
+                    {
+                        CopyIfPresent(actStep, copied, key);
+                    }
+
                     break;
                 default:
                     procedure.Warnings.Add($"不支持的录制动作：{action}，已跳过。");

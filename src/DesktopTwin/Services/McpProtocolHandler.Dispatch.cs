@@ -477,6 +477,19 @@ internal sealed partial class McpProtocolHandler
                 "MCP 桌面控制菜单未允许 RDP 截图；请改用 transport=agent，或在菜单中开启「允许RDP截图」。"));
         }
 
+        if (toolName is "desktop_task_begin" or "desktop_task_end")
+        {
+            return await TaskToolAsync(id, toolName, arguments, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (HasActiveTask
+            && toolName is "desktop_session_logoff"
+                or "desktop_session_disconnect"
+                or "desktop_session_reconnect")
+        {
+            await EndActiveTaskSilentlyAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         if (string.Equals(toolName, "desktop_observe", StringComparison.Ordinal))
         {
             return await ObserveAsync(id, arguments, cancellationToken).ConfigureAwait(false);
@@ -484,6 +497,17 @@ internal sealed partial class McpProtocolHandler
 
         if (string.Equals(toolName, "desktop_act", StringComparison.Ordinal))
         {
+            if (arguments["operationId"] is not null)
+            {
+                return await ExecuteActionWithReceiptAsync(
+                        id,
+                        toolName,
+                        arguments,
+                        cancellationToken,
+                        actRecording)
+                    .ConfigureAwait(false);
+            }
+
             return await ActAsync(id, arguments, cancellationToken, actRecording).ConfigureAwait(false);
         }
 
@@ -504,6 +528,17 @@ internal sealed partial class McpProtocolHandler
 
         if (toolName.StartsWith("desktop_procedure_", StringComparison.Ordinal))
         {
+            if (string.Equals(toolName, "desktop_procedure_run", StringComparison.Ordinal)
+                && arguments["operationId"] is not null)
+            {
+                return await ExecuteActionWithReceiptAsync(
+                        id,
+                        toolName,
+                        arguments,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             return await ProcedureToolAsync(id, toolName, arguments, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -601,6 +636,11 @@ internal sealed partial class McpProtocolHandler
             }
 
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
+        }
+
+        if (toolName is "desktop_keyboard_type" or "desktop_keyboard_key" or "desktop_keyboard_hotkey")
+        {
+            await EnsureTaskInputMethodAsync(pipeName, cancellationToken).ConfigureAwait(false);
         }
 
         McpAgentResult agentResult;

@@ -73,6 +73,20 @@ internal sealed partial class McpProtocolHandler
                 "includeImage 必须是 auto、always 或 never。"));
         }
 
+        var includeDocumentText = arguments["includeDocumentText"] is not null
+                                 && ReadBoolean(arguments["includeDocumentText"]);
+        var documentTextMaxLength = (int)(ReadInteger(arguments["documentTextMaxLength"]) ?? 4096);
+        if (documentTextMaxLength is < 1 or > 100000)
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                "documentTextMaxLength 必须在 1–100000 之间。"));
+        }
+
+        var annotate = arguments["annotate"] is not null && ReadBoolean(arguments["annotate"]);
+        var keyframes = arguments["keyframes"] is not null && ReadBoolean(arguments["keyframes"]);
+        var previousFrameId = ReadString(arguments["previousFrameId"]);
+
         var includeScreenshot = arguments["includeScreenshot"] is null
             ? includeImage switch
             {
@@ -87,6 +101,7 @@ internal sealed partial class McpProtocolHandler
 
         JsonNode? infoNode;
         JsonObject? focusedElement = null;
+        string? selectedText = null;
         var stateResult = await ExecuteAgentAsync(
                 pipeName,
                 includeFocus ? "desktop_get_focus_state" : "desktop_get_info",
@@ -99,13 +114,16 @@ internal sealed partial class McpProtocolHandler
             if (includeFocus && stateNode is JsonObject stateObject)
             {
                 infoNode = stateObject["info"]?.DeepClone();
-                if (stateObject["focus"] is JsonObject focusObject
-                    && focusObject["found"] is JsonValue foundValue
-                    && foundValue.TryGetValue<bool>(out var found)
-                    && found
-                    && focusObject["element"] is JsonObject element)
+                if (stateObject["focus"] is JsonObject focusObject)
                 {
-                    focusedElement = (JsonObject)element.DeepClone();
+                    selectedText = ReadNullableString(focusObject["selectedText"]);
+                    if (focusObject["found"] is JsonValue foundValue
+                        && foundValue.TryGetValue<bool>(out var found)
+                        && found
+                        && focusObject["element"] is JsonObject element)
+                    {
+                        focusedElement = (JsonObject)element.DeepClone();
+                    }
                 }
             }
             else
@@ -182,6 +200,10 @@ internal sealed partial class McpProtocolHandler
         if (includeFocus)
         {
             payload["focusedElement"] = focusedElement;
+            if (!string.IsNullOrEmpty(selectedText))
+            {
+                payload["selectedText"] = selectedText;
+            }
         }
 
         var targetWindowId = ReadInteger(arguments["windowId"]);
@@ -249,6 +271,11 @@ internal sealed partial class McpProtocolHandler
                 ["maxDepth"] = (int)(ReadInteger(arguments["maxDepth"]) ?? 6),
                 ["maxNodes"] = (int)(ReadInteger(arguments["maxNodes"]) ?? 300)
             };
+            if (includeDocumentText)
+            {
+                uiaArguments["includeDocumentText"] = true;
+                uiaArguments["documentTextMaxLength"] = documentTextMaxLength;
+            }
             if (targetWindowId is > 0)
             {
                 uiaArguments["windowId"] = targetWindowId.Value;
@@ -285,6 +312,12 @@ internal sealed partial class McpProtocolHandler
                     }
 
                     payload["uia"] = displayedUia.DeepClone();
+                    if (includeDocumentText && currentUia["documentText"] is null)
+                    {
+                        warnings.Add(
+                            "document_text_unavailable: 当前代理未返回 documentText（可能版本过旧或未找到文档控件）。");
+                    }
+
                     RecordUia(displayedUia, uiaElapsedMs);
                 }
             }
@@ -333,6 +366,7 @@ internal sealed partial class McpProtocolHandler
         var screenshotWidth = 0;
         var screenshotHeight = 0;
         string? screenshotMimeType = null;
+        JsonArray? extraImages = null;
         if (includeScreenshot)
         {
             var screenshotArguments = new JsonObject();
@@ -534,6 +568,93 @@ internal sealed partial class McpProtocolHandler
                         {
                             payload["note"] = frameNote;
                         }
+
+                        RememberFrameImage(frameId, explicitWindowId, metadata, screenshotData);
+                        FrameState? observedFrame = null;
+                        TryGetFrame(frameId, out observedFrame);
+                        if (!IsTextOnly && annotate)
+                        {
+                            if (TryBuildAnnotatedImage(
+                                    observedFrame,
+                                    screenshotData,
+                                    currentUia,
+                                    out var annotatedData,
+                                    out var annotatedMetadata,
+                                    out var annotateWarning)
+                                && !string.IsNullOrWhiteSpace(annotatedData)
+                                && annotatedMetadata is not null)
+                            {
+                                extraImages ??= new JsonArray();
+                                extraImages.Add(new JsonObject
+                                {
+                                    ["type"] = "image",
+                                    ["data"] = annotatedData,
+                                    ["mimeType"] = "image/png"
+                                });
+                                payload["annotatedImage"] = annotatedMetadata;
+                            }
+                            else if (annotateWarning is not null)
+                            {
+                                warnings.Add(annotateWarning);
+                            }
+                        }
+
+                        if (!IsTextOnly && keyframes)
+                        {
+                            RememberedFrameImage? previousImage = null;
+                            var previousError = false;
+                            if (!string.IsNullOrWhiteSpace(previousFrameId))
+                            {
+                                if (!TryGetFrameImage(previousFrameId!, out previousImage)
+                                    || previousImage is null)
+                                {
+                                    previousError = true;
+                                    warnings.Add(
+                                        "previous_frame_expired: previousFrameId 不在缓存中、已过期或没有保存图像。");
+                                }
+                            }
+                            else
+                            {
+                                TryGetPreviousFrameImage(
+                                    FrameImageTargetKey(explicitWindowId),
+                                    frameId,
+                                    out previousImage);
+                            }
+
+                            if (previousImage is not null
+                                && !string.Equals(previousImage.FrameId, frameId, StringComparison.Ordinal))
+                            {
+                                if (TryBuildKeyframeComparison(
+                                        previousImage.Data,
+                                        screenshotData,
+                                        previousImage.FrameId,
+                                        out var comparisonData,
+                                        out var comparisonMetadata,
+                                        out var keyframeWarning)
+                                    && !string.IsNullOrWhiteSpace(comparisonData)
+                                    && comparisonMetadata is not null)
+                                {
+                                    extraImages ??= new JsonArray();
+                                    extraImages.Add(new JsonObject
+                                    {
+                                        ["type"] = "image",
+                                        ["data"] = comparisonData,
+                                        ["mimeType"] = "image/png"
+                                    });
+                                    payload["comparison"] = comparisonMetadata;
+                                }
+                                else if (keyframeWarning is not null)
+                                {
+                                    warnings.Add(keyframeWarning);
+                                }
+                            }
+                            else if (!previousError
+                                     && string.IsNullOrWhiteSpace(previousFrameId))
+                            {
+                                warnings.Add(
+                                    "keyframes_unavailable: 没有可用于对比的上一帧截图，只返回当前截图。");
+                            }
+                        }
                     }
 
                     payload["coordinateSpace"] = coordinateSpace;
@@ -557,7 +678,8 @@ internal sealed partial class McpProtocolHandler
             screenshotData,
             screenshotMimeType,
             screenshotWidth,
-            screenshotHeight));
+            screenshotHeight,
+            extraImages: extraImages));
     }
 
     private async Task<(JsonObject? Error, JsonObject? WindowSpace)>

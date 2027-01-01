@@ -252,6 +252,12 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
+        if (TryGetActionOperationStatus(operationId) is { } actionStatus)
+        {
+            error = null;
+            return actionStatus;
+        }
+
         error = Result(id, ToolError(
             "operation_not_found",
             $"找不到操作：{operationId}。"));
