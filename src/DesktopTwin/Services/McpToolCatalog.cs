@@ -112,33 +112,21 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_procedure_get",
-                "Return the full JSON of a saved procedure. Optional version=0 returns the current version, 1 or 2 returns the corresponding previous edition kept by the store (the 2 most recent overwritten versions are archived).",
-                """
-                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"integer","minimum":0,"maximum":2,"default":0}},"required":["name"],"additionalProperties":false}
-                """),
-            Tool(
-                "desktop_procedure_versions",
-                "List the current saved procedure plus up to two previous archived editions. Versions are numbered 0 (current), 1 (most recent previous) and 2 (older previous), with updatedAt, stepCount, description and isCurrent.",
+                "Return the full JSON of a saved procedure.",
                 """
                 {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
-                "desktop_procedure_restore",
-                "Restore an archived previous edition (version 1 or 2) as the current procedure. The current edition is archived before replacement and the history remains capped at two previous editions.",
-                """
-                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"integer","minimum":1,"maximum":2}},"required":["name","version"],"additionalProperties":false}
-                """),
-            Tool(
                 "desktop_procedure_delete",
-                "Delete a saved procedure file and its archived editions. Normal deletion validates the file like load does; set force=true to remove damaged or mismatched files by name.",
+                "Delete a saved procedure file and its .json.bak backup. Normal deletion validates the file like load does; set force=true to remove damaged or mismatched files by name.",
                 """
                 {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"force":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_procedure_run",
-                "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverifiable/suspected_noop step by default. dryRun only resolves anchors without executing. Optional version selects current (0, default) or previous archived edition (1 or 2). Optional operationId gives an idempotent receipt (same arguments return the same result, different arguments return operation_conflict); failures include haltedAtStep and notSentFromStep.",
+                "Run a saved procedure. Re-resolves recorded windows and UIA elements, substitutes {{parameter}} placeholders from parameters, and stops on the first failed or unverifiable/suspected_noop step by default. dryRun only resolves anchors without executing. Optional operationId gives an idempotent receipt (same arguments return the same result, different arguments return operation_conflict); failures include haltedAtStep and notSentFromStep.",
                 """
-                {"type":"object","properties":{"operationId":{"type":"string","minLength":1,"maxLength":128},"name":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"integer","minimum":0,"maximum":2,"default":0},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
+                {"type":"object","properties":{"operationId":{"type":"string","minLength":1,"maxLength":128},"name":{"type":"string","minLength":1,"maxLength":64},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"dryRun":{"type":"boolean","default":false},"speed":{"type":"number","minimum":0.5,"maximum":2,"default":1},"stopOnUnverified":{"type":"boolean","default":true},"ensureVisible":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_session_start",
@@ -369,8 +357,7 @@ internal sealed class McpToolDefinition
         "desktop_doctor",
         "desktop_wait_until",
         "desktop_procedure_list",
-        "desktop_procedure_get",
-        "desktop_procedure_versions"
+        "desktop_procedure_get"
     };
 
     private static readonly HashSet<string> DestructiveTools = new(StringComparer.Ordinal)

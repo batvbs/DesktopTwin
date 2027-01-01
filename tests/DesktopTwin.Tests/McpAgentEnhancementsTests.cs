@@ -1036,11 +1036,11 @@ public sealed class McpAgentEnhancementsTests
     }
 
     [Fact]
-    public void procedure_store保留最近两个历史版本并支持恢复和删除()
+    public void procedure_store覆盖保存保留上一版bak并可手动恢复和删除()
     {
         var directory = Path.Combine(
             Path.GetTempPath(),
-            "dt-proc-history-" + Guid.NewGuid().ToString("N"));
+            "dt-proc-backup-" + Guid.NewGuid().ToString("N"));
         try
         {
             var store = new McpProcedureStore(directory);
@@ -1058,43 +1058,36 @@ public sealed class McpAgentEnhancementsTests
                 }
             };
 
+            var mainPath = Path.Combine(directory, "demo.json");
+            var backupPath = mainPath + ".bak";
+
             store.Save(Make("v1"), overwrite: false);
+            Assert.False(File.Exists(backupPath));
+
             store.Save(Make("v2"), overwrite: true);
+            Assert.True(File.Exists(backupPath));
+
+            // 手动恢复：把 .bak 复制回 .json 即可。
+            File.Copy(backupPath, mainPath, overwrite: true);
+            Assert.Equal("v1", store.LoadOrThrow("demo").Description);
+
+            // 只保留最近一版备份。
             store.Save(Make("v3"), overwrite: true);
+            File.Copy(backupPath, mainPath, overwrite: true);
+            Assert.Equal("v1", store.LoadOrThrow("demo").Description);
 
-            var versions = store.ListVersions("demo");
-            Assert.Equal(3, versions.Count);
-            Assert.Equal(0, versions[0].Version);
-            Assert.True(versions[0].IsCurrent);
-            Assert.Equal("v3", versions[0].Description);
-            Assert.Equal("v2", versions[1].Description);
-            Assert.Equal("v1", versions[2].Description);
-            Assert.Equal("v2", store.LoadVersion("demo", 1).Description);
-            Assert.Equal("v1", store.LoadVersion("demo", 2).Description);
-
+            // 当前文件损坏时不覆盖已有可恢复备份。
+            File.WriteAllText(mainPath, "{ broken");
             store.Save(Make("v4"), overwrite: true);
-            versions = store.ListVersions("demo");
-            Assert.Equal(3, versions.Count);
-            Assert.Equal("v4", versions[0].Description);
-            Assert.Equal("v3", versions[1].Description);
-            Assert.Equal("v2", versions[2].Description);
-            var missing = Assert.Throws<McpProcedureException>(
-                () => store.LoadVersion("demo", 3));
-            Assert.Equal("procedure_version_not_found", missing.Code);
+            Assert.Equal("v4", store.LoadOrThrow("demo").Description);
+            File.Copy(backupPath, mainPath, overwrite: true);
+            Assert.Equal("v1", store.LoadOrThrow("demo").Description);
 
-            var restored = store.RestoreVersion("demo", 2);
-            Assert.Equal("v2", restored.Description);
-            Assert.Equal("v2", store.LoadOrThrow("demo").Description);
-            versions = store.ListVersions("demo");
-            Assert.Equal("v2", versions[0].Description);
-            Assert.Equal("v4", versions[1].Description);
-            Assert.Equal("v3", versions[2].Description);
-
+            store.Save(Make("v5"), overwrite: true);
+            Assert.True(File.Exists(backupPath));
             Assert.True(store.Delete("demo"));
-            Assert.Empty(store.ListVersions("demo"));
-            var gone = Assert.Throws<McpProcedureException>(
-                () => store.LoadVersion("demo", 1));
-            Assert.Equal("procedure_version_not_found", gone.Code);
+            Assert.False(File.Exists(mainPath));
+            Assert.False(File.Exists(backupPath));
         }
         finally
         {
@@ -1106,7 +1099,7 @@ public sealed class McpAgentEnhancementsTests
     }
 
     [Fact]
-    public async Task procedure_versions与restore工具可读取并恢复旧版()
+    public async Task procedure工具不暴露历史版本参数()
     {
         var directory = Path.Combine(
             Path.GetTempPath(),
@@ -1114,10 +1107,10 @@ public sealed class McpAgentEnhancementsTests
         try
         {
             var store = new McpProcedureStore(directory);
-            static McpProcedure Make(string description) => new()
+            store.Save(new McpProcedure
             {
                 Name = "demo",
-                Description = description,
+                Description = "v1",
                 Steps = new List<McpProcedureStep>
                 {
                     new()
@@ -1126,48 +1119,37 @@ public sealed class McpAgentEnhancementsTests
                         Arguments = new JsonObject { ["timeoutMs"] = 10 }
                     }
                 }
-            };
-
-            store.Save(Make("v1"), overwrite: false);
-            store.Save(Make("v2"), overwrite: true);
+            });
             var bridge = new TestBridge();
             var handler = new McpProtocolHandler(bridge, () => "pipe", procedureStore: store);
 
-            var versions = await CallToolAsync(
-                handler,
-                "desktop_procedure_versions",
-                new JsonObject { ["name"] = "demo" });
-            Assert.False(IsError(versions), versions.ToJsonString());
-            Assert.Equal(2, Payload(versions)["count"]!.GetValue<int>());
-            Assert.True(Payload(versions)["versions"]![0]!["isCurrent"]!.GetValue<bool>());
-            Assert.Equal(
-                "v1",
-                Payload(versions)["versions"]![1]!["description"]!.GetValue<string>());
+            Assert.DoesNotContain(
+                McpToolCatalog.Tools,
+                tool => tool.Name is "desktop_procedure_versions" or "desktop_procedure_restore");
+            foreach (var toolName in new[] { "desktop_procedure_get", "desktop_procedure_run" })
+            {
+                var tool = Assert.Single(
+                    McpToolCatalog.Tools,
+                    item => item.Name == toolName);
+                Assert.Null(tool.InputSchema["properties"]?["version"]);
+            }
 
-            var old = await CallToolAsync(
+            var getWithVersion = await CallToolAsync(
                 handler,
                 "desktop_procedure_get",
                 new JsonObject { ["name"] = "demo", ["version"] = 1 });
-            Assert.False(IsError(old), old.ToJsonString());
-            Assert.Equal("v1", Payload(old)["description"]!.GetValue<string>());
-
-            var runOld = await CallToolAsync(
+            Assert.NotNull(getWithVersion["error"]);
+            var runWithVersion = await CallToolAsync(
                 handler,
                 "desktop_procedure_run",
                 new JsonObject { ["name"] = "demo", ["version"] = 1, ["dryRun"] = true });
-            Assert.False(IsError(runOld), runOld.ToJsonString());
-
-            var restore = await CallToolAsync(
-                handler,
-                "desktop_procedure_restore",
-                new JsonObject { ["name"] = "demo", ["version"] = 1 });
-            Assert.False(IsError(restore), restore.ToJsonString());
-            Assert.True(Payload(restore)["restored"]!.GetValue<bool>());
+            Assert.NotNull(runWithVersion["error"]);
 
             var current = await CallToolAsync(
                 handler,
                 "desktop_procedure_get",
                 new JsonObject { ["name"] = "demo" });
+            Assert.False(IsError(current), current.ToJsonString());
             Assert.Equal("v1", Payload(current)["description"]!.GetValue<string>());
         }
         finally

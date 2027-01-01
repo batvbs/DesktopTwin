@@ -36,7 +36,7 @@
 - 普通启动用 `desktop_process_launch`（`elevated=false`）：可传 `profileName` 隔离 `APPDATA/LOCALAPPDATA/TEMP`，`captureOutput=true` + `waitSeconds` 收集短命令输出；捕获路径返回 `processTreeJob` 表示已用 Job Object 兜底子进程树（代理退出时结束）。
 - 提权工具（`elevated=true`）默认需要授权，且不支持 profile/capture 选项。
 - 不需要聚焦的窗口管理（最小化、最大化、不激活显示、置顶、移动缩放）用 `desktop_window_set`，不要用 `desktop_window_focus` 抢焦点。
-- 流程录制支持 act 的 `expect` 与顶层 `after`；覆盖保存会保留最近 2 个历史版本，用 `desktop_procedure_versions` / `desktop_procedure_get(version)` / `desktop_procedure_run(version)` 查看或回放旧版，`desktop_procedure_restore` 恢复旧版。
+- 流程录制支持 act 的 `expect` 与顶层 `after`；覆盖保存会自动把上一版保留为同目录 `<name>.json.bak`（只保留最近一版），需要时手动把 `.bak` 复制覆盖回 `.json` 恢复。
 - 需要在分身内执行 shell 命令用 `desktop_terminal_exec`；不要在 `desktop_batch` 中调用它。
 
 ## 建议

@@ -72,7 +72,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 工具
 
-共 52 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。面向 Agent 的精简工作流说明见 [mcp-usage-skill.md](mcp-usage-skill.md)，MCP `initialize` 也会返回对应的 `instructions`。
+共 50 个工具。截图区域、鼠标坐标和窗口坐标默认都属于分身桌面坐标系；`desktop_act` 另支持按 `frameId` 的图像坐标换算，见下文。面向 Agent 的精简工作流说明见 [mcp-usage-skill.md](mcp-usage-skill.md)，MCP `initialize` 也会返回对应的 `instructions`。
 
 ### 高层闭环
 
@@ -273,15 +273,13 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_procedure_record_start` | 开始录制 | `name`；可选 `description`、`overwrite`、`captureText`、`redactPasswords` |
 | `desktop_procedure_record_stop` | 停止并保存；`discard=true` 直接放弃录制 | 可选 `discard`（默认 `false`） |
 | `desktop_procedure_list` | 列出流程 | 无 |
-| `desktop_procedure_get` | 读取流程 JSON；`version=0` 当前版，`1`/`2` 为保留的历史版本 | `name`；可选 `version`（0–2，默认 0） |
-| `desktop_procedure_versions` | 列出当前版和最多 2 个历史版本 | `name` |
-| `desktop_procedure_restore` | 把历史版本（1 或 2）恢复为当前版；恢复前的当前版会先归档 | `name`、`version`（1–2） |
-| `desktop_procedure_delete` | 删除流程及历史版本；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
-| `desktop_procedure_run` | 执行流程；可用 `version` 指定当前版或历史版 | `name`；可选 `version`（0–2，默认 0）、`operationId`、`parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
+| `desktop_procedure_get` | 读取流程 JSON | `name` |
+| `desktop_procedure_delete` | 删除流程及其 `.json.bak` 备份；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
+| `desktop_procedure_run` | 执行流程 | `name`；可选 `operationId`、`parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
 
 `desktop_procedure_run` 支持与 `desktop_act` 相同的 `operationId` 幂等回执；回放失败时同样返回 `haltedAtStep` 与 `notSentFromStep`（已发送后才判定失败的步骤从下一步开始未发送）。
 
-版本历史：流程保存（`overwrite=true` 覆盖或录制保存覆盖）时把旧文件归档到 `%AppData%\DesktopTwin\procedures\history\`，最多保留最近 2 个历史版本；`version=1` 是最近一次归档，`version=2` 是更早一次。历史版本按时间倒序编号，损坏的历史文件会在列表中跳过，不阻断回放或恢复。`desktop_procedure_versions` 返回版本号、`isCurrent`、`updatedAt`、`stepCount`、`warningCount` 和 `description`。
+上一版备份：流程保存（`overwrite=true` 覆盖或录制保存覆盖）时，把当前可读取的上一版复制为同目录的 `<name>.json.bak`（即 `%AppData%\DesktopTwin\procedures\<name>.json.bak`），只保留最近一版；首次保存不生成备份，当前文件损坏时不会覆盖已有的 `.bak`。需要手动恢复时，关闭 MCP/停止录制后，把 `.json.bak` 复制覆盖回 `<name>.json` 即可。删除流程时会一并删除对应的 `.json.bak`。
 
 录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/toggle/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。act 步骤的 `expect` 断言会随步骤一起录制；顶层 `after` 挂在本次 `desktop_act` 的最后一个录制步骤上，回放时在对应步骤后传入；坐标动作在录制前已换算成分身屏幕坐标，回放不依赖原 `frameId`。
 
@@ -617,7 +615,6 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `batch_tool_not_allowed` | `desktop_batch` 不含该工具；终端/会话/浏览器/流程/控制类工具需单独调用 |
 | `operation_not_found` | `desktop_status`/`desktop_operation_cancel` 找不到对应 `operationId`，或回执已超过 10 分钟保留期 |
 | `procedure_exists` | 流程已存在；开始录制或保存前用 `overwrite=true` 显式允许覆盖，或换一个名称 |
-| `procedure_version_not_found` | 请求的流程历史版本不存在（最多保留 2 个）或版本号为负；先用 `desktop_procedure_versions` 查看可用版本 |
 | `rdp_screenshot_disabled` | 未允许 RDP 截图；改用 `transport=agent`，或在「MCP 桌面控制」菜单开启 **允许RDP截图** |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |

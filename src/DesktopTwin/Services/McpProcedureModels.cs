@@ -53,21 +53,6 @@ internal sealed class McpProcedureStep
     public JsonObject? After { get; set; }
 }
 
-internal sealed class McpProcedureVersionInfo
-{
-    public int Version { get; set; }
-
-    public bool IsCurrent { get; set; }
-
-    public DateTimeOffset UpdatedAt { get; set; }
-
-    public int StepCount { get; set; }
-
-    public int WarningCount { get; set; }
-
-    public string? Description { get; set; }
-}
-
 internal sealed class McpWindowAnchor
 {
     public string? Title { get; set; }

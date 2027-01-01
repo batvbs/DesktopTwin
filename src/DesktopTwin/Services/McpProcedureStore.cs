@@ -26,7 +26,6 @@ internal sealed class McpProcedureStore
 {
     private const int MaxFileBytes = 1024 * 1024;
     private const int MaxSteps = 200;
-    private const int MaxHistoryVersions = 2;
     private static readonly Regex NamePattern = new(
         @"^[A-Za-z0-9_-]{1,64}\z",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -48,8 +47,6 @@ internal sealed class McpProcedureStore
     }
 
     public string DirectoryPath { get; }
-
-    private string HistoryDirectoryPath => Path.Combine(DirectoryPath, "history");
 
     public IReadOnlyList<McpProcedureSummary> List()
     {
@@ -122,124 +119,6 @@ internal sealed class McpProcedureStore
         return LoadFromPath(name, path);
     }
 
-    public McpProcedure LoadVersion(string name, int version)
-    {
-        ValidateName(name);
-        if (version < 0)
-        {
-            throw new McpProcedureException(
-                "procedure_version_not_found",
-                "流程版本号不能为负数。");
-        }
-
-        if (version == 0)
-        {
-            return LoadOrThrow(name);
-        }
-
-        var history = ListHistoryFiles(name);
-        if (version > history.Count)
-        {
-            throw new McpProcedureException(
-                "procedure_version_not_found",
-                $"找不到流程 {name} 的第 {version} 个历史版本（最多保留 {MaxHistoryVersions} 个历史版本）。");
-        }
-
-        return LoadFromPath(name, history[version - 1]);
-    }
-
-    public IReadOnlyList<McpProcedureVersionInfo> ListVersions(string name)
-    {
-        ValidateName(name);
-        var versions = new List<McpProcedureVersionInfo>();
-        var current = Load(name);
-        if (current is not null)
-        {
-            versions.Add(BuildVersionInfo(current, version: 0, isCurrent: true));
-        }
-
-        var history = ListHistoryFiles(name);
-        var index = 0;
-        foreach (var path in history)
-        {
-            index++;
-            try
-            {
-                var procedure = LoadFromPath(name, path);
-                versions.Add(BuildVersionInfo(procedure, index, isCurrent: false));
-            }
-            catch (McpProcedureException)
-            {
-                // 损坏的历史版本不阻断其他版本查看。
-            }
-        }
-
-        return versions;
-    }
-
-    public McpProcedure RestoreVersion(string name, int version)
-    {
-        ValidateName(name);
-        if (version <= 0)
-        {
-            throw new McpProcedureException(
-                "procedure_version_not_found",
-                "恢复历史版本需要 version > 0。");
-        }
-
-        var history = ListHistoryFiles(name);
-        if (version > history.Count)
-        {
-            throw new McpProcedureException(
-                "procedure_version_not_found",
-                $"找不到流程 {name} 的第 {version} 个历史版本。");
-        }
-
-        var selectedPath = history[version - 1];
-        var restored = LoadFromPath(name, selectedPath);
-        var currentPath = PathFor(name);
-        if (File.Exists(currentPath))
-        {
-            try
-            {
-                Load(name);
-                ArchiveCurrentFile(name, currentPath);
-            }
-            catch (McpProcedureException)
-            {
-                // 当前文件已损坏时不归档，直接用历史版本覆盖。
-            }
-        }
-
-        try
-        {
-            File.Delete(selectedPath);
-        }
-        catch (Exception)
-        {
-            // 删除旧副本失败不影响已恢复的主文件。
-        }
-
-        restored.UpdatedAt = DateTimeOffset.UtcNow;
-        WriteProcedureFile(currentPath, restored);
-        PruneHistory(name);
-        return restored;
-    }
-
-    private static McpProcedureVersionInfo BuildVersionInfo(
-        McpProcedure procedure,
-        int version,
-        bool isCurrent) =>
-        new()
-        {
-            Version = version,
-            IsCurrent = isCurrent,
-            UpdatedAt = procedure.UpdatedAt,
-            StepCount = procedure.Steps.Count,
-            WarningCount = procedure.Warnings?.Count ?? 0,
-            Description = procedure.Description
-        };
-
     private static McpProcedure LoadFromPath(string name, string path)
     {
         var info = new FileInfo(path);
@@ -306,85 +185,32 @@ internal sealed class McpProcedureStore
             "procedure_not_found",
             $"找不到流程：{name}");
 
-    private List<string> ListHistoryFiles(string name)
+    private void BackupCurrentFile(string name, string currentPath)
     {
-        if (!Directory.Exists(HistoryDirectoryPath))
-        {
-            return new List<string>();
-        }
-
-        return Directory.EnumerateFiles(HistoryDirectoryPath, name + ".*.json")
-            .OrderByDescending(path => new FileInfo(path).LastWriteTimeUtc)
-            .ThenByDescending(path => Path.GetFileName(path), StringComparer.Ordinal)
-            .ToList();
-    }
-
-    private void ArchiveCurrentFile(string name, string currentPath)
-    {
+        var temporary = string.Empty;
         try
         {
+            // 只备份当前可读取的上一版；当前文件已损坏时保留已有的 .bak，
+            // 避免把最后一次可恢复的备份覆盖掉。
+            _ = LoadFromPath(name, currentPath);
             var bytes = File.ReadAllBytes(currentPath);
             if (bytes.Length == 0 || bytes.Length > MaxFileBytes)
             {
                 return;
             }
 
-            Directory.CreateDirectory(HistoryDirectoryPath);
-            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff");
-            var path = Path.Combine(
-                HistoryDirectoryPath,
-                name + "." + stamp + "." + Guid.NewGuid().ToString("N")[..8] + ".json");
-            File.WriteAllBytes(path, bytes);
-            PruneHistory(name);
+            var backupPath = BackupPathFor(name);
+            temporary = backupPath + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllBytes(temporary, bytes);
+            File.Move(temporary, backupPath, overwrite: true);
         }
         catch (Exception)
         {
-            // 历史版本归档是尽力而为，不阻断当前流程保存。
-        }
-    }
-
-    private void PruneHistory(string name)
-    {
-        try
-        {
-            var history = ListHistoryFiles(name);
-            for (var index = MaxHistoryVersions; index < history.Count; index++)
-            {
-                try
-                {
-                    File.Delete(history[index]);
-                }
-                catch (Exception)
-                {
-                    // 单个旧版本清理失败不影响主流程。
-                }
-            }
-        }
-        catch (Exception)
-        {
-        }
-    }
-
-    private void WriteProcedureFile(string path, McpProcedure procedure)
-    {
-        var json = JsonSerializer.Serialize(procedure, JsonOptions);
-        if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
-        {
-            throw new McpProcedureException(
-                "procedure_too_large",
-                $"流程序列化后超过 {MaxFileBytes} 字节限制。");
-        }
-
-        Directory.CreateDirectory(DirectoryPath);
-        var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(temporary, json);
-            File.Move(temporary, path, overwrite: true);
+            // 备份是尽力而为，不阻断当前流程保存。
         }
         finally
         {
-            if (File.Exists(temporary))
+            if (temporary.Length > 0 && File.Exists(temporary))
             {
                 try
                 {
@@ -434,7 +260,7 @@ internal sealed class McpProcedureStore
 
         if (overwrite && File.Exists(path))
         {
-            ArchiveCurrentFile(procedure.Name, path);
+            BackupCurrentFile(procedure.Name, path);
         }
 
         var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
@@ -486,16 +312,17 @@ internal sealed class McpProcedureStore
         }
 
         File.Delete(path);
-        foreach (var historyPath in ListHistoryFiles(name))
+        try
         {
-            try
+            var backupPath = BackupPathFor(name);
+            if (File.Exists(backupPath))
             {
-                File.Delete(historyPath);
+                File.Delete(backupPath);
             }
-            catch (Exception)
-            {
-                // 历史版本清理失败不影响主删除结果。
-            }
+        }
+        catch (Exception)
+        {
+            // 备份清理失败不影响主删除结果。
         }
 
         return true;
@@ -509,6 +336,9 @@ internal sealed class McpProcedureStore
 
     private string PathFor(string name) =>
         Path.Combine(DirectoryPath, name + ".json");
+
+    private string BackupPathFor(string name) =>
+        PathFor(name) + ".bak";
 
     private static void ValidateName(string name)
     {
